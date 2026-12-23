@@ -88,11 +88,19 @@ private val TempoShapes = Shapes(
 fun TempoTheme(
     themeMode: TempoThemeMode = TempoThemeMode.DARK,
     accentColor: TempoAccentColor = TempoAccentColor.AMBER,
+    artworkPalette: ArtworkPalette? = null,
+    hasCustomBackground: Boolean = false,
     motionConfig: MotionConfig = MotionConfig(),
     content: @Composable () -> Unit
 ) {
     val systemDark = isSystemInDarkTheme()
-    val palette = paletteFor(themeMode, accentColor, systemIsDark = systemDark)
+    val palette = paletteFor(
+        mode = themeMode,
+        accent = accentColor,
+        systemIsDark = systemDark,
+        artworkPalette = artworkPalette,
+        hasCustomBackground = hasCustomBackground
+    )
     CompositionLocalProvider(
         LocalTempoPalette provides palette,
         LocalMotionConfig provides motionConfig

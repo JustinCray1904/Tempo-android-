@@ -78,6 +78,8 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.PlaylistSummary
 import com.example.data.model.Track
 import com.example.data.model.formatDuration
+import com.example.ui.components.SearchableMultiPickerSheet
+import com.example.ui.components.SelectableMediaRow
 import com.example.ui.components.TempoArtwork
 import com.example.ui.components.TempoBreathingEmptyEmblem
 import com.example.ui.motion.tempoPressScale
@@ -719,117 +721,29 @@ private fun PlaylistDetailPage(
 
     if (showAddSongsDialog && onAddTracks != null) {
         val existingUris = remember(tracks) { tracks.map { it.uri }.toSet() }
-        val candidates = remember(allTracks, existingUris) {
-            allTracks.filterNot { it.uri in existingUris }
-        }
-        val selectedUris = remember { mutableStateListOf<String>() }
-        var search by remember { mutableStateOf("") }
-        val filtered = remember(candidates, search) {
-            val q = search.trim().lowercase()
-            if (q.isEmpty()) candidates
-            else candidates.filter {
-                it.title.lowercase().contains(q) || it.artist.lowercase().contains(q)
+        val trackByUri = remember(allTracks) { allTracks.associateBy { it.uri } }
+        val pickerItems = remember(allTracks, existingUris) {
+            allTracks.map { t ->
+                SelectableMediaRow(
+                    key = t.uri,
+                    title = t.title,
+                    subtitle = "${t.artist} • ${t.folderName}",
+                    artworkUri = t.albumArtUri,
+                    trailingBadge = formatDuration(t.durationMs),
+                    alreadyAdded = t.uri in existingUris
+                )
             }
         }
-
-        AlertDialog(
-            onDismissRequest = { showAddSongsDialog = false },
-            containerColor = palette.surfaceRaised,
-            title = { Text("Add Songs", color = palette.inkPrimary) },
-            text = {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(
-                        value = search,
-                        onValueChange = { search = it },
-                        placeholder = { Text("Search tracks...", color = palette.inkMuted) },
-                        leadingIcon = { Icon(Icons.Rounded.Search, null, tint = palette.inkMuted) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    if (filtered.isEmpty()) {
-                        Text(
-                            text = if (candidates.isEmpty()) "All songs are already in this playlist."
-                            else "No matching songs found.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.inkMuted,
-                            modifier = Modifier.padding(vertical = 18.dp)
-                        )
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(300.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            items(filtered, key = { it.uri }) { track ->
-                                val isChecked = track.uri in selectedUris
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(if (isChecked) palette.primaryContainer else palette.surface)
-                                        .clickable {
-                                            if (isChecked) selectedUris.remove(track.uri)
-                                            else selectedUris.add(track.uri)
-                                        }
-                                        .padding(horizontal = 8.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    TempoArtwork(
-                                        artUri = track.albumArtUri,
-                                        contentDescription = track.title,
-                                        cornerRadius = 8.dp,
-                                        modifier = Modifier.size(38.dp)
-                                    )
-                                    Spacer(Modifier.width(10.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            track.title,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = palette.inkPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            track.artist,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = palette.inkSecondary,
-                                            maxLines = 1
-                                        )
-                                    }
-                                    Icon(
-                                        imageVector = if (isChecked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-                                        contentDescription = null,
-                                        tint = if (isChecked) palette.primary else palette.inkMuted,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = selectedUris.isNotEmpty(),
-                    onClick = {
-                        val chosen = candidates.filter { it.uri in selectedUris }
-                        onAddTracks(chosen)
-                        showAddSongsDialog = false
-                    }
-                ) {
-                    Text(
-                        text = if (selectedUris.isEmpty()) "Add" else "Add (${selectedUris.size})",
-                        color = if (selectedUris.isNotEmpty()) palette.primary else palette.inkMuted
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAddSongsDialog = false }) {
-                    Text("Cancel", color = palette.inkSecondary)
-                }
+        SearchableMultiPickerSheet(
+            title = "Add to $title",
+            subtitle = "${allTracks.count { it.uri !in existingUris }} songs available",
+            items = pickerItems,
+            confirmLabel = { count -> if (count == 0) "Add Songs" else "Add $count ${if (count == 1) "Song" else "Songs"}" },
+            onDismiss = { showAddSongsDialog = false },
+            onConfirm = { uris ->
+                val chosen = uris.mapNotNull { trackByUri[it] }
+                if (chosen.isNotEmpty()) onAddTracks(chosen)
+                showAddSongsDialog = false
             }
         )
     }

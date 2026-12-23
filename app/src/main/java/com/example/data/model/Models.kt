@@ -52,6 +52,12 @@ enum class MusicSubTab(val label: String) {
     ARTISTS("Artists")
 }
 
+enum class VideoSubTab(val label: String) {
+    VIDEOS("Videos"),
+    SHORTS("Shorts"),
+    PLAYLIST("Playlist")
+}
+
 @Immutable
 data class Track(
     val id: String,
@@ -65,7 +71,10 @@ data class Track(
     val dateAdded: Long = 0L,
     val mimeType: String = "audio/*",
     val isFavorite: Boolean = false,
-    val isImportedSaf: Boolean = false
+    val isImportedSaf: Boolean = false,
+    val folderName: String = "",
+    val sizeBytes: Long = 0L,
+    val lastModifiedMs: Long = 0L
 )
 
 @Immutable
@@ -100,8 +109,48 @@ data class VideoItem(
     val height: Int = 0,
     val sizeBytes: Long = 0L,
     val addedAt: Long = System.currentTimeMillis(),
-    val lastPositionMs: Long = 0L
-)
+    val lastPositionMs: Long = 0L,
+    val folderName: String = "",
+    val mimeType: String = "video/*",
+    val lastModifiedMs: Long = 0L,
+    val thumbnailUri: String? = null,
+    val sourceTreeUri: String? = null
+) {
+    /** Videos with duration 5 minutes (300,000 ms) or less belong in Shorts. */
+    val isShort: Boolean
+        get() = durationMs in 1L..300_000L
+
+    val qualityBadge: String
+        get() {
+            val h = minOf(width, height).takeIf { it > 0 } ?: height
+            val w = maxOf(width, height)
+            return when {
+                w >= 3840 || h >= 2160 -> "4K"
+                h >= 1080 || w >= 1920 -> "1080p"
+                h >= 720 || w >= 1280 -> "720p"
+                else -> "SD"
+            }
+        }
+
+    val isWatched: Boolean
+        get() = durationMs > 0L && lastPositionMs >= (durationMs * 0.95f).toLong()
+
+    val resumeProgress: Float
+        get() = if (durationMs > 0L && lastPositionMs > 1_000L) {
+            (lastPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+        } else 0f
+}
+
+@Immutable
+data class VideoPlaylistSummary(
+    val id: Long,
+    val name: String,
+    val videoIds: List<String>,
+    val coverArtUri: String?,
+    val createdAt: Long
+) {
+    val videoCount: Int get() = videoIds.size
+}
 
 @Immutable
 data class PlaylistSummary(
@@ -112,6 +161,41 @@ data class PlaylistSummary(
     val createdAt: Long
 ) {
     val trackCount: Int get() = trackUris.size
+}
+
+@Immutable
+data class EqualizerParams(
+    val enabled: Boolean = false,
+    val presetName: String = "Flat",
+    val bandsDb: List<Float> = DEFAULT_BANDS
+) {
+    val isEffectivelyFlat: Boolean
+        get() = !enabled || bandsDb.all { abs(it) < 0.1f }
+
+    companion object {
+        val DEFAULT_BANDS = listOf(0f, 0f, 0f, 0f, 0f)
+        val BAND_FREQUENCIES_HZ = floatArrayOf(60f, 230f, 910f, 3600f, 14000f)
+        val BAND_LABELS = listOf("60Hz", "230Hz", "910Hz", "3.6kHz", "14kHz")
+    }
+}
+
+@Immutable
+data class EqualizerPreset(
+    val name: String,
+    val bandsDb: List<Float>
+)
+
+object EqualizerPresets {
+    val all: List<EqualizerPreset> = listOf(
+        EqualizerPreset("Flat", listOf(0f, 0f, 0f, 0f, 0f)),
+        EqualizerPreset("Bass Boost", listOf(6.5f, 4.0f, 0.5f, 0f, 1.0f)),
+        EqualizerPreset("Vocal", listOf(-2.0f, 0.5f, 4.5f, 3.5f, 1.0f)),
+        EqualizerPreset("Pop", listOf(1.5f, 3.0f, 2.5f, 2.0f, 3.5f)),
+        EqualizerPreset("Rock", listOf(4.5f, 2.5f, -1.0f, 3.0f, 4.5f)),
+        EqualizerPreset("Jazz", listOf(3.0f, 1.5f, 2.5f, 2.0f, 3.5f)),
+        EqualizerPreset("Electronic", listOf(5.5f, 3.0f, -0.5f, 2.5f, 5.0f)),
+        EqualizerPreset("Soft", listOf(1.5f, 0.5f, 0f, -1.5f, -2.5f))
+    )
 }
 
 /**

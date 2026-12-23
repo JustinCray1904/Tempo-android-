@@ -28,6 +28,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.ui.input.pointer.pointerInput
@@ -51,6 +56,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import com.example.ui.motion.LocalMotionConfig
 import com.example.ui.theme.LocalTempoPalette
+import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -415,6 +421,7 @@ fun TempoRadialArtworkVisualizer(
     audioEnergy: Float,
     audioModEnabled: Boolean,
     isCrossfading: Boolean,
+    visualizerStrength: Float = 1.0f,
     artworkPrimary: Color = LocalTempoPalette.current.primary,
     artworkSecondary: Color = LocalTempoPalette.current.secondary,
     artworkShadow: Color = LocalTempoPalette.current.primary,
@@ -438,22 +445,31 @@ fun TempoRadialArtworkVisualizer(
         animateFloatAsState(targetValue = 0f, label = "static_phase")
     }
 
-    // Smoothly collapse & fade visualizer completely out when paused
     val vizVisibility by animateFloatAsState(
         targetValue = if (isPlaying && motion.enableVisualizer) 1f else 0f,
-        animationSpec = tween(durationMillis = 360),
+        animationSpec = tween(durationMillis = 320),
         label = "radial_viz_visibility"
     )
 
+    // True beat-reactive scaling controlled by user Settings slider (0.2f..2.0f)
+    val clampedStrength = visualizerStrength.coerceIn(0.2f, 2.0f)
+    val beatDrivenTarget = if (isPlaying) {
+        (0.14f + (audioEnergy * clampedStrength) * 0.92f).coerceIn(0.12f, 1.35f)
+    } else 0f
+
     val smoothEnergy by animateFloatAsState(
-        targetValue = if (isPlaying) (0.38f + audioEnergy * 0.62f).coerceIn(0.30f, 1f) else 0f,
-        animationSpec = tween(160),
+        targetValue = beatDrivenTarget,
+        animationSpec = tween(90),
         label = "radial_energy"
     )
 
+    val artBeatScale = if (isPlaying && motion.enableVisualizer) {
+        1f + (audioEnergy * clampedStrength * 0.032f).coerceIn(0f, 0.06f)
+    } else 0.94f
+
     val artScale by animateFloatAsState(
-        targetValue = if (isPlaying) 1f else 0.94f,
-        animationSpec = motion.artworkSpec(),
+        targetValue = artBeatScale,
+        animationSpec = tween(110),
         label = "radial_art_scale"
     )
 
@@ -464,7 +480,6 @@ fun TempoRadialArtworkVisualizer(
         modifier = modifier.aspectRatio(1f),
         contentAlignment = Alignment.Center
     ) {
-        // Radial Bar Spectrum Visualizer Canvas — completely invisible when paused
         if (vizVisibility > 0.01f) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val center = Offset(size.width / 2f, size.height / 2f)
@@ -473,13 +488,12 @@ fun TempoRadialArtworkVisualizer(
                 val baseBarStart = discRadius + 8.dp.toPx()
                 val maxBarLen = (minSide / 2f) - baseBarStart - 4.dp.toPx()
 
-                // Ambient soft halo tinted with artwork color while playing
                 if (motion.enableAmbientMesh) {
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(
                                 primaryBarColor.copy(
-                                    alpha = (0.28f * smoothEnergy + if (audioModEnabled) 0.10f else 0f) * vizVisibility
+                                    alpha = ((0.24f * smoothEnergy) + if (audioModEnabled) 0.10f else 0f).coerceIn(0f, 0.6f) * vizVisibility
                                 ),
                                 Color.Transparent
                             ),
@@ -499,10 +513,12 @@ fun TempoRadialArtworkVisualizer(
                     val cosA = cos(angleRad)
                     val sinA = sin(angleRad)
 
-                    val w1 = sin(barPhase * 2f + i * 0.36f)
-                    val w2 = cos(barPhase * 1.4f - i * 0.62f)
-                    val w3 = sin(barPhase + i * 0.18f)
-                    val wave = 0.32f + 0.68f * ((w1 * 0.45f + w2 * 0.35f + w3 * 0.20f) * 0.5f + 0.5f)
+                    // Bass / mid / high angular regions react differently so bars dance symmetrically around beat hits
+                    val w1 = sin(barPhase * 2.2f + i * 0.38f)
+                    val w2 = cos(barPhase * 1.5f - i * 0.64f)
+                    val w3 = sin(barPhase * 3.1f + i * 0.92f)
+                    val harmonicMix = ((w1 * 0.44f + w2 * 0.34f + w3 * 0.22f) * 0.5f + 0.5f)
+                    val wave = 0.22f + 0.78f * harmonicMix
 
                     val len = (maxBarLen * smoothEnergy * wave * vizVisibility)
                         .coerceIn(0f, maxBarLen.coerceAtLeast(4.dp.toPx()))
@@ -513,7 +529,7 @@ fun TempoRadialArtworkVisualizer(
 
                     val ratio = (len / maxBarLen.coerceAtLeast(1f)).coerceIn(0f, 1f)
                     val barColor = androidx.compose.ui.graphics.lerp(primaryBarColor, highlightBarColor, ratio)
-                        .copy(alpha = (0.58f + 0.42f * ratio) * vizVisibility)
+                        .copy(alpha = (0.55f + 0.45f * ratio) * vizVisibility)
 
                     drawLine(
                         color = barColor,
@@ -526,7 +542,6 @@ fun TempoRadialArtworkVisualizer(
             }
         }
 
-        // Soft layered artwork-tinted halo shadow beneath the circular cover
         Canvas(
             modifier = Modifier
                 .fillMaxSize(0.84f)
@@ -551,7 +566,6 @@ fun TempoRadialArtworkVisualizer(
             )
         }
 
-        // Stationary circular album cover with elevation shadow (NO rotation)
         Box(
             modifier = Modifier
                 .fillMaxSize(0.68f)
@@ -578,7 +592,6 @@ fun TempoRadialArtworkVisualizer(
                 cornerRadius = 999.dp,
                 modifier = Modifier.fillMaxSize()
             )
-            // Subtle glass specular rim sheen overlay
             Canvas(modifier = Modifier.fillMaxSize()) {
                 drawCircle(
                     brush = Brush.linearGradient(
@@ -588,6 +601,105 @@ fun TempoRadialArtworkVisualizer(
                     )
                 )
             }
+        }
+    }
+}
+
+/**
+ * Animated favorite heart button with bouncy overshoot pop & radial burst particles
+ * when transitioned to favorited.
+ */
+@Composable
+fun AnimatedFavoriteHeartButton(
+    isFavorite: Boolean,
+    onToggle: () -> Unit,
+    activeTint: Color = LocalTempoPalette.current.primary,
+    inactiveTint: Color = LocalTempoPalette.current.inkMuted,
+    iconSize: androidx.compose.ui.unit.Dp = 24.dp,
+    modifier: Modifier = Modifier
+) {
+    val motion = LocalMotionConfig.current
+    val haptics = LocalHapticFeedback.current
+
+    val popScale = androidx.compose.runtime.remember { androidx.compose.animation.core.Animatable(1f) }
+    val burstProgress = androidx.compose.runtime.remember { androidx.compose.animation.core.Animatable(0f) }
+    var previousFav by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(isFavorite) }
+
+    androidx.compose.runtime.LaunchedEffect(isFavorite) {
+        if (isFavorite && !previousFav && motion.enableSpringPhysics) {
+            previousFav = true
+            kotlinx.coroutines.coroutineScope {
+                launch {
+                    popScale.snapTo(0.68f)
+                    popScale.animateTo(1.32f, animationSpec = tween(durationMillis = 130))
+                    popScale.animateTo(
+                        targetValue = 1f,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                            stiffness = Spring.StiffnessMedium
+                        )
+                    )
+                }
+                launch {
+                    burstProgress.snapTo(0.05f)
+                    burstProgress.animateTo(1f, animationSpec = tween(durationMillis = 420))
+                    burstProgress.snapTo(0f)
+                }
+            }
+        } else if (!isFavorite && previousFav && motion.enableSpringPhysics) {
+            previousFav = false
+            popScale.snapTo(0.84f)
+            popScale.animateTo(1f, spring(dampingRatio = Spring.DampingRatioNoBouncy))
+        } else {
+            previousFav = isFavorite
+        }
+    }
+
+    androidx.compose.material3.IconButton(
+        onClick = {
+            motion.tick(haptics)
+            onToggle()
+        },
+        modifier = modifier
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            val bp = burstProgress.value
+            if (bp > 0.01f && bp < 0.99f) {
+                Canvas(modifier = Modifier.size(iconSize * 1.9f)) {
+                    val alpha = (1f - bp).coerceIn(0f, 1f)
+                    val ringRadius = (size.minDimension * 0.28f) + (size.minDimension * 0.26f * bp)
+                    drawCircle(
+                        color = activeTint.copy(alpha = alpha * 0.55f),
+                        radius = ringRadius,
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = (3.dp.toPx() * (1f - bp * 0.6f)))
+                    )
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    for (i in 0 until 6) {
+                        val angle = (i * (2 * PI / 6.0)).toFloat()
+                        val dist = ringRadius * 1.15f
+                        drawCircle(
+                            color = activeTint.copy(alpha = alpha * 0.85f),
+                            radius = 2.2.dp.toPx() * (1f - bp * 0.5f),
+                            center = Offset(center.x + cos(angle) * dist, center.y + sin(angle) * dist)
+                        )
+                    }
+                }
+            }
+            Icon(
+                imageVector = if (isFavorite) {
+                    Icons.Rounded.Favorite
+                } else {
+                    Icons.Rounded.FavoriteBorder
+                },
+                contentDescription = if (isFavorite) "Remove favorite" else "Add to favorites",
+                tint = if (isFavorite) activeTint else inactiveTint,
+                modifier = Modifier
+                    .size(iconSize)
+                    .graphicsLayer {
+                        scaleX = popScale.value
+                        scaleY = popScale.value
+                    }
+            )
         }
     }
 }

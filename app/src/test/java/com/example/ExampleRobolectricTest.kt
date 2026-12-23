@@ -18,4 +18,35 @@ class ExampleRobolectricTest {
     val appName = context.getString(R.string.app_name)
     assertTrue("Expected non-blank app_name", appName.isNotBlank())
   }
+
+  @Test
+  fun `intelligence store indexes tracks by uri and detects replaced file fingerprint`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val store = com.example.intelligence.TempoIntelligenceStore.getInstance(context)
+    val tempFile = java.io.File.createTempFile("tempo_fp_test", ".mp3", context.cacheDir)
+    try {
+      tempFile.writeBytes(ByteArray(128) { 1 })
+      val fileUri = android.net.Uri.fromFile(tempFile).toString()
+      val track = com.example.data.model.Track(
+        id = "fp1",
+        uri = fileUri,
+        title = "Fingerprint Song",
+        artist = "Tempo",
+        album = "Unit",
+        durationMs = 120_000L
+      )
+      store.indexTracks(listOf(track))
+      org.junit.Assert.assertEquals(track, store.trackByUri(fileUri))
+
+      val fpBefore = com.example.intelligence.AudioContextIntelligence.readFileFingerprint(context, fileUri)
+      org.junit.Assert.assertEquals(128L, fpBefore.sizeBytes)
+
+      tempFile.writeBytes(ByteArray(256) { 2 })
+      val fpAfter = com.example.intelligence.AudioContextIntelligence.readFileFingerprint(context, fileUri)
+      org.junit.Assert.assertEquals(256L, fpAfter.sizeBytes)
+      org.junit.Assert.assertTrue(fpBefore.sizeBytes != fpAfter.sizeBytes)
+    } finally {
+      tempFile.delete()
+    }
+  }
 }

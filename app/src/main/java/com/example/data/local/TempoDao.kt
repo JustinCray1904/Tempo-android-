@@ -71,9 +71,12 @@ interface TempoDao {
     @Query("DELETE FROM custom_audio_mods WHERE id = :id")
     suspend fun deleteCustomMod(id: String)
 
-    // Videos
+    // Videos (persisted cache)
     @Query("SELECT * FROM videos ORDER BY addedAt DESC")
     fun observeVideos(): Flow<List<VideoEntity>>
+
+    @Query("SELECT * FROM videos")
+    suspend fun getVideosOnce(): List<VideoEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertVideos(videos: List<VideoEntity>)
@@ -81,11 +84,69 @@ interface TempoDao {
     @Query("UPDATE videos SET lastPositionMs = :positionMs WHERE id = :videoId")
     suspend fun updateVideoPosition(videoId: String, positionMs: Long)
 
+    @Query("UPDATE videos SET thumbnailUri = :thumbUri WHERE id = :videoId")
+    suspend fun updateVideoThumbnail(videoId: String, thumbUri: String?)
+
     @Query("DELETE FROM videos WHERE id = :videoId")
     suspend fun deleteVideo(videoId: String)
 
     @Query("DELETE FROM videos WHERE id IN (:videoIds)")
     suspend fun deleteVideosByIds(videoIds: List<String>)
+
+    // Video Playlists
+    @Query("SELECT * FROM video_playlists ORDER BY createdAt DESC")
+    fun observeVideoPlaylists(): Flow<List<VideoPlaylistEntity>>
+
+    @Query("SELECT * FROM video_playlist_items ORDER BY playlistId, position ASC")
+    fun observeAllVideoPlaylistItems(): Flow<List<VideoPlaylistItemEntity>>
+
+    @Query("SELECT * FROM video_playlists WHERE id = :playlistId LIMIT 1")
+    suspend fun getVideoPlaylistById(playlistId: Long): VideoPlaylistEntity?
+
+    @Query("SELECT * FROM video_playlist_items WHERE playlistId = :playlistId ORDER BY position ASC")
+    suspend fun getVideoPlaylistItems(playlistId: Long): List<VideoPlaylistItemEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertVideoPlaylist(playlist: VideoPlaylistEntity): Long
+
+    @Query("UPDATE video_playlists SET name = :name WHERE id = :playlistId")
+    suspend fun renameVideoPlaylist(playlistId: Long, name: String)
+
+    @Query("UPDATE video_playlists SET coverArtUri = :coverArtUri WHERE id = :playlistId")
+    suspend fun updateVideoPlaylistCover(playlistId: Long, coverArtUri: String?)
+
+    @Query("DELETE FROM video_playlists WHERE id = :playlistId")
+    suspend fun deleteVideoPlaylist(playlistId: Long)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertVideoPlaylistItems(entries: List<VideoPlaylistItemEntity>)
+
+    @Query("DELETE FROM video_playlist_items WHERE playlistId = :playlistId")
+    suspend fun clearVideoPlaylistItems(playlistId: Long)
+
+    @Transaction
+    suspend fun replaceVideoPlaylistItems(playlistId: Long, orderedVideoIds: List<String>) {
+        clearVideoPlaylistItems(playlistId)
+        val entries = orderedVideoIds.mapIndexed { index, videoId ->
+            VideoPlaylistItemEntity(playlistId = playlistId, videoId = videoId, position = index)
+        }
+        if (entries.isNotEmpty()) {
+            insertVideoPlaylistItems(entries)
+        }
+    }
+
+    // Cached Device Audio (0ms startup + quiet background delta sync)
+    @Query("SELECT * FROM cached_audio ORDER BY title COLLATE NOCASE ASC")
+    fun observeCachedAudio(): Flow<List<CachedAudioEntity>>
+
+    @Query("SELECT * FROM cached_audio")
+    suspend fun getCachedAudioOnce(): List<CachedAudioEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCachedAudio(items: List<CachedAudioEntity>)
+
+    @Query("DELETE FROM cached_audio WHERE id IN (:ids)")
+    suspend fun deleteCachedAudioByIds(ids: List<String>)
 
     // Favorites
     @Query("SELECT * FROM favorite_tracks")

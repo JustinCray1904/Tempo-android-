@@ -3,6 +3,7 @@ package com.example.playback
 import androidx.compose.runtime.Immutable
 import androidx.media3.common.Player
 import com.example.data.model.AudioModParams
+import com.example.data.model.EqualizerParams
 import com.example.data.model.RepeatMode
 import com.example.data.model.Track
 import com.example.data.model.VideoItem
@@ -34,16 +35,10 @@ data class PlaybackSnapshot(
 }
 
 /**
- * Shared in-process bridge between [TempoPlaybackService] and the Compose UI layer.
- *
- * Performance architecture:
- * - [state] contains low-frequency structural playback changes (track, queue, playing, repeat, etc.).
- * - [positionMs], [audioEnergy], and [crossfadeProgress] are dedicated hot flows so root
- *   composables never recompose multiple times per second while playing.
- *
- * Reliability:
- * - Commands issued before [TempoPlaybackService] finishes [onCreate] are queued and
- *   automatically flushed in order once the service attaches.
+ * Shared in-process bridge between [TempoPlaybackService] (music + notification)
+ * and the Compose UI layer.
+ * Note: Standalone video playback lives in [VideoPlaybackController] with ZERO
+ * MediaSession notification, and invokes [clearForVideoPlayback] to clear audio.
  */
 object PlaybackEngineBridge {
     private val _state = MutableStateFlow(PlaybackSnapshot())
@@ -85,7 +80,6 @@ object PlaybackEngineBridge {
         if (svc != null) {
             action(svc)
         } else {
-            // Cap buffer defensively so commands can't grow unbounded if service fails to start
             while (pendingCommands.size >= 32) {
                 pendingCommands.poll()
             }
@@ -103,8 +97,8 @@ object PlaybackEngineBridge {
 
     internal fun updateEnergy(energy: Float) {
         val prev = _audioEnergy.value
-        val smoothed = prev * 0.65f + energy * 0.35f
-        _audioEnergy.value = smoothed
+        val next = (prev * 0.45f + energy * 0.55f).coerceIn(0f, 1f)
+        _audioEnergy.value = next
     }
 
     internal fun updateCrossfadeProgress(progress: Float) {
@@ -119,16 +113,21 @@ object PlaybackEngineBridge {
         runOrQueue { it.playTracks(tracks, startIndex, autoPlay, initialPositionMs) }
     }
 
-    fun playVideo(video: VideoItem, resumeFromLast: Boolean = true) {
-        runOrQueue { it.playVideo(video, resumeFromLast) }
-    }
-
-    fun exitVideoMode(savePosition: (String, Long) -> Unit) {
-        runOrQueue { it.exitVideoMode(savePosition) }
-    }
-
-    fun pauseVideoIfPlaying() {
-        serviceInstance?.pauseVideoIfPlaying()
+    /**
+     * Stops music queue, clears playback state, and dismisses MediaSession notification
+     * cleanly before starting notification-free video playback.
+     */
+    fun clearForVideoPlayback() {
+        pendingCommands.clear()
+        val svc = serviceInstance
+        if (svc != null) {
+            svc.clearForVideoPlayback()
+        } else {
+            _positionMs.value = 0L
+            _audioEnergy.value = 0f
+            _crossfadeProgress.value = 0f
+            _state.value = PlaybackSnapshot()
+        }
     }
 
     fun togglePlayPause() {
@@ -171,6 +170,11 @@ object PlaybackEngineBridge {
         runOrQueue { it.enqueueNext(track) }
     }
 
+    fun enqueueMultipleNext(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        runOrQueue { it.enqueueMultipleNext(tracks) }
+    }
+
     fun setShuffleEnabled(enabled: Boolean) {
         runOrQueue { it.setShuffleEnabled(enabled) }
     }
@@ -183,16 +187,12 @@ object PlaybackEngineBridge {
         runOrQueue { it.applyAudioMod(params) }
     }
 
+    fun applyEqualizer(eq: EqualizerParams) {
+        runOrQueue { it.applyEqualizer(eq) }
+    }
+
     fun setCrossfadeSeconds(seconds: Int) {
         runOrQueue { it.setCrossfadeSeconds(seconds) }
-    }
-
-    fun setVideoSpeed(speed: Float) {
-        runOrQueue { it.setVideoSpeed(speed) }
-    }
-
-    fun setVideoRepeatOne(enabled: Boolean) {
-        runOrQueue { it.setVideoRepeatOne(enabled) }
     }
 
     fun startSleepTimerMinutes(minutes: Int) {
@@ -218,9 +218,6 @@ object PlaybackEngineBridge {
 
     @Volatile
     var onTrackTransition: ((fromUri: String, toUri: String) -> Unit)? = null
-
-    @Volatile
-    var onSaveVideoPosition: ((videoId: String, positionMs: Long) -> Unit)? = null
 
     @Volatile
     var smartCrossfadeEnabled: Boolean = true

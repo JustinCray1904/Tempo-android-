@@ -50,10 +50,20 @@ data class AudioAnalysisEntry(
 
 @Immutable
 @JsonClass(generateAdapter = true)
+data class UriHashMapping(
+    val uri: String,
+    val contentHash: String,
+    val sizeBytes: Long = -1L,
+    val lastModifiedMs: Long = -1L
+)
+
+@Immutable
+@JsonClass(generateAdapter = true)
 data class SmartStatsSnapshot(
     val statsByHash: Map<String, TrackListenStats> = emptyMap(),
     val vibeEdges: Map<String, Map<String, Int>> = emptyMap(),
-    val analysisByHash: Map<String, AudioAnalysisEntry> = emptyMap()
+    val analysisByHash: Map<String, AudioAnalysisEntry> = emptyMap(),
+    val uriMappings: Map<String, UriHashMapping> = emptyMap()
 )
 
 object SmartStatsCodec {
@@ -95,6 +105,93 @@ object SmartStatsEngine {
             sb.append((b.toInt() and 0xF).toString(16))
         }
         return sb.toString()
+    }
+
+    /**
+     * Checks whether a persisted URI->contentHash mapping and its audio analysis are still valid
+     * for the file's current size/mtime fingerprint so unchanged files aren't re-analyzed and
+     * replaced files are detected automatically.
+     */
+    fun isCachedMappingValid(
+        mapping: UriHashMapping?,
+        analysis: AudioAnalysisEntry?,
+        currentSizeBytes: Long,
+        currentLastModifiedMs: Long
+    ): Boolean {
+        if (mapping == null || mapping.contentHash.isBlank()) return false
+        if (analysis == null || analysis.analysisVersion < AudioAnalysisEntry.ANALYSIS_VERSION) return false
+        if (mapping.sizeBytes >= 0L && currentSizeBytes >= 0L && mapping.sizeBytes != currentSizeBytes) return false
+        if (mapping.lastModifiedMs > 0L && currentLastModifiedMs > 0L && mapping.lastModifiedMs != currentLastModifiedMs) return false
+        val hasComparableSize = mapping.sizeBytes >= 0L && currentSizeBytes >= 0L
+        val hasComparableTime = mapping.lastModifiedMs > 0L && currentLastModifiedMs > 0L
+        return hasComparableSize || hasComparableTime
+    }
+
+    /**
+     * Migrates any listen stats and vibe graph edges saved under [fallbackHash] into [realHash],
+     * merging counts cleanly and removing the stale fallback keys.
+     */
+    fun migrateFallbackHash(
+        snapshot: SmartStatsSnapshot,
+        fallbackHash: String,
+        realHash: String
+    ): SmartStatsSnapshot {
+        if (fallbackHash.isBlank() || realHash.isBlank() || fallbackHash == realHash) return snapshot
+
+        val hasStats = snapshot.statsByHash.containsKey(fallbackHash)
+        val hasOutgoing = snapshot.vibeEdges.containsKey(fallbackHash)
+        val hasIncoming = snapshot.vibeEdges.values.any { it.containsKey(fallbackHash) }
+        if (!hasStats && !hasOutgoing && !hasIncoming) return snapshot
+
+        val nextStats = snapshot.statsByHash.toMutableMap()
+        val fbStats = nextStats.remove(fallbackHash)
+        if (fbStats != null) {
+            val existing = nextStats[realHash]
+            nextStats[realHash] = if (existing == null) {
+                fbStats.copy(contentHash = realHash)
+            } else {
+                existing.copy(
+                    playCount = existing.playCount + fbStats.playCount,
+                    earlySkips = existing.earlySkips + fbStats.earlySkips,
+                    completions = existing.completions + fbStats.completions,
+                    outroSkips = existing.outroSkips + fbStats.outroSkips,
+                    totalScore = existing.totalScore + fbStats.totalScore,
+                    lastPlayedMs = maxOf(existing.lastPlayedMs, fbStats.lastPlayedMs),
+                    firstSeenMs = minOf(existing.firstSeenMs, fbStats.firstSeenMs)
+                )
+            }
+        }
+
+        val nextEdges = mutableMapOf<String, MutableMap<String, Int>>()
+        val outgoingFromFallback = snapshot.vibeEdges[fallbackHash].orEmpty()
+        for ((src, targets) in snapshot.vibeEdges) {
+            if (src == fallbackHash) continue
+            val updatedTargets = mutableMapOf<String, Int>()
+            for ((dst, count) in targets) {
+                val resolvedDst = if (dst == fallbackHash) realHash else dst
+                if (resolvedDst != src && count > 0) {
+                    updatedTargets[resolvedDst] = (updatedTargets[resolvedDst] ?: 0) + count
+                }
+            }
+            if (updatedTargets.isNotEmpty()) {
+                nextEdges[src] = updatedTargets
+            }
+        }
+        if (outgoingFromFallback.isNotEmpty()) {
+            val realTargets = nextEdges.getOrPut(realHash) { mutableMapOf() }
+            for ((dst, count) in outgoingFromFallback) {
+                val resolvedDst = if (dst == fallbackHash) realHash else dst
+                if (resolvedDst != realHash && count > 0) {
+                    realTargets[resolvedDst] = (realTargets[resolvedDst] ?: 0) + count
+                }
+            }
+            if (realTargets.isEmpty()) nextEdges.remove(realHash)
+        }
+
+        return snapshot.copy(
+            statsByHash = nextStats,
+            vibeEdges = nextEdges
+        )
     }
 
     /**
@@ -168,18 +265,20 @@ object SmartStatsEngine {
     }
 
     /**
-     * Returns the #1 Most Played track (or null if none have plays yet).
+     * Returns the #1 Most Played track with strictly more than 15 plays (> 15),
+     * or null if no track has exceeded 15 plays yet.
      */
     fun mostPlayedTrack(
         tracks: List<Track>,
         snapshot: SmartStatsSnapshot,
-        hashFor: (Track) -> String
+        hashFor: (Track) -> String,
+        minPlayCountExclusive: Int = 15
     ): Pair<Track, TrackListenStats>? {
         return tracks
             .asSequence()
             .mapNotNull { track ->
                 val stats = snapshot.statsByHash[hashFor(track)] ?: return@mapNotNull null
-                if (stats.playCount <= 0) return@mapNotNull null
+                if (stats.playCount <= minPlayCountExclusive) return@mapNotNull null
                 track to stats
             }
             .sortedWith(

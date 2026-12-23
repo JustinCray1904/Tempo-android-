@@ -10,7 +10,7 @@ import kotlin.math.tanh
 
 /**
  * Pure Kotlin DSP math utilities shared by the real-time AudioProcessor,
- * crossfade mixer, and unit tests.
+ * crossfade mixer, beat detector, and unit tests.
  */
 object TempoDspMath {
 
@@ -34,7 +34,7 @@ object TempoDspMath {
     }
 
     /**
-     * Soft-knee peak limiter preventing digital clipping on heavy Bass Boost + Reverb.
+     * Soft-knee peak limiter preventing digital clipping on heavy Bass Boost + EQ + Reverb.
      */
     fun softLimit(sample: Float): Float {
         val absVal = abs(sample)
@@ -53,6 +53,60 @@ object TempoDspMath {
         val drive = 1f + amount * 2.4f
         val wet = tanh(sample * drive) / tanh(drive)
         return sample * (1f - amount) + wet * amount
+    }
+
+    /**
+     * Fast low-pass (~140 Hz) sub-bass onset / beat energy tracker for live visualizers.
+     * Tracks sudden kick/bass transients above rolling bass energy so visualizers pulse on the beat.
+     */
+    class BeatTracker(sampleRate: Int = 44100) {
+        private var lpCoeff = computeLpCoeff(sampleRate.coerceAtLeast(8000), 140f)
+        private var lowLp = 0f
+        private var avgLowEnergy = 0.02f
+        private var beatEnvelope = 0f
+
+        fun configure(sampleRate: Int) {
+            lpCoeff = computeLpCoeff(sampleRate.coerceAtLeast(8000), 140f)
+            reset()
+        }
+
+        fun reset() {
+            lowLp = 0f
+            avgLowEnergy = 0.02f
+            beatEnvelope = 0f
+        }
+
+        /**
+         * Processes a PCM chunk's mono amplitude samples (in -1f..1f) and returns a punchy
+         * normalized beat/energy value in 0f..1f.
+         */
+        fun processFrame(peakOverall: Float, bassEnergySum: Float, sampleCount: Int): Float {
+            if (sampleCount <= 0) return beatEnvelope.coerceIn(0f, 1f)
+            val frameBass = (bassEnergySum / sampleCount).coerceIn(0f, 1.5f)
+            // Update slow baseline low-frequency energy
+            avgLowEnergy = avgLowEnergy * 0.90f + frameBass * 0.10f
+            val ratio = (frameBass / (avgLowEnergy + 0.015f))
+            // Onset spike when low energy jumps >= 1.28x rolling bass baseline
+            val transient = ((ratio - 1.15f) * 0.85f).coerceIn(0f, 1f)
+            val combined = (peakOverall * 0.42f + frameBass * 1.45f + transient * 0.85f).coerceIn(0f, 1f)
+            beatEnvelope = if (combined > beatEnvelope) {
+                beatEnvelope * 0.25f + combined * 0.75f // snappy attack
+            } else {
+                beatEnvelope * 0.78f + combined * 0.22f // musical exponential decay
+            }
+            return beatEnvelope.coerceIn(0f, 1f)
+        }
+
+        fun stepLowPass(monoSample: Float): Float {
+            lowLp += lpCoeff * (monoSample - lowLp)
+            return abs(lowLp)
+        }
+
+        private fun computeLpCoeff(sr: Int, cutoffHz: Float): Float {
+            val rc = 1.0f / (2f * PI.toFloat() * cutoffHz)
+            val dt = 1.0f / sr.toFloat()
+            return (dt / (rc + dt)).coerceIn(0.001f, 0.5f)
+        }
     }
 
     /**
@@ -120,6 +174,27 @@ object TempoDspMath {
             b2 = (a * ((a + 1.0) - (a - 1.0) * cosW - twoSqrtAAlpha) / a0).toFloat()
             a1 = (-2.0 * ((a - 1.0) + (a + 1.0) * cosW) / a0).toFloat()
             a2 = (((a + 1.0) + (a - 1.0) * cosW - twoSqrtAAlpha) / a0).toFloat()
+        }
+
+        /**
+         * Constant-Q Peaking EQ filter for multi-band graphic equalizer.
+         */
+        fun setPeakingEq(sampleRate: Float, centerHz: Float, gainDb: Float, q: Float = 1.41f) {
+            if (abs(gainDb) < 0.05f) {
+                setBypass()
+                return
+            }
+            val fc = centerHz.coerceIn(25f, sampleRate * 0.44f)
+            val a = 10.0.pow(gainDb.coerceIn(-12f, 12f) / 40.0)
+            val w0 = 2.0 * PI * fc / sampleRate
+            val cosW = cos(w0)
+            val alpha = sin(w0) / (2.0 * q)
+            val a0 = 1.0 + alpha / a
+            b0 = ((1.0 + alpha * a) / a0).toFloat()
+            b1 = ((-2.0 * cosW) / a0).toFloat()
+            b2 = ((1.0 - alpha * a) / a0).toFloat()
+            a1 = ((-2.0 * cosW) / a0).toFloat()
+            a2 = ((1.0 - alpha / a) / a0).toFloat()
         }
 
         fun process(x: Float): Float {

@@ -1,0 +1,304 @@
+package com.example.intelligence
+
+import android.content.Context
+import com.example.data.local.PreferencesRepository
+import com.example.data.local.TempoDatabase
+import com.example.data.model.Track
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Process-scoped intelligence & playback persistence store backed by Application context.
+ *
+ * Keeps:
+ * - Persisted URI <-> contentHash mappings (with file size/mtime fingerprints) so stats survive
+ *   restarts and unchanged files are not re-decoded unnecessarily, while replaced files are detected.
+ * - Migration from fallback hashes to real content hashes (stats + vibe graph edges).
+ * - O(1) URI-keyed track index replacing repeated linear scans in playback callbacks.
+ * - Service-independent persistence for listen outcomes, vibe transitions, and video positions.
+ */
+class TempoIntelligenceStore private constructor(private val appContext: Context) {
+
+    private val prefsRepo = PreferencesRepository(appContext)
+    private val dao = TempoDatabase.getInstance(appContext).tempoDao()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val statsMutex = Mutex()
+    private val loadMutex = Mutex()
+
+    private val _smartStats = MutableStateFlow(SmartStatsSnapshot())
+    val smartStats: StateFlow<SmartStatsSnapshot> = _smartStats.asStateFlow()
+
+    private val _scannerStatusText = MutableStateFlow("")
+    val scannerStatusText: StateFlow<String> = _scannerStatusText.asStateFlow()
+
+    private val tracksByUri = ConcurrentHashMap<String, Track>()
+    private val uriToContentHash = ConcurrentHashMap<String, String>()
+
+    @Volatile
+    private var loaded = false
+    private var backgroundScanJob: Job? = null
+    private var lastScannedLibrarySignature: Int = 0
+
+    init {
+        scope.launch {
+            ensureLoaded()
+        }
+    }
+
+    suspend fun ensureLoaded() {
+        if (loaded) return
+        loadMutex.withLock {
+            if (loaded) return
+            val savedJson = runCatching { prefsRepo.smartStatsJson.first() }.getOrNull()
+            val decoded = SmartStatsCodec.decode(savedJson)
+            decoded.uriMappings.forEach { (uri, mapping) ->
+                if (mapping.contentHash.isNotBlank()) {
+                    uriToContentHash[uri] = mapping.contentHash
+                }
+            }
+            _smartStats.value = decoded
+            loaded = true
+        }
+    }
+
+    fun indexTracks(tracks: Collection<Track>) {
+        for (track in tracks) {
+            tracksByUri[track.uri] = track
+        }
+    }
+
+    fun trackByUri(uri: String): Track? = tracksByUri[uri]
+
+    fun hashForTrack(track: Track): String {
+        return uriToContentHash[track.uri] ?: SmartStatsEngine.fallbackContentHash(track)
+    }
+
+    fun hashForUri(uri: String): String? {
+        uriToContentHash[uri]?.let { return it }
+        val track = tracksByUri[uri] ?: return null
+        return SmartStatsEngine.fallbackContentHash(track)
+    }
+
+    fun normalizationGainForUri(uri: String): Float {
+        val hash = hashForUri(uri) ?: return 1f
+        val analysis = _smartStats.value.analysisByHash[hash] ?: return 1f
+        return AudioContextIntelligence.dbToLinearGain(analysis.gainDbOffset)
+    }
+
+    fun isTailQuietForUri(uri: String): Boolean {
+        val hash = hashForUri(uri) ?: return false
+        return _smartStats.value.analysisByHash[hash]?.tailIsQuiet ?: false
+    }
+
+    fun recordListenOutcome(
+        uri: String,
+        listenedMs: Long,
+        durationMs: Long,
+        isManualSkip: Boolean
+    ) {
+        if (durationMs <= 0L) return
+        val ratio = (listenedMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+        scope.launch {
+            ensureLoaded()
+            val hash = hashForUri(uri) ?: return@launch
+            mutateSmartStats { snapshot ->
+                SmartStatsEngine.recordListenOutcome(
+                    snapshot = snapshot,
+                    contentHash = hash,
+                    listenRatio = ratio,
+                    manualOutroSkip = isManualSkip
+                )
+            }
+        }
+    }
+
+    fun recordTransition(fromUri: String, toUri: String) {
+        if (fromUri == toUri) return
+        scope.launch {
+            ensureLoaded()
+            val fromHash = hashForUri(fromUri) ?: return@launch
+            val toHash = hashForUri(toUri) ?: return@launch
+            mutateSmartStats { snapshot ->
+                SmartStatsEngine.recordVibeTransition(
+                    snapshot = snapshot,
+                    fromHash = fromHash,
+                    toHash = toHash
+                )
+            }
+        }
+    }
+
+    fun saveVideoPosition(videoId: String, positionMs: Long) {
+        scope.launch {
+            dao.updateVideoPosition(videoId, positionMs.coerceAtLeast(0L))
+        }
+    }
+
+    suspend fun saveVideoPositionNow(videoId: String, positionMs: Long) {
+        dao.updateVideoPosition(videoId, positionMs.coerceAtLeast(0L))
+    }
+
+    fun scheduleLibraryScan(library: List<StackedTrack>) {
+        if (library.isEmpty()) {
+            _scannerStatusText.value = "Waiting for local music"
+            return
+        }
+        indexTracks(library.map { it.primary })
+
+        val sig = library.fold(17) { acc, item -> 31 * acc + item.primary.uri.hashCode() }
+        if (sig == lastScannedLibrarySignature && backgroundScanJob?.isActive == true) return
+        lastScannedLibrarySignature = sig
+
+        backgroundScanJob?.cancel()
+        backgroundScanJob = scope.launch {
+            ensureLoaded()
+
+            // Immediately migrate any pre-existing fallback-hash records whose real hash is already known
+            val initialSnapshot = _smartStats.value
+            val immediateMigrations = mutableListOf<Pair<String, String>>()
+            for (item in library) {
+                val track = item.primary
+                val realHash = uriToContentHash[track.uri] ?: continue
+                val fallback = SmartStatsEngine.fallbackContentHash(track)
+                if (fallback != realHash && (
+                        initialSnapshot.statsByHash.containsKey(fallback) ||
+                            initialSnapshot.vibeEdges.containsKey(fallback) ||
+                            initialSnapshot.vibeEdges.values.any { it.containsKey(fallback) }
+                        )
+                ) {
+                    immediateMigrations.add(fallback to realHash)
+                }
+            }
+            if (immediateMigrations.isNotEmpty()) {
+                mutateSmartStats { snap ->
+                    var current = snap
+                    for ((fb, real) in immediateMigrations) {
+                        current = SmartStatsEngine.migrateFallbackHash(current, fb, real)
+                    }
+                    current
+                }
+            }
+
+            var analyzedCount = 0
+            val pendingAnalysis = HashMap<String, AudioAnalysisEntry>()
+            val pendingMappings = HashMap<String, UriHashMapping>()
+            val pendingMigrations = mutableListOf<Pair<String, String>>()
+
+            for (item in library) {
+                val track = item.primary
+                val snapNow = _smartStats.value
+                val fingerprint = AudioContextIntelligence.readFileFingerprint(appContext, track.uri)
+                val cachedMapping = snapNow.uriMappings[track.uri]
+                val cachedAnalysis = cachedMapping?.let {
+                    snapNow.analysisByHash[it.contentHash] ?: pendingAnalysis[it.contentHash]
+                }
+
+                if (SmartStatsEngine.isCachedMappingValid(
+                        mapping = cachedMapping,
+                        analysis = cachedAnalysis,
+                        currentSizeBytes = fingerprint.sizeBytes,
+                        currentLastModifiedMs = fingerprint.lastModifiedMs
+                    )
+                ) {
+                    uriToContentHash[track.uri] = cachedMapping!!.contentHash
+                    analyzedCount++
+                    continue
+                }
+
+                if (!AudioContextIntelligence.canRunHeavyBackgroundScan(appContext)) {
+                    _scannerStatusText.value =
+                        AudioContextIntelligence.scannerStatusLabel(appContext, analyzedCount, library.size)
+                    break
+                }
+
+                val (hash, entry) = AudioContextIntelligence.analyzeTrackLightweight(appContext, track, item.mood)
+                uriToContentHash[track.uri] = hash
+                pendingAnalysis[hash] = entry
+                pendingMappings[track.uri] = UriHashMapping(
+                    uri = track.uri,
+                    contentHash = hash,
+                    sizeBytes = fingerprint.sizeBytes,
+                    lastModifiedMs = fingerprint.lastModifiedMs
+                )
+                val fallback = SmartStatsEngine.fallbackContentHash(track)
+                if (fallback != hash) {
+                    pendingMigrations.add(fallback to hash)
+                }
+                analyzedCount++
+
+                if (pendingAnalysis.size >= 20) {
+                    commitScanBatch(pendingAnalysis, pendingMappings, pendingMigrations)
+                    _scannerStatusText.value =
+                        AudioContextIntelligence.scannerStatusLabel(appContext, analyzedCount, library.size)
+                }
+                delay(60L)
+            }
+
+            if (pendingAnalysis.isNotEmpty() || pendingMappings.isNotEmpty() || pendingMigrations.isNotEmpty()) {
+                commitScanBatch(pendingAnalysis, pendingMappings, pendingMigrations)
+            }
+            _scannerStatusText.value =
+                AudioContextIntelligence.scannerStatusLabel(appContext, analyzedCount, library.size)
+        }
+    }
+
+    private suspend fun commitScanBatch(
+        pendingAnalysis: MutableMap<String, AudioAnalysisEntry>,
+        pendingMappings: MutableMap<String, UriHashMapping>,
+        pendingMigrations: MutableList<Pair<String, String>>
+    ) {
+        val analysisBatch = HashMap(pendingAnalysis)
+        val mappingBatch = HashMap(pendingMappings)
+        val migrationBatch = pendingMigrations.toList()
+        pendingAnalysis.clear()
+        pendingMappings.clear()
+        pendingMigrations.clear()
+
+        mutateSmartStats { snap ->
+            var next = snap.copy(
+                analysisByHash = snap.analysisByHash + analysisBatch,
+                uriMappings = snap.uriMappings + mappingBatch
+            )
+            for ((fb, real) in migrationBatch) {
+                next = SmartStatsEngine.migrateFallbackHash(next, fb, real)
+            }
+            next
+        }
+    }
+
+    private suspend fun mutateSmartStats(
+        persist: Boolean = true,
+        transform: (SmartStatsSnapshot) -> SmartStatsSnapshot
+    ) {
+        statsMutex.withLock {
+            val updated = transform(_smartStats.value)
+            if (updated == _smartStats.value) return
+            _smartStats.value = updated
+            if (persist) {
+                prefsRepo.saveSmartStatsJson(SmartStatsCodec.encode(updated))
+            }
+        }
+    }
+
+    companion object {
+        @Volatile
+        private var INSTANCE: TempoIntelligenceStore? = null
+
+        fun getInstance(context: Context): TempoIntelligenceStore {
+            return INSTANCE ?: synchronized(this) {
+                INSTANCE ?: TempoIntelligenceStore(context.applicationContext).also { INSTANCE = it }
+            }
+        }
+    }
+}

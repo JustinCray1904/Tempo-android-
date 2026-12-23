@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Bedtime
@@ -23,11 +24,13 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -41,11 +44,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.Track
 import com.example.data.model.formatDuration
 import com.example.ui.components.AnimatedEqualizerBars
+import com.example.ui.components.SearchableMultiPickerSheet
+import com.example.ui.components.SelectableMediaRow
 import com.example.ui.components.TempoArtwork
 import com.example.ui.theme.LocalTempoPalette
 import com.example.ui.theme.MonoTimeStyle
@@ -56,15 +62,18 @@ fun QueueSheet(
     queue: List<Track>,
     currentIndex: Int,
     isPlaying: Boolean,
+    allLibraryTracks: List<Track> = emptyList(),
     onDismiss: () -> Unit,
     onJumpToIndex: (Int) -> Unit,
     onMoveItem: (Int, Int) -> Unit,
     onRemoveIndex: (Int) -> Unit,
+    onAddTracksToQueue: (List<Track>) -> Unit = {},
     onClearQueue: () -> Unit,
     onSaveAsPlaylist: (String) -> Unit
 ) {
     val palette = LocalTempoPalette.current
     var saveDialogOpen by remember { mutableStateOf(false) }
+    var showAddTracksPicker by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -80,6 +89,14 @@ fun QueueSheet(
                     Text("Up Next", style = MaterialTheme.typography.headlineSmall, color = palette.inkPrimary)
                     Text("${queue.size} queued", style = MaterialTheme.typography.bodySmall, color = palette.inkSecondary)
                 }
+                if (allLibraryTracks.isNotEmpty()) {
+                    IconButton(
+                        onClick = { showAddTracksPicker = true },
+                        modifier = Modifier.testTag("queue_add_songs_button")
+                    ) {
+                        Icon(Icons.Rounded.Add, "Add songs to queue", tint = palette.primary)
+                    }
+                }
                 if (queue.isNotEmpty()) {
                     IconButton(onClick = { saveDialogOpen = true }) {
                         Icon(Icons.Rounded.PlaylistAdd, "Save queue as playlist", tint = palette.primary)
@@ -91,12 +108,34 @@ fun QueueSheet(
             }
             Spacer(Modifier.height(10.dp))
             if (queue.isEmpty()) {
-                Text(
-                    "Queue is empty.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.inkMuted,
-                    modifier = Modifier.padding(vertical = 32.dp)
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        "Queue is empty.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.inkMuted
+                    )
+                    if (allLibraryTracks.isNotEmpty()) {
+                        Spacer(Modifier.height(12.dp))
+                        OutlinedButton(
+                            onClick = { showAddTracksPicker = true },
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.5f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.primary),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("queue_empty_add_button")
+                        ) {
+                            Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Add Music to Queue")
+                        }
+                    }
+                }
             } else {
                 LazyColumn(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -157,6 +196,34 @@ fun QueueSheet(
                 }
             }
         }
+    }
+
+    if (showAddTracksPicker) {
+        val trackByUri = remember(allLibraryTracks) { allLibraryTracks.associateBy { it.uri } }
+        val pickerItems = remember(allLibraryTracks) {
+            allLibraryTracks.map { t ->
+                SelectableMediaRow(
+                    key = t.uri,
+                    title = t.title,
+                    subtitle = "${t.artist} • ${t.folderName}",
+                    artworkUri = t.albumArtUri,
+                    trailingBadge = formatDuration(t.durationMs),
+                    alreadyAdded = false
+                )
+            }
+        }
+        SearchableMultiPickerSheet(
+            title = "Add to Queue",
+            subtitle = "Choose songs to play next",
+            items = pickerItems,
+            confirmLabel = { count -> if (count == 0) "Queue Next" else "Queue $count Next" },
+            onDismiss = { showAddTracksPicker = false },
+            onConfirm = { uris ->
+                val chosen = uris.mapNotNull { trackByUri[it] }
+                if (chosen.isNotEmpty()) onAddTracksToQueue(chosen)
+                showAddTracksPicker = false
+            }
+        )
     }
 
     if (saveDialogOpen) {

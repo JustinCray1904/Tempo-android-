@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -8,33 +9,51 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.LibraryAdd
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -45,7 +64,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -59,15 +80,23 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.VideoItem
+import com.example.data.model.VideoPlaylistSummary
+import com.example.data.model.VideoSubTab
 import com.example.data.model.formatDuration
 import com.example.data.model.formatFileSize
+import com.example.ui.components.SearchableMultiPickerSheet
+import com.example.ui.components.SelectableMediaRow
+import com.example.ui.components.SlidingCapsuleControl
+import com.example.ui.components.TempoBreathingEmptyEmblem
 import com.example.ui.motion.tempoPressScale
 import com.example.ui.theme.LocalTempoPalette
 import com.example.ui.theme.MonoBadgeStyle
@@ -80,25 +109,45 @@ private enum class VideoSortMode(val label: String) {
 
 @Composable
 fun VideosScreen(
+    subTab: VideoSubTab,
     videos: List<VideoItem>,
+    videoPlaylists: List<VideoPlaylistSummary>,
     bottomContentPadding: Dp,
     isPartialVideoPermission: Boolean = false,
+    onSelectSubTab: (VideoSubTab) -> Unit,
+    onPickVideoFolder: () -> Unit,
     onPickVideosPhotoPicker: () -> Unit,
     onPickVideosFiles: () -> Unit,
     onScanVideos: () -> Unit = {},
     onLoadThumbnailUri: suspend (String) -> String? = { null },
-    onPlayVideo: (VideoItem) -> Unit,
-    onDeleteVideo: (String) -> Unit
+    onPlayVideo: (VideoItem, Boolean) -> Unit,
+    onDeleteVideo: (String) -> Unit,
+    onCreateVideoPlaylist: (String, List<String>) -> Unit,
+    onRenameVideoPlaylist: (Long, String) -> Unit,
+    onDeleteVideoPlaylist: (Long) -> Unit,
+    onAddVideosToPlaylist: (Long, List<String>) -> Unit,
+    onRemoveVideoFromPlaylist: (Long, String) -> Unit
 ) {
     val palette = LocalTempoPalette.current
     var searchQuery by remember { mutableStateOf("") }
     var sortMode by remember { mutableStateOf(VideoSortMode.NEWEST) }
     var searchOpen by remember { mutableStateOf(false) }
+    var addMenuOpen by remember { mutableStateOf(false) }
 
-    val filteredVideos = remember(videos, searchQuery, sortMode) {
+    var openedFolderName by remember { mutableStateOf<String?>(null) }
+    var openedPlaylistId by remember { mutableStateOf<Long?>(null) }
+
+    var infoVideo by remember { mutableStateOf<VideoItem?>(null) }
+    var addToPlaylistVideo by remember { mutableStateOf<VideoItem?>(null) }
+    var createPlaylistOpen by remember { mutableStateOf(false) }
+    var createPlaylistSeedIds by remember { mutableStateOf<List<String>>(emptyList()) }
+    var renamePlaylistTarget by remember { mutableStateOf<VideoPlaylistSummary?>(null) }
+    var pickerForPlaylist by remember { mutableStateOf<VideoPlaylistSummary?>(null) }
+
+    val sortedVideos = remember(videos, searchQuery, sortMode) {
         val q = searchQuery.trim().lowercase()
         val matched = if (q.isEmpty()) videos else videos.filter {
-            it.title.lowercase().contains(q)
+            it.title.lowercase().contains(q) || it.folderName.lowercase().contains(q)
         }
         when (sortMode) {
             VideoSortMode.NEWEST -> matched.sortedByDescending { it.addedAt }
@@ -107,26 +156,44 @@ fun VideosScreen(
         }
     }
 
+    val longVideos = remember(sortedVideos) { sortedVideos.filterNot { it.isShort } }
+    val shortVideos = remember(sortedVideos) { sortedVideos.filter { it.isShort } }
+    val videosById = remember(videos) { videos.associateBy { it.id } }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Transparent)
     ) {
+        // Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 6.dp),
+                .padding(start = 20.dp, end = 6.dp, top = 12.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text("Videos", style = MaterialTheme.typography.displaySmall, color = palette.inkPrimary)
                 Text(
-                    text = if (videos.isEmpty()) "Unified Media3 player • Clean audio"
-                    else "${videos.size} local ${if (videos.size == 1) "video" else "videos"}",
+                    text = if (videos.isEmpty()) "VLC-style offline player • No notifications"
+                    else "${longVideos.size} videos • ${shortVideos.size} shorts",
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.inkMuted
                 )
             }
+
+            IconButton(
+                onClick = onPickVideoFolder,
+                modifier = Modifier.testTag("pick_video_folder_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.CreateNewFolder,
+                    contentDescription = "Add video folder",
+                    tint = palette.secondary,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+
             if (videos.isNotEmpty()) {
                 IconButton(
                     onClick = {
@@ -143,6 +210,7 @@ fun VideosScreen(
                     )
                 }
             }
+
             IconButton(
                 onClick = onScanVideos,
                 modifier = Modifier.testTag("scan_videos_button")
@@ -154,16 +222,58 @@ fun VideosScreen(
                     modifier = Modifier.size(22.dp)
                 )
             }
-            IconButton(
-                onClick = onPickVideosPhotoPicker,
-                modifier = Modifier.testTag("add_video_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Add,
-                    contentDescription = "Add videos",
-                    tint = palette.secondary,
-                    modifier = Modifier.size(26.dp)
-                )
+
+            Box {
+                IconButton(
+                    onClick = { addMenuOpen = true },
+                    modifier = Modifier.testTag("add_video_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "Video options",
+                        tint = palette.secondary,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+                DropdownMenu(
+                    expanded = addMenuOpen,
+                    onDismissRequest = { addMenuOpen = false },
+                    containerColor = palette.sheetSurface
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Select Video Folder", color = palette.inkPrimary) },
+                        leadingIcon = { Icon(Icons.Rounded.CreateNewFolder, null, tint = palette.secondary) },
+                        onClick = {
+                            addMenuOpen = false
+                            onPickVideoFolder()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Pick from Gallery", color = palette.inkPrimary) },
+                        leadingIcon = { Icon(Icons.Rounded.VideoLibrary, null, tint = palette.primary) },
+                        onClick = {
+                            addMenuOpen = false
+                            onPickVideosPhotoPicker()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Browse Video Files", color = palette.inkPrimary) },
+                        leadingIcon = { Icon(Icons.Rounded.FolderOpen, null, tint = palette.inkSecondary) },
+                        onClick = {
+                            addMenuOpen = false
+                            onPickVideosFiles()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("New Video Playlist", color = palette.inkPrimary) },
+                        leadingIcon = { Icon(Icons.Rounded.PlaylistAdd, null, tint = palette.secondary) },
+                        onClick = {
+                            addMenuOpen = false
+                            createPlaylistSeedIds = emptyList()
+                            createPlaylistOpen = true
+                        }
+                    )
+                }
             }
         }
 
@@ -171,7 +281,7 @@ fun VideosScreen(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = { Text("Search videos…", color = palette.inkMuted) },
+                placeholder = { Text("Search videos or folders…", color = palette.inkMuted) },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp),
                 leadingIcon = { Icon(Icons.Rounded.Search, null, tint = palette.inkMuted) },
@@ -197,38 +307,15 @@ fun VideosScreen(
             )
         }
 
-        if (videos.isNotEmpty()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                VideoSortMode.entries.forEach { mode ->
-                    val selected = sortMode == mode
-                    FilterChip(
-                        selected = selected,
-                        onClick = { sortMode = mode },
-                        label = { Text(mode.label, style = MaterialTheme.typography.labelMedium) },
-                        shape = RoundedCornerShape(999.dp),
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = palette.secondaryContainer,
-                            selectedLabelColor = palette.secondary,
-                            containerColor = palette.surface,
-                            labelColor = palette.inkSecondary
-                        ),
-                        border = FilterChipDefaults.filterChipBorder(
-                            enabled = true,
-                            selected = selected,
-                            borderColor = palette.border,
-                            selectedBorderColor = palette.secondary.copy(alpha = 0.5f)
-                        ),
-                        modifier = Modifier.testTag("video_sort_${mode.name.lowercase()}")
-                    )
-                }
-            }
-        }
+        // Swipeable capsule tabs: Videos / Shorts / Playlist
+        SlidingCapsuleControl(
+            options = VideoSubTab.entries.map { it.label },
+            selectedIndex = VideoSubTab.entries.indexOf(subTab),
+            onSelect = { onSelectSubTab(VideoSubTab.entries[it]) },
+            accentColor = palette.secondary,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            testTagPrefix = "video_tab"
+        )
 
         if (isPartialVideoPermission) {
             Surface(
@@ -237,7 +324,7 @@ fun VideosScreen(
                 border = BorderStroke(1.dp, palette.secondary.copy(alpha = 0.45f)),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
                     .clickable(onClick = onScanVideos)
                     .testTag("partial_video_permission_banner")
             ) {
@@ -254,131 +341,654 @@ fun VideosScreen(
                         modifier = Modifier.weight(1f)
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "Manage",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = palette.secondary
-                    )
+                    Text("Manage", style = MaterialTheme.typography.labelLarge, color = palette.secondary)
                 }
             }
         }
 
-        if (videos.isEmpty()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(start = 28.dp, end = 28.dp, bottom = bottomContentPadding),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Image(
-                    painter = painterResource(R.drawable.img_empty_video_1798021021738),
-                    contentDescription = "Local videos studio illustration",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(16f / 9f)
-                        .clip(RoundedCornerShape(22.dp))
-                )
-                Spacer(Modifier.height(22.dp))
-                Text(
-                    text = "Watch offline videos in Tempo",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = palette.inkPrimary,
-                    textAlign = TextAlign.Center
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "Scan your phone for local videos with live thumbnails, or pick individual files. Audio Mod automatically steps aside during video playback.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.inkSecondary,
-                    textAlign = TextAlign.Center
-                )
-                Spacer(Modifier.height(22.dp))
-                Button(
-                    onClick = onScanVideos,
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = palette.secondary,
-                        contentColor = palette.onSecondary
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .tempoPressScale()
-                        .testTag("scan_videos_empty_button")
-                ) {
-                    Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Scan Device Videos", style = MaterialTheme.typography.titleMedium)
-                }
-                Spacer(Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = onPickVideosPhotoPicker,
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, palette.border),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.inkPrimary),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .tempoPressScale()
-                            .testTag("pick_videos_button")
-                    ) {
-                        Icon(Icons.Rounded.VideoLibrary, null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Pick Videos", style = MaterialTheme.typography.labelLarge, maxLines = 1)
-                    }
-                    OutlinedButton(
-                        onClick = onPickVideosFiles,
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, palette.border),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.inkPrimary),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .tempoPressScale()
-                            .testTag("import_video_files_button")
-                    ) {
-                        Icon(Icons.Rounded.FolderOpen, null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Browse Files", style = MaterialTheme.typography.labelLarge, maxLines = 1)
-                    }
-                }
-            }
-        } else if (filteredVideos.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(bottom = bottomContentPadding),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "No videos match \"$searchQuery\"",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.inkSecondary
-                )
-            }
+        if (videos.isEmpty() && videoPlaylists.isEmpty()) {
+            VideosEmptyState(
+                bottomContentPadding = bottomContentPadding,
+                onScanVideos = onScanVideos,
+                onPickFolder = onPickVideoFolder,
+                onPickVideosPhotoPicker = onPickVideosPhotoPicker,
+                onPickVideosFiles = onPickVideosFiles
+            )
         } else {
-            LazyColumn(
-                contentPadding = PaddingValues(
-                    start = 16.dp,
-                    end = 16.dp,
-                    top = 4.dp,
-                    bottom = bottomContentPadding
-                ),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+            val pagerState = rememberPagerState(
+                initialPage = VideoSubTab.entries.indexOf(subTab),
+                pageCount = { VideoSubTab.entries.size }
+            )
+            LaunchedEffect(subTab) {
+                val targetPage = VideoSubTab.entries.indexOf(subTab)
+                if (pagerState.currentPage != targetPage) {
+                    pagerState.animateScrollToPage(targetPage)
+                }
+            }
+            LaunchedEffect(pagerState.settledPage) {
+                val settledTab = VideoSubTab.entries[pagerState.settledPage]
+                if (settledTab != subTab) {
+                    onSelectSubTab(settledTab)
+                }
+            }
+
+            HorizontalPager(
+                state = pagerState,
+                beyondViewportPageCount = 1,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .testTag("video_subtab_pager")
+            ) { page ->
+                when (VideoSubTab.entries[page]) {
+                    VideoSubTab.VIDEOS -> {
+                        VideosFolderOrGridPage(
+                            videos = longVideos,
+                            openedFolderName = openedFolderName,
+                            sortMode = sortMode,
+                            onChangeSortMode = { sortMode = it },
+                            bottomContentPadding = bottomContentPadding,
+                            onOpenFolder = { openedFolderName = it },
+                            onCloseFolder = { openedFolderName = null },
+                            onLoadThumbnailUri = onLoadThumbnailUri,
+                            onPlayVideo = onPlayVideo,
+                            onAddToPlaylist = { addToPlaylistVideo = it },
+                            onShowInfo = { infoVideo = it },
+                            onDeleteVideo = onDeleteVideo
+                        )
+                    }
+                    VideoSubTab.SHORTS -> {
+                        ShortsGridPage(
+                            shorts = shortVideos,
+                            sortMode = sortMode,
+                            onChangeSortMode = { sortMode = it },
+                            bottomContentPadding = bottomContentPadding,
+                            onLoadThumbnailUri = onLoadThumbnailUri,
+                            onPlayVideo = onPlayVideo,
+                            onAddToPlaylist = { addToPlaylistVideo = it },
+                            onShowInfo = { infoVideo = it },
+                            onDeleteVideo = onDeleteVideo,
+                            onPickFolder = onPickVideoFolder
+                        )
+                    }
+                    VideoSubTab.PLAYLIST -> {
+                        VideoPlaylistsPage(
+                            playlists = videoPlaylists,
+                            videosById = videosById,
+                            openedPlaylistId = openedPlaylistId,
+                            bottomContentPadding = bottomContentPadding,
+                            onOpenPlaylist = { openedPlaylistId = it },
+                            onClosePlaylist = { openedPlaylistId = null },
+                            onCreatePlaylist = {
+                                createPlaylistSeedIds = emptyList()
+                                createPlaylistOpen = true
+                            },
+                            onRenamePlaylist = { renamePlaylistTarget = it },
+                            onDeletePlaylist = { pl ->
+                                if (openedPlaylistId == pl.id) openedPlaylistId = null
+                                onDeleteVideoPlaylist(pl.id)
+                            },
+                            onRequestAddVideos = { pl -> pickerForPlaylist = pl },
+                            onRemoveVideoFromPlaylist = onRemoveVideoFromPlaylist,
+                            onLoadThumbnailUri = onLoadThumbnailUri,
+                            onPlayVideo = onPlayVideo,
+                            onShowInfo = { infoVideo = it }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // Video Info Dialog
+    infoVideo?.let { vid ->
+        AlertDialog(
+            onDismissRequest = { infoVideo = null },
+            containerColor = palette.sheetSurface,
+            title = {
+                Text(vid.title, style = MaterialTheme.typography.titleMedium, color = palette.inkPrimary, maxLines = 2)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    VideoDetailRow("Folder", vid.folderName.ifBlank { "Device" })
+                    VideoDetailRow("Duration", formatDuration(vid.durationMs))
+                    VideoDetailRow("Quality", if (vid.width > 0 && vid.height > 0) "${vid.qualityBadge} (${vid.width}×${vid.height})" else vid.qualityBadge)
+                    if (vid.sizeBytes > 0L) VideoDetailRow("File Size", formatFileSize(vid.sizeBytes))
+                    VideoDetailRow("Category", if (vid.isShort) "Short (≤ 5 min)" else "Video (> 5 min)")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { infoVideo = null }) {
+                    Text("Close", color = palette.secondary)
+                }
+            }
+        )
+    }
+
+    // Add single video to Video Playlist
+    addToPlaylistVideo?.let { vid ->
+        AlertDialog(
+            onDismissRequest = { addToPlaylistVideo = null },
+            containerColor = palette.sheetSurface,
+            title = { Text("Add to Video Playlist", color = palette.inkPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = palette.secondaryContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                createPlaylistSeedIds = listOf(vid.id)
+                                addToPlaylistVideo = null
+                                createPlaylistOpen = true
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.Add, null, tint = palette.secondary)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Create New Playlist", style = MaterialTheme.typography.titleSmall, color = palette.secondary)
+                        }
+                    }
+                    videoPlaylists.forEach { pl ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = palette.surfaceHigh.copy(alpha = 0.5f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    onAddVideosToPlaylist(pl.id, listOf(vid.id))
+                                    addToPlaylistVideo = null
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.PlaylistPlay, null, tint = palette.inkSecondary)
+                                Spacer(Modifier.width(8.dp))
+                                Text(pl.name, style = MaterialTheme.typography.titleSmall, color = palette.inkPrimary, modifier = Modifier.weight(1f))
+                                Text("${pl.videoCount}", style = MaterialTheme.typography.labelSmall, color = palette.inkMuted)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { addToPlaylistVideo = null }) {
+                    Text("Cancel", color = palette.inkSecondary)
+                }
+            }
+        )
+    }
+
+    // Create Video Playlist Dialog
+    if (createPlaylistOpen) {
+        var name by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { createPlaylistOpen = false },
+            containerColor = palette.sheetSurface,
+            title = { Text("New Video Playlist", color = palette.inkPrimary) },
+            text = {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    placeholder = { Text("e.g. Movie Night", color = palette.inkMuted) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp)
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (name.isNotBlank()) {
+                        onCreateVideoPlaylist(name.trim(), createPlaylistSeedIds)
+                        createPlaylistSeedIds = emptyList()
+                        createPlaylistOpen = false
+                    }
+                }) {
+                    Text("Create", color = palette.secondary)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    createPlaylistSeedIds = emptyList()
+                    createPlaylistOpen = false
+                }) { Text("Cancel", color = palette.inkSecondary) }
+            }
+        )
+    }
+
+    // Rename Video Playlist Dialog
+    renamePlaylistTarget?.let { target ->
+        var name by remember(target.id) { mutableStateOf(target.name) }
+        AlertDialog(
+            onDismissRequest = { renamePlaylistTarget = null },
+            containerColor = palette.sheetSurface,
+            title = { Text("Rename Video Playlist", color = palette.inkPrimary) },
+            text = {
+                OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true)
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (name.isNotBlank()) {
+                        onRenameVideoPlaylist(target.id, name.trim())
+                        renamePlaylistTarget = null
+                    }
+                }) { Text("Save", color = palette.secondary) }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamePlaylistTarget = null }) { Text("Cancel", color = palette.inkSecondary) }
+            }
+        )
+    }
+
+    // Enlarged Searchable Video Picker for Playlist
+    pickerForPlaylist?.let { pl ->
+        val existingSet = remember(pl.videoIds) { pl.videoIds.toSet() }
+        val pickerItems = remember(videos, existingSet) {
+            videos.map { vid ->
+                SelectableMediaRow(
+                    key = vid.id,
+                    title = vid.title,
+                    subtitle = "${vid.folderName.ifBlank { "Videos" }} • ${vid.qualityBadge}",
+                    artworkUri = vid.thumbnailUri,
+                    trailingBadge = formatDuration(vid.durationMs),
+                    alreadyAdded = vid.id in existingSet
+                )
+            }
+        }
+        SearchableMultiPickerSheet(
+            title = "Add to ${pl.name}",
+            subtitle = "${videos.count { it.id !in existingSet }} videos available",
+            items = pickerItems,
+            confirmLabel = { count -> if (count == 0) "Add Videos" else "Add $count ${if (count == 1) "Video" else "Videos"}" },
+            searchPlaceholder = "Search videos by name or folder...",
+            onDismiss = { pickerForPlaylist = null },
+            onConfirm = { ids ->
+                if (ids.isNotEmpty()) onAddVideosToPlaylist(pl.id, ids)
+                pickerForPlaylist = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun VideosFolderOrGridPage(
+    videos: List<VideoItem>,
+    openedFolderName: String?,
+    sortMode: VideoSortMode,
+    onChangeSortMode: (VideoSortMode) -> Unit,
+    bottomContentPadding: Dp,
+    onOpenFolder: (String) -> Unit,
+    onCloseFolder: () -> Unit,
+    onLoadThumbnailUri: suspend (String) -> String?,
+    onPlayVideo: (VideoItem, Boolean) -> Unit,
+    onAddToPlaylist: (VideoItem) -> Unit,
+    onShowInfo: (VideoItem) -> Unit,
+    onDeleteVideo: (String) -> Unit
+) {
+    val palette = LocalTempoPalette.current
+
+    if (openedFolderName != null) {
+        val folderVideos = remember(videos, openedFolderName) {
+            videos.filter { it.folderName.ifBlank { "Videos" } == openedFolderName }
+        }
+        BackHandler(onBack = onCloseFolder)
+        if (folderVideos.isEmpty()) {
+            LaunchedEffect(Unit) { onCloseFolder() }
+        }
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                items(filteredVideos, key = { it.id }) { video ->
-                    VideoCard(
-                        video = video,
+                IconButton(onClick = onCloseFolder, modifier = Modifier.testTag("video_folder_back_button")) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back to folders", tint = palette.inkPrimary)
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = openedFolderName,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = palette.inkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${folderVideos.size} ${if (folderVideos.size == 1) "video" else "videos"}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.inkMuted
+                    )
+                }
+                if (folderVideos.isNotEmpty()) {
+                    TextButton(onClick = { onPlayVideo(folderVideos.first(), true) }) {
+                        Icon(Icons.Rounded.PlayArrow, null, tint = palette.secondary, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Play", color = palette.secondary)
+                    }
+                }
+            }
+            VideoTwoColumnGrid(
+                videos = folderVideos,
+                bottomContentPadding = bottomContentPadding,
+                onLoadThumbnailUri = onLoadThumbnailUri,
+                onPlayVideo = onPlayVideo,
+                onAddToPlaylist = onAddToPlaylist,
+                onShowInfo = onShowInfo,
+                onDeleteVideo = onDeleteVideo
+            )
+        }
+    } else if (videos.isEmpty()) {
+        Box(
+            modifier = Modifier.fillMaxSize().padding(bottom = bottomContentPadding),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "No videos longer than 5 minutes found.\nCheck Shorts for clips ≤ 5 min.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.inkMuted,
+                textAlign = TextAlign.Center
+            )
+        }
+    } else {
+        // Group by folder: folders with >1 video show 2x2 Mosaic Folder Card (VLC style); singletons show inline
+        val folderGroups = remember(videos) {
+            videos.groupBy { it.folderName.ifBlank { "Videos" } }
+        }
+        val entries = remember(folderGroups) {
+            buildList {
+                folderGroups.forEach { (folder, list) ->
+                    if (list.size > 1) {
+                        add(VlcGridEntry.Folder(folder, list))
+                    } else {
+                        list.forEach { add(VlcGridEntry.SingleVideo(it)) }
+                    }
+                }
+            }
+        }
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            SortChipsRow(sortMode = sortMode, onChangeSortMode = onChangeSortMode)
+            BoxWithConstraints(modifier = Modifier.weight(1f)) {
+                val columns = if (maxWidth < 600.dp) GridCells.Fixed(2) else GridCells.Adaptive(minSize = 190.dp)
+                LazyVerticalGrid(
+                    columns = columns,
+                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = bottomContentPadding),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    items(entries, key = { it.key }) { entry ->
+                        when (entry) {
+                            is VlcGridEntry.Folder -> VlcFolderGridCard(
+                                title = entry.name,
+                                videos = entry.videos,
+                                onLoadThumbnailUri = onLoadThumbnailUri,
+                                onClick = { onOpenFolder(entry.name) },
+                                onPlayFirst = {
+                                    entry.videos.firstOrNull()?.let { onPlayVideo(it, true) }
+                                }
+                            )
+                            is VlcGridEntry.SingleVideo -> VlcVideoGridCard(
+                                video = entry.video,
+                                onLoadThumbnailUri = onLoadThumbnailUri,
+                                onPlay = { onPlayVideo(entry.video, true) },
+                                onPlayFromStart = { onPlayVideo(entry.video, false) },
+                                onAddToPlaylist = { onAddToPlaylist(entry.video) },
+                                onShowInfo = { onShowInfo(entry.video) },
+                                onDelete = { onDeleteVideo(entry.video.id) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private sealed interface VlcGridEntry {
+    val key: String
+    data class Folder(val name: String, val videos: List<VideoItem>) : VlcGridEntry {
+        override val key: String = "folder_$name"
+    }
+    data class SingleVideo(val video: VideoItem) : VlcGridEntry {
+        override val key: String = "vid_${video.id}"
+    }
+}
+
+@Composable
+private fun ShortsGridPage(
+    shorts: List<VideoItem>,
+    sortMode: VideoSortMode,
+    onChangeSortMode: (VideoSortMode) -> Unit,
+    bottomContentPadding: Dp,
+    onLoadThumbnailUri: suspend (String) -> String?,
+    onPlayVideo: (VideoItem, Boolean) -> Unit,
+    onAddToPlaylist: (VideoItem) -> Unit,
+    onShowInfo: (VideoItem) -> Unit,
+    onDeleteVideo: (String) -> Unit,
+    onPickFolder: () -> Unit
+) {
+    val palette = LocalTempoPalette.current
+    if (shorts.isEmpty()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(start = 28.dp, end = 28.dp, bottom = bottomContentPadding),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            TempoBreathingEmptyEmblem(icon = Icons.Rounded.Videocam, accentColor = palette.secondary)
+            Spacer(Modifier.height(16.dp))
+            Text("No Shorts yet", style = MaterialTheme.typography.headlineSmall, color = palette.inkPrimary)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Videos 5 minutes or shorter automatically appear here.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.inkSecondary,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(16.dp))
+            OutlinedButton(onClick = onPickFolder, shape = RoundedCornerShape(14.dp)) {
+                Icon(Icons.Rounded.CreateNewFolder, null, tint = palette.secondary, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Add Video Folder", color = palette.inkPrimary)
+            }
+        }
+    } else {
+        Column(modifier = Modifier.fillMaxSize()) {
+            SortChipsRow(sortMode = sortMode, onChangeSortMode = onChangeSortMode)
+            VideoTwoColumnGrid(
+                videos = shorts,
+                bottomContentPadding = bottomContentPadding,
+                onLoadThumbnailUri = onLoadThumbnailUri,
+                onPlayVideo = onPlayVideo,
+                onAddToPlaylist = onAddToPlaylist,
+                onShowInfo = onShowInfo,
+                onDeleteVideo = onDeleteVideo
+            )
+        }
+    }
+}
+
+@Composable
+private fun VideoPlaylistsPage(
+    playlists: List<VideoPlaylistSummary>,
+    videosById: Map<String, VideoItem>,
+    openedPlaylistId: Long?,
+    bottomContentPadding: Dp,
+    onOpenPlaylist: (Long) -> Unit,
+    onClosePlaylist: () -> Unit,
+    onCreatePlaylist: () -> Unit,
+    onRenamePlaylist: (VideoPlaylistSummary) -> Unit,
+    onDeletePlaylist: (VideoPlaylistSummary) -> Unit,
+    onRequestAddVideos: (VideoPlaylistSummary) -> Unit,
+    onRemoveVideoFromPlaylist: (Long, String) -> Unit,
+    onLoadThumbnailUri: suspend (String) -> String?,
+    onPlayVideo: (VideoItem, Boolean) -> Unit,
+    onShowInfo: (VideoItem) -> Unit
+) {
+    val palette = LocalTempoPalette.current
+    val opened = playlists.firstOrNull { it.id == openedPlaylistId }
+
+    if (opened != null) {
+        val plVideos = remember(opened.videoIds, videosById) {
+            opened.videoIds.mapNotNull { videosById[it] }
+        }
+        BackHandler(onBack = onClosePlaylist)
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onClosePlaylist) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back to video playlists", tint = palette.inkPrimary)
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(opened.name, style = MaterialTheme.typography.titleLarge, color = palette.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${plVideos.size} ${if (plVideos.size == 1) "video" else "videos"}", style = MaterialTheme.typography.bodySmall, color = palette.inkMuted)
+                }
+                IconButton(onClick = { onRequestAddVideos(opened) }, modifier = Modifier.testTag("video_playlist_add_videos_button")) {
+                    Icon(Icons.Rounded.LibraryAdd, "Add videos", tint = palette.secondary)
+                }
+                if (plVideos.isNotEmpty()) {
+                    IconButton(onClick = { onPlayVideo(plVideos.first(), true) }) {
+                        Icon(Icons.Rounded.PlayArrow, "Play playlist", tint = palette.secondary)
+                    }
+                }
+            }
+            if (plVideos.isEmpty()) {
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(bottom = bottomContentPadding),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text("Playlist is empty", style = MaterialTheme.typography.titleMedium, color = palette.inkPrimary)
+                    Spacer(Modifier.height(10.dp))
+                    Button(
+                        onClick = { onRequestAddVideos(opened) },
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.secondary, contentColor = palette.onSecondary)
+                    ) {
+                        Icon(Icons.Rounded.LibraryAdd, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Add Videos")
+                    }
+                }
+            } else {
+                VideoTwoColumnGrid(
+                    videos = plVideos,
+                    bottomContentPadding = bottomContentPadding,
+                    onLoadThumbnailUri = onLoadThumbnailUri,
+                    onPlayVideo = onPlayVideo,
+                    onAddToPlaylist = { _ -> onRequestAddVideos(opened) },
+                    onShowInfo = onShowInfo,
+                    onDeleteVideo = { vidId -> onRemoveVideoFromPlaylist(opened.id, vidId) },
+                    removeLabel = "Remove from Playlist"
+                )
+            }
+        }
+    } else if (playlists.isEmpty()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(start = 28.dp, end = 28.dp, bottom = bottomContentPadding),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            TempoBreathingEmptyEmblem(icon = Icons.Rounded.PlaylistPlay, accentColor = palette.secondary)
+            Spacer(Modifier.height(16.dp))
+            Text("No video playlists yet", style = MaterialTheme.typography.headlineSmall, color = palette.inkPrimary)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Group series episodes, clips, or favorite movies into custom playlists.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.inkSecondary,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(18.dp))
+            Button(
+                onClick = onCreatePlaylist,
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = palette.secondary, contentColor = palette.onSecondary),
+                modifier = Modifier.height(48.dp).testTag("create_video_playlist_button")
+            ) {
+                Icon(Icons.Rounded.Add, null)
+                Spacer(Modifier.width(6.dp))
+                Text("New Video Playlist")
+            }
+        }
+    } else {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val columns = if (maxWidth < 600.dp) GridCells.Fixed(2) else GridCells.Adaptive(minSize = 190.dp)
+            LazyVerticalGrid(
+                columns = columns,
+                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = bottomContentPadding),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                item(span = { GridItemSpan(maxLineSpan) }, key = "create_vid_pl_btn") {
+                    OutlinedButton(
+                        onClick = onCreatePlaylist,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, palette.secondary.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("create_video_playlist_button")
+                    ) {
+                        Icon(Icons.Rounded.Add, null, tint = palette.secondary, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("New Video Playlist", color = palette.secondary)
+                    }
+                }
+                items(playlists, key = { "vpl_${it.id}" }) { pl ->
+                    val plVideos = pl.videoIds.mapNotNull { videosById[it] }
+                    var menuOpen by remember { mutableStateOf(false) }
+                    VlcMosaicGridCard(
+                        title = pl.name,
+                        subtitle = "${pl.videoCount} ${if (pl.videoCount == 1) "video" else "videos"}",
+                        videos = plVideos,
                         onLoadThumbnailUri = onLoadThumbnailUri,
-                        onPlay = { onPlayVideo(video) },
-                        onDelete = { onDeleteVideo(video.id) },
-                        modifier = Modifier.animateItem()
+                        onClick = { onOpenPlaylist(pl.id) },
+                        menuOpen = menuOpen,
+                        onToggleMenu = { menuOpen = it },
+                        menuContent = {
+                            DropdownMenuItem(
+                                text = { Text("Play", color = palette.inkPrimary) },
+                                onClick = {
+                                    menuOpen = false
+                                    plVideos.firstOrNull()?.let { onPlayVideo(it, true) }
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Add Videos", color = palette.inkPrimary) },
+                                leadingIcon = { Icon(Icons.Rounded.LibraryAdd, null, tint = palette.secondary) },
+                                onClick = {
+                                    menuOpen = false
+                                    onRequestAddVideos(pl)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Rename", color = palette.inkPrimary) },
+                                leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = palette.inkSecondary) },
+                                onClick = {
+                                    menuOpen = false
+                                    onRenamePlaylist(pl)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Delete", color = palette.error) },
+                                leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = palette.error) },
+                                onClick = {
+                                    menuOpen = false
+                                    onDeletePlaylist(pl)
+                                }
+                            )
+                        }
                     )
                 }
             }
@@ -387,181 +997,508 @@ fun VideosScreen(
 }
 
 @Composable
-private fun VideoCard(
+private fun VideoTwoColumnGrid(
+    videos: List<VideoItem>,
+    bottomContentPadding: Dp,
+    onLoadThumbnailUri: suspend (String) -> String?,
+    onPlayVideo: (VideoItem, Boolean) -> Unit,
+    onAddToPlaylist: (VideoItem) -> Unit,
+    onShowInfo: (VideoItem) -> Unit,
+    onDeleteVideo: (String) -> Unit,
+    removeLabel: String = "Remove"
+) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val columns = if (maxWidth < 600.dp) GridCells.Fixed(2) else GridCells.Adaptive(minSize = 190.dp)
+        LazyVerticalGrid(
+            columns = columns,
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = bottomContentPadding),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            items(videos, key = { it.id }) { video ->
+                VlcVideoGridCard(
+                    video = video,
+                    onLoadThumbnailUri = onLoadThumbnailUri,
+                    onPlay = { onPlayVideo(video, true) },
+                    onPlayFromStart = { onPlayVideo(video, false) },
+                    onAddToPlaylist = { onAddToPlaylist(video) },
+                    onShowInfo = { onShowInfo(video) },
+                    onDelete = { onDeleteVideo(video.id) },
+                    removeLabel = removeLabel
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VlcVideoGridCard(
     video: VideoItem,
     onLoadThumbnailUri: suspend (String) -> String?,
     onPlay: () -> Unit,
+    onPlayFromStart: () -> Unit,
+    onAddToPlaylist: () -> Unit,
+    onShowInfo: () -> Unit,
     onDelete: () -> Unit,
-    modifier: Modifier = Modifier
+    removeLabel: String = "Remove"
 ) {
     val palette = LocalTempoPalette.current
-    val thumbUri by produceState<String?>(initialValue = null, key1 = video.uri) {
-        value = onLoadThumbnailUri(video.uri)
-    }
-    val progress = if (video.durationMs > 0L) {
-        (video.lastPositionMs.toFloat() / video.durationMs.toFloat()).coerceIn(0f, 1f)
-    } else 0f
-    val qualityBadge = when {
-        video.width >= 3840 || video.height >= 2160 -> "4K"
-        video.width >= 1920 || video.height >= 1080 -> "1080p"
-        video.width >= 1280 || video.height >= 720 -> "720p"
-        video.width > 0 && video.height > 0 -> "${video.width}×${video.height}"
-        else -> null
+    var menuOpen by remember { mutableStateOf(false) }
+    val thumbUri by produceState(initialValue = video.thumbnailUri, key1 = video.uri) {
+        if (value.isNullOrBlank()) {
+            value = onLoadThumbnailUri(video.uri)
+        }
     }
 
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = palette.surface,
-        border = BorderStroke(1.dp, palette.cardBorderBrush()),
-        modifier = modifier
+    Column(
+        modifier = Modifier
             .fillMaxWidth()
             .tempoPressScale(targetScale = 0.97f)
-            .clip(RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onPlay)
             .testTag("video_card_${video.id}")
     ) {
-        Column {
-            Box(
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Brush.linearGradient(listOf(Color(0xFF141720), Color(0xFF0A0B0E))))
+        ) {
+            if (!thumbUri.isNullOrBlank()) {
+                AsyncImage(
+                    model = thumbUri,
+                    contentDescription = video.title,
+                    contentScale = ContentScale.Crop,
+                    placeholder = painterResource(R.drawable.img_empty_video_1798021021738),
+                    error = painterResource(R.drawable.img_empty_video_1798021021738),
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Image(
+                    painter = painterResource(R.drawable.img_empty_video_1798021021738),
+                    contentDescription = video.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            // Top-left resolution + watched checkmark pills (exact VLC look)
+            Row(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-                    .background(
-                        Brush.linearGradient(listOf(Color(0xFF121820), Color(0xFF0A0A0D)))
-                    )
+                    .align(Alignment.TopStart)
+                    .padding(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                if (thumbUri != null) {
-                    AsyncImage(
-                        model = thumbUri,
-                        contentDescription = video.title,
-                        contentScale = ContentScale.Crop,
-                        placeholder = painterResource(R.drawable.img_empty_video_1798021021738),
-                        error = painterResource(R.drawable.img_empty_video_1798021021738),
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Image(
-                        painter = painterResource(R.drawable.img_empty_video_1798021021738),
-                        contentDescription = video.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(56.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.58f))
-                        .align(Alignment.Center),
-                    contentAlignment = Alignment.Center
+                Surface(
+                    shape = RoundedCornerShape(4.dp),
+                    color = Color.Black.copy(alpha = 0.68f)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = "Play video",
-                        tint = palette.secondary,
-                        modifier = Modifier.size(30.dp)
+                    Text(
+                        text = video.qualityBadge,
+                        style = MonoBadgeStyle.copy(fontSize = 10.sp),
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                     )
                 }
-                if (qualityBadge != null) {
+                if (video.isWatched) {
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color.Black.copy(alpha = 0.72f),
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(10.dp)
+                        shape = RoundedCornerShape(4.dp),
+                        color = Color.Black.copy(alpha = 0.68f)
                     ) {
-                        Text(
-                            text = qualityBadge,
-                            style = MonoBadgeStyle,
-                            color = Color.White,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
-                }
-                if (video.durationMs > 0L) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color.Black.copy(alpha = 0.78f),
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(10.dp)
-                    ) {
-                        Text(
-                            text = formatDuration(video.durationMs),
-                            style = MonoBadgeStyle,
-                            color = Color.White,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
-                }
-                if (progress > 0.02f && progress < 0.96f) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(3.dp)
-                            .align(Alignment.BottomStart)
-                            .background(Color.White.copy(alpha = 0.22f))
-                    ) {
-                        Box(
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "Watched",
+                            tint = Color.White,
                             modifier = Modifier
-                                .fillMaxWidth(progress)
-                                .height(3.dp)
-                                .background(palette.secondary)
+                                .padding(2.dp)
+                                .size(12.dp)
                         )
                     }
                 }
             }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 14.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = video.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = palette.inkPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+            // Top-right 3-dot overflow menu
+            Box(modifier = Modifier.align(Alignment.TopEnd)) {
+                IconButton(
+                    onClick = { menuOpen = true },
+                    modifier = Modifier.testTag("video_menu_${video.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = "Video options",
+                        tint = Color.White,
+                        modifier = Modifier.size(19.dp)
                     )
-                    Spacer(Modifier.height(3.dp))
-                    val meta = buildList {
-                        if (video.width > 0 && video.height > 0) add("${video.width}×${video.height}")
-                        if (video.sizeBytes > 0L) add(formatFileSize(video.sizeBytes))
-                        if (progress > 0.02f && progress < 0.96f) add("Resume ${formatDuration(video.lastPositionMs)}")
-                    }.joinToString(" • ").ifEmpty { "Local video file" }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = palette.secondaryContainer
-                        ) {
-                            Text(
-                                "CLEAN AUDIO",
-                                style = MonoBadgeStyle,
-                                color = palette.secondary,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = meta,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.inkSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                }
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false },
+                    containerColor = palette.sheetSurface
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Play", color = palette.inkPrimary) },
+                        leadingIcon = { Icon(Icons.Rounded.PlayArrow, null, tint = palette.secondary) },
+                        onClick = { menuOpen = false; onPlay() }
+                    )
+                    if (video.resumeProgress > 0.02f) {
+                        DropdownMenuItem(
+                            text = { Text("Play from Start", color = palette.inkPrimary) },
+                            onClick = { menuOpen = false; onPlayFromStart() }
                         )
                     }
+                    DropdownMenuItem(
+                        text = { Text("Add to Playlist", color = palette.inkPrimary) },
+                        leadingIcon = { Icon(Icons.Rounded.PlaylistAdd, null, tint = palette.primary) },
+                        onClick = { menuOpen = false; onAddToPlaylist() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Folder & Info", color = palette.inkPrimary) },
+                        leadingIcon = { Icon(Icons.Rounded.Info, null, tint = palette.inkSecondary) },
+                        onClick = { menuOpen = false; onShowInfo() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(removeLabel, color = palette.error) },
+                        leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = palette.error) },
+                        onClick = { menuOpen = false; onDelete() }
+                    )
                 }
-                IconButton(onClick = onDelete) {
-                    Icon(
-                        imageVector = Icons.Rounded.DeleteOutline,
-                        contentDescription = "Remove video",
-                        tint = palette.inkMuted,
-                        modifier = Modifier.size(20.dp)
+            }
+
+            // Thin orange/accent bottom progress line for watched/resumable videos
+            if (video.resumeProgress > 0.02f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .align(Alignment.BottomStart)
+                        .background(Color.White.copy(alpha = 0.25f))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(video.resumeProgress)
+                            .height(3.dp)
+                            .background(palette.secondary)
                     )
                 }
             }
         }
+
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = video.title,
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = palette.inkPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 2.dp)
+        )
+        Text(
+            text = if (video.durationMs > 0L) formatDuration(video.durationMs) else video.folderName.ifBlank { "Video" },
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.inkSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 2.dp)
+        )
+    }
+}
+
+@Composable
+private fun VlcFolderGridCard(
+    title: String,
+    videos: List<VideoItem>,
+    onLoadThumbnailUri: suspend (String) -> String?,
+    onClick: () -> Unit,
+    onPlayFirst: () -> Unit
+) {
+    val palette = LocalTempoPalette.current
+    var menuOpen by remember { mutableStateOf(false) }
+    VlcMosaicGridCard(
+        title = title,
+        subtitle = "${videos.size} videos",
+        videos = videos,
+        onLoadThumbnailUri = onLoadThumbnailUri,
+        onClick = onClick,
+        menuOpen = menuOpen,
+        onToggleMenu = { menuOpen = it },
+        menuContent = {
+            DropdownMenuItem(
+                text = { Text("Open Folder", color = palette.inkPrimary) },
+                onClick = { menuOpen = false; onClick() }
+            )
+            DropdownMenuItem(
+                text = { Text("Play First Video", color = palette.inkPrimary) },
+                leadingIcon = { Icon(Icons.Rounded.PlayArrow, null, tint = palette.secondary) },
+                onClick = { menuOpen = false; onPlayFirst() }
+            )
+        }
+    )
+}
+
+@Composable
+private fun VlcMosaicGridCard(
+    title: String,
+    subtitle: String,
+    videos: List<VideoItem>,
+    onLoadThumbnailUri: suspend (String) -> String?,
+    onClick: () -> Unit,
+    menuOpen: Boolean,
+    onToggleMenu: (Boolean) -> Unit,
+    menuContent: @Composable () -> Unit
+) {
+    val palette = LocalTempoPalette.current
+    val mosaicList = remember(videos) { videos.take(4) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .tempoPressScale(targetScale = 0.97f)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color(0xFF141720))
+        ) {
+            if (mosaicList.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.PlaylistPlay, null, tint = palette.secondary, modifier = Modifier.size(34.dp))
+                }
+            } else {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        MosaicCell(video = mosaicList.getOrNull(0), onLoadThumbnailUri = onLoadThumbnailUri, modifier = Modifier.weight(1f).fillMaxHeight())
+                        MosaicCell(video = mosaicList.getOrNull(1), onLoadThumbnailUri = onLoadThumbnailUri, modifier = Modifier.weight(1f).fillMaxHeight())
+                    }
+                    Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        MosaicCell(video = mosaicList.getOrNull(2), onLoadThumbnailUri = onLoadThumbnailUri, modifier = Modifier.weight(1f).fillMaxHeight())
+                        MosaicCell(video = mosaicList.getOrNull(3), onLoadThumbnailUri = onLoadThumbnailUri, modifier = Modifier.weight(1f).fillMaxHeight())
+                    }
+                }
+            }
+
+            Box(modifier = Modifier.align(Alignment.TopEnd)) {
+                IconButton(onClick = { onToggleMenu(true) }) {
+                    Icon(Icons.Rounded.MoreVert, "Options", tint = Color.White, modifier = Modifier.size(19.dp))
+                }
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { onToggleMenu(false) },
+                    containerColor = palette.sheetSurface
+                ) {
+                    menuContent()
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = palette.inkPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 2.dp)
+        )
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.inkSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 2.dp)
+        )
+    }
+}
+
+@Composable
+private fun MosaicCell(
+    video: VideoItem?,
+    onLoadThumbnailUri: suspend (String) -> String?,
+    modifier: Modifier = Modifier
+) {
+    if (video == null) {
+        Box(modifier = modifier.background(Color(0xFF1A1D28)))
+        return
+    }
+    val thumb by produceState(initialValue = video.thumbnailUri, key1 = video.uri) {
+        if (value.isNullOrBlank()) value = onLoadThumbnailUri(video.uri)
+    }
+    if (!thumb.isNullOrBlank()) {
+        AsyncImage(
+            model = thumb,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+        )
+    } else {
+        Image(
+            painter = painterResource(R.drawable.img_empty_video_1798021021738),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+        )
+    }
+}
+
+@Composable
+private fun SortChipsRow(
+    sortMode: VideoSortMode,
+    onChangeSortMode: (VideoSortMode) -> Unit
+) {
+    val palette = LocalTempoPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        VideoSortMode.entries.forEach { mode ->
+            val selected = sortMode == mode
+            FilterChip(
+                selected = selected,
+                onClick = { onChangeSortMode(mode) },
+                label = { Text(mode.label, style = MaterialTheme.typography.labelMedium) },
+                shape = RoundedCornerShape(999.dp),
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = palette.secondaryContainer,
+                    selectedLabelColor = palette.secondary,
+                    containerColor = palette.surface,
+                    labelColor = palette.inkSecondary
+                ),
+                border = FilterChipDefaults.filterChipBorder(
+                    enabled = true,
+                    selected = selected,
+                    borderColor = palette.border,
+                    selectedBorderColor = palette.secondary.copy(alpha = 0.5f)
+                ),
+                modifier = Modifier.testTag("video_sort_${mode.name.lowercase()}")
+            )
+        }
+    }
+}
+
+@Composable
+private fun VideosEmptyState(
+    bottomContentPadding: Dp,
+    onScanVideos: () -> Unit,
+    onPickFolder: () -> Unit,
+    onPickVideosPhotoPicker: () -> Unit,
+    onPickVideosFiles: () -> Unit
+) {
+    val palette = LocalTempoPalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(start = 28.dp, end = 28.dp, bottom = bottomContentPadding),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Image(
+            painter = painterResource(R.drawable.img_empty_video_1798021021738),
+            contentDescription = "Local videos studio illustration",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(22.dp))
+        )
+        Spacer(Modifier.height(22.dp))
+        Text(
+            text = "Watch offline videos in Tempo",
+            style = MaterialTheme.typography.headlineSmall,
+            color = palette.inkPrimary,
+            textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "Pick a video folder or scan your phone. Videos play smoothly with VLC gestures, PiP, and mini-player preview.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = palette.inkSecondary,
+            textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.height(22.dp))
+        Button(
+            onClick = onPickFolder,
+            shape = RoundedCornerShape(16.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = palette.secondary,
+                contentColor = palette.onSecondary
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .tempoPressScale()
+                .testTag("pick_video_folder_empty_button")
+        ) {
+            Icon(Icons.Rounded.CreateNewFolder, null, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Select Video Folder", style = MaterialTheme.typography.titleMedium)
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            OutlinedButton(
+                onClick = onScanVideos,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, palette.border),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.inkPrimary),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .tempoPressScale()
+                    .testTag("scan_videos_empty_button")
+            ) {
+                Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Scan Device", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = onPickVideosPhotoPicker,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, palette.border),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.inkPrimary),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .tempoPressScale()
+                    .testTag("pick_videos_button")
+            ) {
+                Icon(Icons.Rounded.VideoLibrary, null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Gallery", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        TextButton(onClick = onPickVideosFiles) {
+            Text("Or browse video files directly", color = palette.inkSecondary)
+        }
+    }
+}
+
+@Composable
+private fun VideoDetailRow(label: String, value: String) {
+    val palette = LocalTempoPalette.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = palette.inkMuted)
+        Spacer(Modifier.width(12.dp))
+        Text(
+            value,
+            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+            color = palette.inkPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }

@@ -10,8 +10,10 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.AnimationIntensity
+import com.example.data.model.EqualizerParams
 import com.example.data.model.RepeatMode
 import com.example.data.model.TempoAccentColor
 import com.example.data.model.TempoThemeMode
@@ -28,12 +30,13 @@ data class AppPreferences(
     val accentColor: TempoAccentColor = TempoAccentColor.AMBER,
     val hasCompletedOnboarding: Boolean = false,
     val customBackgroundUri: String? = null,
-    val customBackgroundBlur: Float = MIN_CUSTOM_BG_BLUR + 12f,
+    val customBackgroundBlur: Float = 0f,
     // Performance & Motion
     val performanceModeEnabled: Boolean = false,
     val animationIntensity: AnimationIntensity = AnimationIntensity.FLUID,
     val ambientGlowEnabled: Boolean = true,
     val liveVisualizerEnabled: Boolean = true,
+    val visualizerStrength: Float = 1.0f, // 0.2f..2.0f
     val hapticsEnabled: Boolean = true,
     // Playback & Transitions
     val gaplessEnabled: Boolean = true,
@@ -42,23 +45,28 @@ data class AppPreferences(
     val resumeLastPosition: Boolean = true,
     val shuffleEnabled: Boolean = false,
     val repeatMode: RepeatMode = RepeatMode.OFF,
-    // Audio Mod Defaults
+    // Audio Mod & Equalizer Defaults
     val audioModStayOn: Boolean = true,
     val defaultTapeMode: Boolean = true,
     val activeSavedModId: String? = null,
+    val equalizer: EqualizerParams = EqualizerParams(),
     // Smart Audio & Offline Intelligence
     val loudnessNormalizationEnabled: Boolean = true,
     val contextAwareAudioModEnabled: Boolean = true,
     val smartCrossfadeEnabled: Boolean = true,
     val trueShuffleEnabled: Boolean = true,
     val djFlowEnabled: Boolean = false,
+    // Persisted Video SAF Folder Trees
+    val savedVideoTreeUris: Set<String> = emptySet(),
     // Resume Snapshot
     val lastTrackUri: String? = null,
     val lastPositionMs: Long = 0L
 ) {
     companion object {
-        const val MIN_CUSTOM_BG_BLUR = 12f
+        const val MIN_CUSTOM_BG_BLUR = 0f
         const val MAX_CUSTOM_BG_BLUR = 60f
+        const val MIN_VIZ_STRENGTH = 0.2f
+        const val MAX_VIZ_STRENGTH = 2.0f
     }
 }
 
@@ -75,6 +83,7 @@ class PreferencesRepository(private val context: Context) {
         val ANIMATION_INTENSITY = stringPreferencesKey("animation_intensity")
         val AMBIENT_GLOW = booleanPreferencesKey("ambient_glow")
         val LIVE_VISUALIZER = booleanPreferencesKey("live_visualizer")
+        val VISUALIZER_STRENGTH = floatPreferencesKey("visualizer_strength")
         val HAPTICS = booleanPreferencesKey("haptics")
 
         val GAPLESS = booleanPreferencesKey("gapless")
@@ -88,6 +97,10 @@ class PreferencesRepository(private val context: Context) {
         val DEFAULT_TAPE_MODE = booleanPreferencesKey("default_tape_mode")
         val ACTIVE_SAVED_MOD_ID = stringPreferencesKey("active_saved_mod_id")
 
+        val EQ_ENABLED = booleanPreferencesKey("eq_enabled")
+        val EQ_PRESET = stringPreferencesKey("eq_preset")
+        val EQ_BANDS = stringPreferencesKey("eq_bands_csv")
+
         val LOUDNESS_NORM = booleanPreferencesKey("loudness_norm")
         val CONTEXT_AUDIO_MOD = booleanPreferencesKey("context_audio_mod")
         val SMART_CROSSFADE = booleanPreferencesKey("smart_crossfade")
@@ -95,11 +108,19 @@ class PreferencesRepository(private val context: Context) {
         val DJ_FLOW = booleanPreferencesKey("dj_flow")
         val SMART_STATS_JSON = stringPreferencesKey("smart_stats_json")
 
+        val SAVED_VIDEO_TREES = stringSetPreferencesKey("saved_video_tree_uris")
+
         val LAST_TRACK_URI = stringPreferencesKey("last_track_uri")
         val LAST_POSITION_MS = longPreferencesKey("last_position_ms")
     }
 
     val preferences: Flow<AppPreferences> = context.tempoDataStore.data.map { prefs ->
+        val rawBands = prefs[Keys.EQ_BANDS]
+            ?.split(',')
+            ?.mapNotNull { it.trim().toFloatOrNull()?.coerceIn(-12f, 12f) }
+            ?.takeIf { it.size == 5 }
+            ?: EqualizerParams.DEFAULT_BANDS
+
         AppPreferences(
             themeMode = prefs[Keys.THEME_MODE]
                 ?.let { runCatching { TempoThemeMode.valueOf(it) }.getOrNull() }
@@ -109,7 +130,7 @@ class PreferencesRepository(private val context: Context) {
                 ?: TempoAccentColor.AMBER,
             hasCompletedOnboarding = prefs[Keys.ONBOARDING_DONE] ?: false,
             customBackgroundUri = prefs[Keys.CUSTOM_BG_URI]?.takeIf { it.isNotBlank() },
-            customBackgroundBlur = (prefs[Keys.CUSTOM_BG_BLUR] ?: (AppPreferences.MIN_CUSTOM_BG_BLUR + 12f))
+            customBackgroundBlur = (prefs[Keys.CUSTOM_BG_BLUR] ?: 0f)
                 .coerceIn(AppPreferences.MIN_CUSTOM_BG_BLUR, AppPreferences.MAX_CUSTOM_BG_BLUR),
             performanceModeEnabled = prefs[Keys.PERFORMANCE_MODE] ?: false,
             animationIntensity = prefs[Keys.ANIMATION_INTENSITY]
@@ -117,6 +138,8 @@ class PreferencesRepository(private val context: Context) {
                 ?: AnimationIntensity.FLUID,
             ambientGlowEnabled = prefs[Keys.AMBIENT_GLOW] ?: true,
             liveVisualizerEnabled = prefs[Keys.LIVE_VISUALIZER] ?: true,
+            visualizerStrength = (prefs[Keys.VISUALIZER_STRENGTH] ?: 1.0f)
+                .coerceIn(AppPreferences.MIN_VIZ_STRENGTH, AppPreferences.MAX_VIZ_STRENGTH),
             hapticsEnabled = prefs[Keys.HAPTICS] ?: true,
             gaplessEnabled = prefs[Keys.GAPLESS] ?: true,
             crossfadeSeconds = (prefs[Keys.CROSSFADE_SECONDS] ?: 0).coerceIn(0, 12),
@@ -129,11 +152,17 @@ class PreferencesRepository(private val context: Context) {
             audioModStayOn = prefs[Keys.AUDIO_MOD_STAY_ON] ?: true,
             defaultTapeMode = prefs[Keys.DEFAULT_TAPE_MODE] ?: true,
             activeSavedModId = prefs[Keys.ACTIVE_SAVED_MOD_ID]?.takeIf { it.isNotBlank() },
+            equalizer = EqualizerParams(
+                enabled = prefs[Keys.EQ_ENABLED] ?: false,
+                presetName = prefs[Keys.EQ_PRESET] ?: "Flat",
+                bandsDb = rawBands
+            ),
             loudnessNormalizationEnabled = prefs[Keys.LOUDNESS_NORM] ?: true,
             contextAwareAudioModEnabled = prefs[Keys.CONTEXT_AUDIO_MOD] ?: true,
             smartCrossfadeEnabled = prefs[Keys.SMART_CROSSFADE] ?: true,
             trueShuffleEnabled = prefs[Keys.TRUE_SHUFFLE] ?: true,
             djFlowEnabled = prefs[Keys.DJ_FLOW] ?: false,
+            savedVideoTreeUris = prefs[Keys.SAVED_VIDEO_TREES] ?: emptySet(),
             lastTrackUri = prefs[Keys.LAST_TRACK_URI]?.takeIf { it.isNotBlank() },
             lastPositionMs = prefs[Keys.LAST_POSITION_MS] ?: 0L
         )
@@ -186,6 +215,11 @@ class PreferencesRepository(private val context: Context) {
         context.tempoDataStore.edit { it[Keys.LIVE_VISUALIZER] = enabled }
     }
 
+    suspend fun setVisualizerStrength(strength: Float) {
+        val clamped = strength.coerceIn(AppPreferences.MIN_VIZ_STRENGTH, AppPreferences.MAX_VIZ_STRENGTH)
+        context.tempoDataStore.edit { it[Keys.VISUALIZER_STRENGTH] = clamped }
+    }
+
     suspend fun setHaptics(enabled: Boolean) {
         context.tempoDataStore.edit { it[Keys.HAPTICS] = enabled }
     }
@@ -234,6 +268,28 @@ class PreferencesRepository(private val context: Context) {
             } else {
                 it[Keys.ACTIVE_SAVED_MOD_ID] = id
             }
+        }
+    }
+
+    suspend fun setEqualizer(eq: EqualizerParams) {
+        context.tempoDataStore.edit {
+            it[Keys.EQ_ENABLED] = eq.enabled
+            it[Keys.EQ_PRESET] = eq.presetName
+            it[Keys.EQ_BANDS] = eq.bandsDb.take(5).joinToString(",") { b -> "%.2f".format(b.coerceIn(-12f, 12f)) }
+        }
+    }
+
+    suspend fun addVideoTreeUri(treeUri: String) {
+        context.tempoDataStore.edit { prefs ->
+            val current = prefs[Keys.SAVED_VIDEO_TREES] ?: emptySet()
+            prefs[Keys.SAVED_VIDEO_TREES] = current + treeUri
+        }
+    }
+
+    suspend fun removeVideoTreeUri(treeUri: String) {
+        context.tempoDataStore.edit { prefs ->
+            val current = prefs[Keys.SAVED_VIDEO_TREES] ?: emptySet()
+            prefs[Keys.SAVED_VIDEO_TREES] = current - treeUri
         }
     }
 

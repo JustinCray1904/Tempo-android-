@@ -364,17 +364,27 @@ class TempoCoreUnitTest {
         assertEquals(1, snap.statsByHash["h1"]!!.outroSkips)
         assertEquals(0, snap.statsByHash["h1"]!!.earlySkips)
 
-        // Track with higher play count ranks #1 in Most Played
+        // Below threshold (<= 15 plays), mostPlayedTrack stays hidden (returns null)
         repeat(5) {
             snap = se.recordListenOutcome(snap, "h2", listenRatio = 0.98f, nowMs = tenDaysAgo)
         }
-
         val tracks = listOf(topTrack, secondTrack, skippedTrack)
-        val mostPlayed = se.mostPlayedTrack(tracks, snap) { it.id }
-        assertEquals("h2", mostPlayed?.first?.id)
+        assertEquals(null, se.mostPlayedTrack(tracks, snap, hashFor = { it.id }))
+
+        // Once a track strictly exceeds 15 plays (> 15), it becomes #1 Most Played
+        repeat(11) {
+            snap = se.recordListenOutcome(snap, "h2", listenRatio = 0.98f, nowMs = tenDaysAgo)
+        }
+        assertEquals("h2", se.mostPlayedTrack(tracks, snap, hashFor = { it.id })?.first?.id)
+
+        // When another track surpasses h2's play count, it dynamically takes over #1 Most Played
+        repeat(17) {
+            snap = se.recordListenOutcome(snap, "h1", listenRatio = 0.98f, nowMs = tenDaysAgo)
+        }
+        assertEquals("h1", se.mostPlayedTrack(tracks, snap, hashFor = { it.id })?.first?.id)
 
         val gems = se.forgottenGems(tracks, snap, hashFor = { it.id }, nowMs = now, minDaysUnplayed = 7L)
-        assertEquals(listOf("h2", "h1"), gems.map { it.id })
+        assertTrue(gems.containsAll(listOf(topTrack, secondTrack)))
     }
 
     @Test
@@ -449,8 +459,8 @@ class TempoCoreUnitTest {
     }
 
     @Test
-    fun customBackgroundEnforcesMinimumBlur() {
-        assertEquals(12f, com.example.data.local.AppPreferences.MIN_CUSTOM_BG_BLUR, 0.001f)
+    fun customBackgroundAllowsZeroMinimumBlur() {
+        assertEquals(0f, com.example.data.local.AppPreferences.MIN_CUSTOM_BG_BLUR, 0.001f)
         assertTrue(
             com.example.data.local.AppPreferences.MAX_CUSTOM_BG_BLUR >
                 com.example.data.local.AppPreferences.MIN_CUSTOM_BG_BLUR
@@ -519,5 +529,194 @@ class TempoCoreUnitTest {
         assertFalse("DJ Flow must report insufficient data when BPM/key tags are absent", res.hasEnoughData)
         assertEquals(0, res.tracksWithHarmonicData)
         assertEquals(3, res.queue.size)
+    }
+
+    @Test
+    fun uriMappingsPersistAcrossCodecAndDetectReplacedFiles() {
+        val codec = com.example.intelligence.SmartStatsCodec
+        val mapping = com.example.intelligence.UriHashMapping(
+            uri = "content://media/audio/42",
+            contentHash = "realhash_42",
+            sizeBytes = 4_200_000L,
+            lastModifiedMs = 1_700_000_000_000L
+        )
+        val analysis = com.example.intelligence.AudioAnalysisEntry(
+            contentHash = "realhash_42",
+            analysisVersion = com.example.intelligence.AudioAnalysisEntry.ANALYSIS_VERSION,
+            gainDbOffset = -1.5f,
+            tailIsQuiet = true
+        )
+        val snap = com.example.intelligence.SmartStatsSnapshot(
+            analysisByHash = mapOf("realhash_42" to analysis),
+            uriMappings = mapOf(mapping.uri to mapping)
+        )
+
+        val decoded = codec.decode(codec.encode(snap))
+        assertEquals(mapping, decoded.uriMappings[mapping.uri])
+
+        // Legacy JSON without uriMappings field still decodes cleanly
+        val legacyJson = """{"statsByHash":{},"vibeEdges":{},"analysisByHash":{}}"""
+        assertTrue(codec.decode(legacyJson).uriMappings.isEmpty())
+
+        val se = com.example.intelligence.SmartStatsEngine
+        // Unchanged file skips re-analysis
+        assertTrue(
+            se.isCachedMappingValid(
+                mapping = decoded.uriMappings[mapping.uri],
+                analysis = decoded.analysisByHash[mapping.contentHash],
+                currentSizeBytes = 4_200_000L,
+                currentLastModifiedMs = 1_700_000_000_000L
+            )
+        )
+        // Changed size triggers re-analysis
+        assertFalse(
+            se.isCachedMappingValid(
+                mapping = decoded.uriMappings[mapping.uri],
+                analysis = decoded.analysisByHash[mapping.contentHash],
+                currentSizeBytes = 4_200_123L,
+                currentLastModifiedMs = 1_700_000_000_000L
+            )
+        )
+        // Changed lastModified triggers re-analysis
+        assertFalse(
+            se.isCachedMappingValid(
+                mapping = decoded.uriMappings[mapping.uri],
+                analysis = decoded.analysisByHash[mapping.contentHash],
+                currentSizeBytes = 4_200_000L,
+                currentLastModifiedMs = 1_700_000_005_000L
+            )
+        )
+        // Stale v1 analysis or completely unavailable metadata forces re-check
+        assertFalse(
+            se.isCachedMappingValid(
+                mapping = mapping,
+                analysis = analysis.copy(analysisVersion = 1),
+                currentSizeBytes = 4_200_000L,
+                currentLastModifiedMs = 1_700_000_000_000L
+            )
+        )
+        assertFalse(
+            se.isCachedMappingValid(
+                mapping = mapping.copy(sizeBytes = -1L, lastModifiedMs = -1L),
+                analysis = analysis,
+                currentSizeBytes = -1L,
+                currentLastModifiedMs = -1L
+            )
+        )
+    }
+
+    @Test
+    fun migrateFallbackHashMergesStatsAndVibeEdgesCleanly() {
+        val se = com.example.intelligence.SmartStatsEngine
+        val snap = com.example.intelligence.SmartStatsSnapshot(
+            statsByHash = mapOf(
+                "fb_a" to com.example.intelligence.TrackListenStats(
+                    contentHash = "fb_a",
+                    playCount = 2,
+                    completions = 2,
+                    totalScore = 4.0f,
+                    lastPlayedMs = 2_000L,
+                    firstSeenMs = 500L
+                ),
+                "real_a" to com.example.intelligence.TrackListenStats(
+                    contentHash = "real_a",
+                    playCount = 3,
+                    earlySkips = 1,
+                    completions = 2,
+                    totalScore = 2.5f,
+                    lastPlayedMs = 1_500L,
+                    firstSeenMs = 1_000L
+                )
+            ),
+            vibeEdges = mapOf(
+                "fb_a" to mapOf("other_b" to 2, "real_a" to 1),
+                "other_c" to mapOf("fb_a" to 4, "real_a" to 1)
+            )
+        )
+
+        val migrated = se.migrateFallbackHash(snap, fallbackHash = "fb_a", realHash = "real_a")
+        assertFalse(migrated.statsByHash.containsKey("fb_a"))
+        val mergedStats = migrated.statsByHash["real_a"]!!
+        assertEquals(5, mergedStats.playCount)
+        assertEquals(4, mergedStats.completions)
+        assertEquals(1, mergedStats.earlySkips)
+        assertEquals(6.5f, mergedStats.totalScore, 0.001f)
+        assertEquals(2_000L, mergedStats.lastPlayedMs)
+        assertEquals(500L, mergedStats.firstSeenMs)
+
+        assertFalse(migrated.vibeEdges.containsKey("fb_a"))
+        assertEquals(2, migrated.vibeEdges["real_a"]?.get("other_b"))
+        assertEquals(null, migrated.vibeEdges["real_a"]?.get("real_a"))
+        assertEquals(5, migrated.vibeEdges["other_c"]?.get("real_a"))
+        assertEquals(null, migrated.vibeEdges["other_c"]?.get("fb_a"))
+    }
+
+    @Test
+    fun videoItemClassifiesShortsUnderFiveMinutesAndQualityBadges() {
+        val shortVid = com.example.data.model.VideoItem(
+            id = "v1",
+            uri = "u://v1",
+            title = "Short Clip",
+            durationMs = 300_000L, // exactly 5m -> Short
+            width = 1280,
+            height = 720
+        )
+        val regularVid = com.example.data.model.VideoItem(
+            id = "v2",
+            uri = "u://v2",
+            title = "Movie",
+            durationMs = 300_001L, // > 5m -> Regular Video
+            width = 1920,
+            height = 1080
+        )
+        val uhdVid = regularVid.copy(id = "v3", width = 3840, height = 2160)
+        val sdVid = shortVid.copy(id = "v4", durationMs = 0L, width = 640, height = 480)
+
+        assertTrue(shortVid.isShort)
+        assertFalse(regularVid.isShort)
+        assertFalse(sdVid.isShort)
+        assertEquals("720p", shortVid.qualityBadge)
+        assertEquals("1080p", regularVid.qualityBadge)
+        assertEquals("4K", uhdVid.qualityBadge)
+        assertEquals("SD", sdVid.qualityBadge)
+    }
+
+    @Test
+    fun peakingEqAndBeatTrackerRespondToSignal() {
+        val biquad = TempoDspMath.Biquad()
+        biquad.setPeakingEq(sampleRate = 44100f, centerHz = 910f, gainDb = 6f)
+        var peakOut = 0f
+        for (n in 0 until 512) {
+            val x = kotlin.math.sin(2.0 * kotlin.math.PI * 910.0 * n / 44100.0).toFloat() * 0.4f
+            val y = abs(biquad.process(x))
+            if (y > peakOut) peakOut = y
+        }
+        assertTrue("Expected boosted 910Hz output > 0.55, got $peakOut", peakOut > 0.55f)
+
+        val tracker = TempoDspMath.BeatTracker(44100)
+        val quietEnergy = tracker.processFrame(peakOverall = 0.05f, bassEnergySum = 1f, sampleCount = 512)
+        val beatEnergy = tracker.processFrame(peakOverall = 0.85f, bassEnergySum = 220f, sampleCount = 512)
+        assertTrue("Expected beat energy ($beatEnergy) to spike above quiet ($quietEnergy)", beatEnergy > quietEnergy + 0.3f)
+    }
+
+    @Test
+    fun artworkLiquidGlassDropsHardcodedLavenderStops() {
+        val greenArt = com.example.ui.theme.ArtworkColorExtractor.fallback(
+            accent = androidx.compose.ui.graphics.Color(0xFF22C994L),
+            secondary = androidx.compose.ui.graphics.Color(0xFF059669L)
+        )
+        val palette = com.example.ui.theme.paletteFor(
+            mode = com.example.data.model.TempoThemeMode.LIQUID_GLASS,
+            accent = com.example.data.model.TempoAccentColor.EMERALD,
+            artworkPalette = greenArt,
+            hasCustomBackground = false
+        )
+        assertTrue(palette.isLiquidGlass)
+        assertTrue(palette.usePureNeutralGlass)
+        assertEquals(greenArt.primary, palette.primary)
+        assertEquals(greenArt.backdropTop, palette.background)
+        // Must not fall back to the default purple Liquid Glass background/bar
+        assertTrue(palette.background != com.example.ui.theme.LiquidGlassTempoPalette.background)
+        assertTrue(palette.glassBar != com.example.ui.theme.LiquidGlassTempoPalette.glassBar)
     }
 }

@@ -95,17 +95,22 @@ class PlaybackQueueCoordinator(
     }
 
     fun enqueueNext(track: Track) {
+        enqueueMultipleNext(listOf(track))
+    }
+
+    fun enqueueMultipleNext(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
         if (_activeQueue.isEmpty()) {
-            setQueue(listOf(track), 0, shuffle = shuffleEnabled, repeat = repeatMode)
+            setQueue(tracks, 0, shuffle = shuffleEnabled, repeat = repeatMode)
             return
         }
         val insertIdx = (currentIndex + 1).coerceIn(0, _activeQueue.size)
-        _activeQueue.add(insertIdx, track)
+        _activeQueue.addAll(insertIdx, tracks)
         val origAnchor = currentTrack?.let { cur -> originalQueue.indexOfFirst { it.uri == cur.uri } } ?: -1
         if (origAnchor >= 0) {
-            originalQueue.add((origAnchor + 1).coerceIn(0, originalQueue.size), track)
+            originalQueue.addAll((origAnchor + 1).coerceIn(0, originalQueue.size), tracks)
         } else {
-            originalQueue.add(track)
+            originalQueue.addAll(tracks)
         }
     }
 
@@ -184,6 +189,12 @@ class PlaybackQueueCoordinator(
             }
         }
     }
+
+    /**
+     * Resolves the target track index when the user resumes playback after a sleep-at-end-of-track
+     * pause kept the player & queue on the finished track.
+     */
+    fun resolveResumeAfterSleepEndIndex(): Int? = resolveNaturalEndIndex(sleepEndOfTrack = false)
 
     /**
      * Resolves manual Next button / Bluetooth skip target.

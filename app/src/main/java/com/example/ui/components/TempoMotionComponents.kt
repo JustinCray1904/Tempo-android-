@@ -161,19 +161,15 @@ fun TempoAppBackdrop(
         return
     }
 
-    // 3. Liquid Glass theme — harmonizes frosted orbs with playing track artwork palette when playing
+    // 3. Liquid Glass theme — uses 100% pure playing track artwork palette when active (zero purple!)
     val orbA = artworkPalette?.primary ?: Color(0xFFA7B8FF)
     val orbB = artworkPalette?.secondary ?: Color(0xFFE7A2D9)
     val orbC = artworkPalette?.glow ?: Color(0xFF9EA5FF)
-    val baseTop = if (artworkPalette != null) {
-        androidx.compose.ui.graphics.lerp(Color(0xFF45467A), artworkPalette.backdropTop, 0.58f)
-    } else Color(0xFF5C60A6)
-    val baseMid = if (artworkPalette != null) {
-        androidx.compose.ui.graphics.lerp(Color(0xFF5B5190), artworkPalette.primary, 0.34f)
-    } else Color(0xFF7D6FB8)
-    val baseBot = if (artworkPalette != null) {
-        androidx.compose.ui.graphics.lerp(Color(0xFF3E3B6E), artworkPalette.backdropBottom, 0.62f)
-    } else Color(0xFF5A5294)
+    val baseTop = artworkPalette?.backdropTop ?: Color(0xFF5C60A6)
+    val baseMid = artworkPalette?.let {
+        androidx.compose.ui.graphics.lerp(it.backdropTop, it.backdropBottom, 0.45f)
+    } ?: Color(0xFF7D6FB8)
+    val baseBot = artworkPalette?.backdropBottom ?: Color(0xFF5A5294)
 
     if (!motion.enableAmbientMesh) {
         Canvas(
@@ -522,6 +518,7 @@ fun TempoLiquidScrubber(
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier,
     activeColor: Color = LocalTempoPalette.current.primary,
+    secondaryColor: Color = LocalTempoPalette.current.primaryHighlight,
     showTimestamps: Boolean = true
 ) {
     val palette = LocalTempoPalette.current
@@ -563,7 +560,7 @@ fun TempoLiquidScrubber(
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = palette.surfaceHigh,
-                    border = BorderStroke(1.dp, activeColor.copy(alpha = 0.35f))
+                    border = BorderStroke(1.dp, activeColor.copy(alpha = 0.45f))
                 ) {
                     Text(
                         text = formatDuration(displayMs),
@@ -630,7 +627,7 @@ fun TempoLiquidScrubber(
                 if (fillW > 0f) {
                     drawRoundRect(
                         brush = Brush.horizontalGradient(
-                            colors = listOf(activeColor, palette.primaryHighlight)
+                            colors = listOf(activeColor, secondaryColor)
                         ),
                         size = Size(fillW, size.height),
                         cornerRadius = CornerRadius(r, r)
@@ -638,7 +635,7 @@ fun TempoLiquidScrubber(
                 }
                 if (thumbScale > 0.02f) {
                     drawCircle(
-                        color = if (palette.isLight) palette.surface else palette.inkPrimary,
+                        color = activeColor,
                         radius = (size.height * 0.72f) * thumbScale,
                         center = Offset(fillW.coerceIn(r, size.width - r), size.height / 2f)
                     )
@@ -680,7 +677,8 @@ fun TempoVisualizerRibbon(
     isPlaying: Boolean,
     accentColor: Color,
     modifier: Modifier = Modifier,
-    ribbonHeight: Dp = 68.dp
+    ribbonHeight: Dp = 68.dp,
+    visualizerStrength: Float = 1.0f
 ) {
     val palette = LocalTempoPalette.current
     val motion = LocalMotionConfig.current
@@ -731,10 +729,11 @@ fun TempoVisualizerRibbon(
         label = "viz_phase"
     )
 
+    val scaledEnergy = (audioEnergy * visualizerStrength.coerceIn(0.2f, 2.0f))
     val ampTarget = when {
         !isPlaying -> 0.14f
-        params.enabled -> (0.34f + audioEnergy * 0.72f + params.bassBoostAmount / 350f).coerceIn(0.2f, 1f)
-        else -> (0.22f + audioEnergy * 0.45f).coerceIn(0.18f, 0.75f)
+        params.enabled -> (0.28f + scaledEnergy * 0.78f + params.bassBoostAmount / 350f).coerceIn(0.2f, 1.15f)
+        else -> (0.20f + scaledEnergy * 0.55f).coerceIn(0.18f, 0.95f)
     }
     val smoothAmp by animateFloatAsState(
         targetValue = ampTarget,

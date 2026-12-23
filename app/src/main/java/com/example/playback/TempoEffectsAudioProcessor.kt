@@ -6,15 +6,15 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import com.example.data.model.AudioModParams
+import com.example.data.model.EqualizerParams
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
-import kotlin.math.sqrt
 
 /**
  * Real-time in-process stereo AudioProcessor running directly inside ExoPlayer's
- * audio render chain — zero read-ahead lag, zero silence gap on toggle, and
- * automatic pass-through bypass when playing video or neutral audio.
+ * audio render chain — handles 5-band Equalizer, Audio Mod DSP, and sub-bass
+ * BeatTracker telemetry with zero silence gap on toggle.
  */
 @OptIn(UnstableApi::class)
 class TempoEffectsAudioProcessor(
@@ -25,19 +25,27 @@ class TempoEffectsAudioProcessor(
     private var targetParams: AudioModParams = AudioModParams.Neutral
 
     @Volatile
+    private var targetEq: EqualizerParams = EqualizerParams()
+
+    @Volatile
     private var forceBypassForVideo: Boolean = false
 
     private var lastAppliedParams: AudioModParams = AudioModParams.Neutral
+    private var lastAppliedEq: EqualizerParams = EqualizerParams()
     private var sampleRate = 44100
     private var channelCount = 2
 
-    // Per-channel biquad filters
+    // Per-channel biquad filters for Audio Mod
     private val bassL = TempoDspMath.Biquad()
     private val bassR = TempoDspMath.Biquad()
     private val lpL = TempoDspMath.Biquad()
     private val lpR = TempoDspMath.Biquad()
     private val hpL = TempoDspMath.Biquad()
     private val hpR = TempoDspMath.Biquad()
+
+    // 5-band graphic EQ biquads (60Hz, 230Hz, 910Hz, 3.6kHz, 14kHz)
+    private val eqBandsL = Array(5) { TempoDspMath.Biquad() }
+    private val eqBandsR = Array(5) { TempoDspMath.Biquad() }
 
     // Schroeder / Freeverb-style stereo reverb network (4 combs + 2 allpass per channel)
     private var combsL: Array<CombFilter> = emptyArray()
@@ -51,12 +59,17 @@ class TempoEffectsAudioProcessor(
     private var delayWritePos = 0
     private var delaySamples = 1
 
-    // Visualizer energy meter throttling
+    // Beat tracker & telemetry throttling
+    private val beatTracker = TempoDspMath.BeatTracker(44100)
     private var energyAccum = 0f
     private var energyCount = 0
 
     fun updateParams(params: AudioModParams) {
         targetParams = params
+    }
+
+    fun updateEqualizer(eq: EqualizerParams) {
+        targetEq = eq
     }
 
     fun setVideoBypass(bypass: Boolean) {
@@ -72,8 +85,10 @@ class TempoEffectsAudioProcessor(
         }
         sampleRate = inputAudioFormat.sampleRate.coerceAtLeast(8000)
         channelCount = inputAudioFormat.channelCount
+        beatTracker.configure(sampleRate)
         initBuffers(sampleRate)
         recomputeFilters(targetParams)
+        recomputeEqFilters(targetEq)
         return inputAudioFormat
     }
 
@@ -90,62 +105,92 @@ class TempoEffectsAudioProcessor(
         inputBuffer.order(ByteOrder.LITTLE_ENDIAN)
 
         val params = targetParams
+        val eq = targetEq
         val activeMod = params.enabled && !forceBypassForVideo
+        val activeEq = !eq.isEffectivelyFlat && !forceBypassForVideo
 
         if (params !== lastAppliedParams) {
             recomputeFilters(params)
             lastAppliedParams = params
         }
+        if (eq !== lastAppliedEq) {
+            recomputeEqFilters(eq)
+            lastAppliedEq = eq
+        }
 
-        // Fast pass-through when bypassed or fully neutral (zero processing cost)
-        if (!activeMod || (
-                params.reverbAmount == 0 &&
-                    params.echoAmount == 0 &&
-                    params.bassBoostAmount == 0 &&
-                    params.lowPassHz == 0 &&
-                    params.highPassHz == 0 &&
-                    params.saturationAmount == 0
-                )
-        ) {
-            // Still compute lightweight RMS energy for visualizer when audio plays
+        val hasDspMod = activeMod && (
+            params.reverbAmount > 0 ||
+                params.echoAmount > 0 ||
+                params.bassBoostAmount > 0 ||
+                params.lowPassHz > 0 ||
+                params.highPassHz > 0 ||
+                params.saturationAmount > 0
+            )
+
+        // Fast pass-through when BOTH AudioMod DSP and 5-band EQ are inactive/flat
+        if (!hasDspMod && !activeEq) {
             val startPos = inputBuffer.position()
             var localPeak = 0f
-            var samples = 0
+            var bassSum = 0f
+            var beatSamples = 0
+            if (channelCount == 2) {
+                var idx = 0
+                while (inputBuffer.remaining() >= 4) {
+                    val sL = inputBuffer.short
+                    val sR = inputBuffer.short
+                    outputBuffer.putShort(sL)
+                    outputBuffer.putShort(sR)
+                    if ((idx and 3) == 0) {
+                        val mono = (sL + sR) / 65536f
+                        val absMono = abs(mono)
+                        if (absMono > localPeak) localPeak = absMono
+                        bassSum += beatTracker.stepLowPass(mono)
+                        beatSamples++
+                    }
+                    idx++
+                }
+            }
             while (inputBuffer.remaining() >= 2) {
                 val s = inputBuffer.short
                 outputBuffer.putShort(s)
-                if ((samples and 15) == 0) {
-                    val norm = abs(s / 32768f)
-                    if (norm > localPeak) localPeak = norm
-                }
-                samples++
+                val norm = s / 32768f
+                val absNorm = abs(norm)
+                if (absNorm > localPeak) localPeak = absNorm
+                bassSum += beatTracker.stepLowPass(norm)
+                beatSamples++
             }
-            // Handle any trailing odd byte defensively
             while (inputBuffer.hasRemaining()) {
                 outputBuffer.put(inputBuffer.get())
             }
             inputBuffer.position(inputBuffer.limit().coerceAtLeast(startPos))
-            reportEnergy(localPeak)
+            val beatEnergy = beatTracker.processFrame(localPeak, bassSum, beatSamples)
+            reportEnergy(beatEnergy)
             outputBuffer.flip()
             return
         }
 
-        val reverbWet = AudioModParams.perceptualReverbWet(params.reverbAmount)
-        val reverbActive = params.reverbAmount > 0 && combsL.isNotEmpty()
+        val reverbWet = if (activeMod) AudioModParams.perceptualReverbWet(params.reverbAmount) else 0f
+        val reverbActive = activeMod && params.reverbAmount > 0 && combsL.isNotEmpty()
         val roomFeedback = 0.72f + (params.reverbAmount / 100f) * 0.22f
-        val echoMix = (params.echoAmount / 100f) * 0.55f
+        val echoMix = if (activeMod) (params.echoAmount / 100f) * 0.55f else 0f
         val echoFeedback = 0.34f + (params.echoAmount / 100f) * 0.26f
-        val echoActive = params.echoAmount > 0 && delayBufL.size > 1
-        val satAmt = (params.saturationAmount / 100f) * 0.85f
-        val bassActive = params.bassBoostAmount > 0
-        val lpActive = params.lowPassHz > 0
-        val hpActive = params.highPassHz > 0
-        val limiter = params.peakLimiterEnabled
+        val echoActive = activeMod && params.echoAmount > 0 && delayBufL.size > 1
+        val satAmt = if (activeMod) (params.saturationAmount / 100f) * 0.85f else 0f
+        val bassActive = activeMod && params.bassBoostAmount > 0
+        val lpActive = activeMod && params.lowPassHz > 0
+        val hpActive = activeMod && params.highPassHz > 0
+        val limiter = if (activeMod) params.peakLimiterEnabled else true
 
-        // Gentle loudness compensation so turning reverb/bass on doesn't feel louder
-        val compGain = 1f / (1f + reverbWet * 0.26f + (params.bassBoostAmount / 100f) * 0.14f)
+        val positiveEqPeakDb = if (activeEq) eq.bandsDb.maxOrNull()?.coerceAtLeast(0f) ?: 0f else 0f
+        val eqHeadroom = 1f / (1f + (positiveEqPeakDb / 24f) * 0.22f)
+        val modGain = 1f / (1f + reverbWet * 0.26f + (if (bassActive) (params.bassBoostAmount / 100f) * 0.14f else 0f))
+        val compGain = eqHeadroom * modGain
 
         var framePeak = 0f
+        var bassSum = 0f
+        var beatSamples = 0
+        var sampleIdx = 0
+
         if (channelCount == 2) {
             while (inputBuffer.remaining() >= 4) {
                 var l = inputBuffer.short / 32768f
@@ -158,6 +203,12 @@ class TempoEffectsAudioProcessor(
                 if (bassActive) {
                     l = bassL.process(l)
                     r = bassR.process(r)
+                }
+                if (activeEq) {
+                    for (b in 0 until 5) {
+                        l = eqBandsL[b].process(l)
+                        r = eqBandsR[b].process(r)
+                    }
                 }
                 if (lpActive) {
                     l = lpL.process(l)
@@ -207,6 +258,11 @@ class TempoEffectsAudioProcessor(
 
                 val p = maxOf(abs(l), abs(r))
                 if (p > framePeak) framePeak = p
+                if ((sampleIdx and 3) == 0) {
+                    bassSum += beatTracker.stepLowPass((l + r) * 0.5f)
+                    beatSamples++
+                }
+                sampleIdx++
 
                 outputBuffer.putShort((l * 32767f).toInt().toShort())
                 outputBuffer.putShort((r * 32767f).toInt().toShort())
@@ -216,6 +272,11 @@ class TempoEffectsAudioProcessor(
                 var m = inputBuffer.short / 32768f
                 if (hpActive) m = hpL.process(m)
                 if (bassActive) m = bassL.process(m)
+                if (activeEq) {
+                    for (b in 0 until 5) {
+                        m = eqBandsL[b].process(m)
+                    }
+                }
                 if (lpActive) m = lpL.process(m)
                 if (satAmt > 0f) m = TempoDspMath.saturate(m, satAmt)
                 if (echoActive) {
@@ -240,11 +301,17 @@ class TempoEffectsAudioProcessor(
                 m = if (limiter) TempoDspMath.softLimit(m) else m.coerceIn(-1f, 1f)
                 val p = abs(m)
                 if (p > framePeak) framePeak = p
+                if ((sampleIdx and 3) == 0) {
+                    bassSum += beatTracker.stepLowPass(m)
+                    beatSamples++
+                }
+                sampleIdx++
                 outputBuffer.putShort((m * 32767f).toInt().toShort())
             }
         }
 
-        reportEnergy(framePeak)
+        val beatEnergy = beatTracker.processFrame(framePeak, bassSum, beatSamples)
+        reportEnergy(beatEnergy)
         outputBuffer.flip()
     }
 
@@ -265,7 +332,7 @@ class TempoEffectsAudioProcessor(
     private fun reportEnergy(peak: Float) {
         energyAccum += peak
         energyCount++
-        if (energyCount >= 3) {
+        if (energyCount >= 2) {
             val avg = (energyAccum / energyCount).coerceIn(0f, 1f)
             onEnergySample?.invoke(avg)
             energyAccum = 0f
@@ -296,6 +363,16 @@ class TempoEffectsAudioProcessor(
         }
     }
 
+    private fun recomputeEqFilters(eq: EqualizerParams) {
+        val sr = sampleRate.toFloat()
+        val freqs = EqualizerParams.BAND_FREQUENCIES_HZ
+        for (i in 0 until 5) {
+            val gain = if (eq.enabled) eq.bandsDb.getOrElse(i) { 0f } else 0f
+            eqBandsL[i].setPeakingEq(sr, freqs[i], gain, q = 1.41f)
+            eqBandsR[i].setPeakingEq(sr, freqs[i], gain, q = 1.41f)
+        }
+    }
+
     private fun initBuffers(sr: Int) {
         val scale = sr / 44100f
         val combSizesL = intArrayOf(1116, 1188, 1277, 1356).map { (it * scale).toInt().coerceAtLeast(64) }
@@ -308,7 +385,6 @@ class TempoEffectsAudioProcessor(
         allpassL = Array(apSizesL.size) { AllPassFilter(apSizesL[it]) }
         allpassR = Array(apSizesR.size) { AllPassFilter(apSizesR[it]) }
 
-        // ~340ms stereo ping-pong delay
         delaySamples = (sr * 0.34f).toInt().coerceAtLeast(128)
         delayBufL = FloatArray(delaySamples)
         delayBufR = FloatArray(delaySamples)
@@ -316,9 +392,12 @@ class TempoEffectsAudioProcessor(
     }
 
     private fun clearDelayLines() {
+        beatTracker.reset()
         bassL.reset(); bassR.reset()
         lpL.reset(); lpR.reset()
         hpL.reset(); hpR.reset()
+        eqBandsL.forEach { it.reset() }
+        eqBandsR.forEach { it.reset() }
         combsL.forEach { it.clear() }
         combsR.forEach { it.clear() }
         allpassL.forEach { it.clear() }

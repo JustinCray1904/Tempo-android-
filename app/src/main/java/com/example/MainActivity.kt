@@ -1,11 +1,15 @@
 package com.example
 
 import android.Manifest
+import android.app.PictureInPictureParams
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -15,6 +19,9 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -23,7 +30,14 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -35,9 +49,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -49,90 +65,92 @@ import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.local.AppPreferences
 import com.example.data.model.MainTab
 import com.example.data.model.TempoThemeMode
+import com.example.playback.PlaybackEngineBridge
 import com.example.ui.TempoViewModel
+import com.example.ui.components.EqualizerSheet
 import com.example.ui.components.TempoAppBackdrop
 import com.example.ui.motion.LocalMotionConfig
 import com.example.ui.screens.AudioModSheet
 import com.example.ui.screens.MiniPlayerBar
+import com.example.ui.screens.MiniVideoPlayerBar
 import com.example.ui.screens.MusicScreen
 import com.example.ui.screens.NowPlayingScreen
 import com.example.ui.screens.PlaylistsScreen
 import com.example.ui.screens.QueueSheet
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SleepTimerSheet
+import com.example.ui.screens.TempoOnboardingScreen
+import com.example.ui.screens.TempoSplashScreen
 import com.example.ui.screens.VideoPlayerScreen
 import com.example.ui.screens.VideosScreen
+import com.example.ui.theme.ArtworkColorExtractor
+import com.example.ui.theme.ArtworkPalette
 import com.example.ui.theme.LocalTempoPalette
 import com.example.ui.theme.TempoTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Surface
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.text.font.FontWeight
-import android.content.Intent
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.ImageBitmap
-import com.example.data.local.AppPreferences
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.DisposableEffect
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.example.playback.PlaybackEngineBridge
-import com.example.ui.screens.TempoOnboardingScreen
-import com.example.ui.screens.TempoSplashScreen
-import com.example.ui.theme.ArtworkColorExtractor
-import com.example.ui.theme.ArtworkPalette
+import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.Color as ComposeColor
 
 class MainActivity : ComponentActivity() {
+    private val _inPipMode = MutableStateFlow(false)
+    private val inPipModeFlow: StateFlow<Boolean> = _inPipMode.asStateFlow()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
@@ -140,13 +158,25 @@ class MainActivity : ComponentActivity() {
         )
         super.onCreate(savedInstanceState)
         setContent {
-            TempoApp()
+            val inPipMode by inPipModeFlow.collectAsStateWithLifecycle()
+            TempoApp(inPipMode = inPipMode)
         }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        _inPipMode.value = isInPictureInPictureMode
     }
 }
 
 @Composable
-private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
+private fun TempoApp(
+    inPipMode: Boolean = false,
+    viewModel: TempoViewModel = viewModel()
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -154,6 +184,7 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
     val musicSubTab by viewModel.musicSubTab.collectAsStateWithLifecycle()
+    val videoSubTab by viewModel.videoSubTab.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val isScanning by viewModel.isScanning.collectAsStateWithLifecycle()
     val tracks by viewModel.filteredTracks.collectAsStateWithLifecycle()
@@ -162,12 +193,17 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
     val artists by viewModel.artists.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val videos by viewModel.videos.collectAsStateWithLifecycle()
+    val videoPlaylists by viewModel.videoPlaylists.collectAsStateWithLifecycle()
+    val savedVideoFolders by viewModel.savedVideoFolders.collectAsStateWithLifecycle()
     val playback by viewModel.playback.collectAsStateWithLifecycle()
+    val videoSnapshot by viewModel.videoSnapshot.collectAsStateWithLifecycle()
+    val videoExpanded by viewModel.videoExpanded.collectAsStateWithLifecycle()
     val nowPlayingExpanded by viewModel.nowPlayingExpanded.collectAsStateWithLifecycle()
     val showAudioModSheet by viewModel.showAudioModSheet.collectAsStateWithLifecycle()
+    val showEqualizerSheet by viewModel.showEqualizerSheet.collectAsStateWithLifecycle()
     val showQueueSheet by viewModel.showQueueSheet.collectAsStateWithLifecycle()
     val showSleepTimerSheet by viewModel.showSleepTimerSheet.collectAsStateWithLifecycle()
-    val activeVideo by viewModel.activeVideo.collectAsStateWithLifecycle()
+    val pendingCustomBgPreviewUri by viewModel.pendingCustomBgPreviewUri.collectAsStateWithLifecycle()
     val audioModState by viewModel.audioModState.collectAsStateWithLifecycle()
     val customMods by viewModel.customAudioMods.collectAsStateWithLifecycle()
     val cacheSizeBytes by viewModel.cacheSizeBytes.collectAsStateWithLifecycle()
@@ -183,12 +219,15 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
     val pendingImportOverwrite by viewModel.pendingImportOverwrite.collectAsStateWithLifecycle()
     val partialVideoPermission by viewModel.partialVideoPermission.collectAsStateWithLifecycle()
 
-    // Pause active video playback when app enters background
+    val activeVideo = videoSnapshot.activeVideo
+    val currentInPip by rememberUpdatedState(inPipMode)
+
+    // Pause video on background unless entering Picture-in-Picture
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
-                PlaybackEngineBridge.pauseVideoIfPlaying()
+            if (event == Lifecycle.Event.ON_STOP && !currentInPip) {
+                viewModel.pauseVideoIfPlaying()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -241,21 +280,17 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
         ActivityResultContracts.RequestPermission()
     ) { /* Notification permission is optional */ }
 
-    // Initial check: auto-scan audio & videos if permissions are already granted
+    // Quietly reconcile cached Room tables in background on launch without blocking UI or popping spam toasts
     LaunchedEffect(Unit) {
-        val granted = ContextCompat.checkSelfPermission(context, audioPermission) == PackageManager.PERMISSION_GRANTED
-        if (granted) {
-            viewModel.onAudioPermissionResult(true)
-        }
+        val audioGranted = ContextCompat.checkSelfPermission(context, audioPermission) == PackageManager.PERMISSION_GRANTED
         val videoFullGranted = ContextCompat.checkSelfPermission(context, videoPermission) == PackageManager.PERMISSION_GRANTED
         val videoPartialGranted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED
-        if (videoFullGranted || videoPartialGranted) {
-            viewModel.onVideoPermissionResult(
-                granted = videoFullGranted,
-                isPartial = !videoFullGranted && videoPartialGranted
-            )
-        }
+        viewModel.quietSyncOnStartup(
+            audioGranted = audioGranted,
+            videoGrantedOrPartial = videoFullGranted || videoPartialGranted,
+            videoPartialOnly = !videoFullGranted && videoPartialGranted
+        )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val notifOk = ContextCompat.checkSelfPermission(
                 context,
@@ -267,7 +302,7 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
         }
     }
 
-    // Zero-permission pickers & .tempmod I/O
+    // Zero-permission SAF pickers & .tempmod I/O
     val importAudioFilesLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
@@ -278,6 +313,12 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
         ActivityResultContracts.OpenDocumentTree()
     ) { uri: Uri? ->
         if (uri != null) viewModel.importAudioFolder(uri)
+    }
+
+    val importVideoFolderLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri: Uri? ->
+        if (uri != null) viewModel.importVideoFolder(uri)
     }
 
     val photoPickerVideosLauncher = rememberLauncherForActivityResult(
@@ -295,7 +336,7 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
     val customBgPickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
-        if (uri != null) viewModel.setCustomBackgroundImage(uri)
+        if (uri != null) viewModel.previewCustomBackground(uri)
     }
 
     var pendingExportJson by remember { mutableStateOf<String?>(null) }
@@ -349,7 +390,7 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
         }
     }
 
-    // Toast / Snackbar messages & playback error banner
+    // Toast / Snackbar & playback error feedback
     LaunchedEffect(Unit) {
         viewModel.toastMessage.collect { msg ->
             snackbarHostState.showSnackbar(msg)
@@ -360,11 +401,18 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
         val err = playback.errorMessage
         if (err != null) {
             snackbarHostState.showSnackbar(err)
-            com.example.playback.PlaybackEngineBridge.clearError()
+            PlaybackEngineBridge.clearError()
         }
     }
 
-    // Sync status & navigation bar icon brightness with active (or System) theme
+    LaunchedEffect(videoSnapshot.errorMessage) {
+        val err = videoSnapshot.errorMessage
+        if (err != null) {
+            snackbarHostState.showSnackbar(err)
+            viewModel.clearVideoError()
+        }
+    }
+
     val systemDark = isSystemInDarkTheme()
     val effectiveIsLight = prefs.themeMode == TempoThemeMode.LIGHT ||
         (prefs.themeMode == TempoThemeMode.SYSTEM && !systemDark)
@@ -391,9 +439,37 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
         }
     }
 
+    // Extract artwork palette BEFORE TempoTheme so Glass & whole-app palette use pure artwork colors (zero purple stops)
+    val baseAccentPrimary = ComposeColor(
+        if (effectiveIsLight) prefs.accentColor.lightPrimaryHex else prefs.accentColor.darkPrimaryHex
+    )
+    val baseAccentSecondary = ComposeColor(prefs.accentColor.darkHighlightHex)
+
+    var globalArtPalette by remember { mutableStateOf<ArtworkPalette?>(null) }
+    LaunchedEffect(
+        playback.currentTrack?.albumArtUri,
+        prefs.customBackgroundUri,
+        baseAccentPrimary,
+        baseAccentSecondary
+    ) {
+        val artUri = playback.currentTrack?.albumArtUri
+        globalArtPalette = if (prefs.customBackgroundUri == null && !artUri.isNullOrBlank()) {
+            ArtworkColorExtractor.extract(
+                context = context,
+                artUri = artUri,
+                fallbackPrimary = baseAccentPrimary,
+                fallbackSecondary = baseAccentSecondary
+            )
+        } else {
+            null
+        }
+    }
+
     TempoTheme(
         themeMode = prefs.themeMode,
         accentColor = prefs.accentColor,
+        artworkPalette = if (prefs.customBackgroundUri == null) globalArtPalette else null,
+        hasCustomBackground = !prefs.customBackgroundUri.isNullOrBlank(),
         motionConfig = motionConfig
     ) {
         val palette = LocalTempoPalette.current
@@ -402,21 +478,6 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
         val activeModLabel = if (audioModState.params.enabled) {
             audioModState.activePresetName
         } else null
-
-        var globalArtPalette by remember { mutableStateOf<ArtworkPalette?>(null) }
-        LaunchedEffect(playback.currentTrack?.albumArtUri, prefs.customBackgroundUri, palette.primary, palette.secondary) {
-            val artUri = playback.currentTrack?.albumArtUri
-            if (prefs.customBackgroundUri == null && !artUri.isNullOrBlank()) {
-                globalArtPalette = ArtworkColorExtractor.extract(
-                    context = context,
-                    artUri = artUri,
-                    fallbackPrimary = palette.primary,
-                    fallbackSecondary = palette.secondary
-                )
-            } else {
-                globalArtPalette = null
-            }
-        }
 
         var customBgBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
         LaunchedEffect(prefs.customBackgroundUri, prefs.customBackgroundBlur) {
@@ -435,7 +496,6 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
         BoxWithConstraints(
             modifier = Modifier.fillMaxSize()
         ) {
-            // Atmospheric backdrop: custom blurred image takes whole-app precedence; otherwise playing artwork colors tint the whole app
             TempoAppBackdrop(
                 modifier = Modifier.fillMaxSize(),
                 artworkPalette = if (prefs.customBackgroundUri == null) globalArtPalette else null,
@@ -443,16 +503,18 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
             )
 
             val useRail = maxWidth >= 700.dp
-            val showMiniPlayer = playback.currentTrack != null && activeVideo == null
+            val showMusicMini = playback.currentTrack != null && activeVideo == null
+            val showVideoMini = activeVideo != null && !videoExpanded && !inPipMode
+            val showMiniBar = showMusicMini || showVideoMini
             val listBottomPadding = when {
-                useRail && showMiniPlayer -> 92.dp
+                useRail && showMiniBar -> 92.dp
                 useRail -> 24.dp
-                showMiniPlayer -> 182.dp
+                showMiniBar -> 182.dp
                 else -> 114.dp
             }
 
             Row(modifier = Modifier.fillMaxSize()) {
-                if (useRail) {
+                if (useRail && !inPipMode) {
                     TempoNavigationRail(
                         selectedTab = selectedTab,
                         onSelectTab = {
@@ -543,9 +605,13 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
                                 )
 
                                 MainTab.VIDEOS -> VideosScreen(
+                                    subTab = videoSubTab,
                                     videos = videos,
+                                    videoPlaylists = videoPlaylists,
                                     bottomContentPadding = listBottomPadding,
                                     isPartialVideoPermission = partialVideoPermission,
+                                    onSelectSubTab = viewModel::selectVideoSubTab,
+                                    onPickVideoFolder = { importVideoFolderLauncher.launch(null) },
                                     onPickVideosPhotoPicker = {
                                         photoPickerVideosLauncher.launch(
                                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
@@ -554,8 +620,13 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
                                     onPickVideosFiles = { browseVideoFilesLauncher.launch(arrayOf("video/*")) },
                                     onScanVideos = requestVideoScan,
                                     onLoadThumbnailUri = viewModel::loadVideoThumbnailUri,
-                                    onPlayVideo = viewModel::playVideo,
-                                    onDeleteVideo = viewModel::deleteVideo
+                                    onPlayVideo = { video, resume -> viewModel.playVideo(video, resume) },
+                                    onDeleteVideo = viewModel::deleteVideo,
+                                    onCreateVideoPlaylist = viewModel::createVideoPlaylist,
+                                    onRenameVideoPlaylist = viewModel::renameVideoPlaylist,
+                                    onDeleteVideoPlaylist = viewModel::deleteVideoPlaylist,
+                                    onAddVideosToPlaylist = viewModel::addVideosToPlaylist,
+                                    onRemoveVideoFromPlaylist = viewModel::removeVideoFromPlaylist
                                 )
 
                                 MainTab.PLAYLISTS -> PlaylistsScreen(
@@ -579,21 +650,28 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
                                     trackCount = allTracks.size,
                                     videoCount = videos.size,
                                     bottomContentPadding = listBottomPadding,
+                                    equalizer = prefs.equalizer,
+                                    visualizerStrength = prefs.visualizerStrength,
+                                    savedVideoFolders = savedVideoFolders,
                                     onSetThemeMode = viewModel::setThemeMode,
                                     onSetAccentColor = viewModel::setAccentColor,
                                     onSetPerformanceMode = viewModel::setPerformanceMode,
                                     onSetAnimationIntensity = viewModel::setAnimationIntensity,
                                     onSetAmbientGlow = viewModel::setAmbientGlow,
                                     onSetLiveVisualizer = viewModel::setLiveVisualizer,
+                                    onSetVisualizerStrength = viewModel::setVisualizerStrength,
                                     onSetHaptics = viewModel::setHaptics,
                                     onSetCrossfadeSeconds = viewModel::setCrossfadeSeconds,
                                     onSetPeakLimiter = viewModel::setPeakLimiter,
                                     onSetResumeLastPosition = viewModel::setResumeLastPosition,
                                     onSetAudioModStayOn = viewModel::setAudioModStayOn,
                                     onResetAudioMod = viewModel::resetAudioMod,
+                                    onOpenEqualizer = { viewModel.setShowEqualizerSheet(true) },
                                     onRescanMusic = requestAudioScan,
                                     onImportMusicFolder = { importAudioFolderLauncher.launch(null) },
                                     onImportMusicFiles = { importAudioFilesLauncher.launch(arrayOf("audio/*")) },
+                                    onAddVideoFolder = { importVideoFolderLauncher.launch(null) },
+                                    onRemoveVideoFolder = viewModel::removeSavedVideoFolder,
                                     onAddVideos = {
                                         photoPickerVideosLauncher.launch(
                                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
@@ -620,13 +698,13 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
                         }
                     }
 
-                    // Bottom gradient fade scrim so scrolled text melts cleanly beneath floating nav & mini player
-                    if (!useRail) {
+                    // Bottom gradient fade scrim
+                    if (!useRail && !inPipMode) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
-                                .height(if (showMiniPlayer) 186.dp else 118.dp)
+                                .height(if (showMiniBar) 186.dp else 118.dp)
                                 .background(
                                     Brush.verticalGradient(
                                         colors = listOf(
@@ -639,42 +717,62 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
                         )
                     }
 
-                    // Bottom Mini Player + Floating Clipped Bottom Navigation Bar stack
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .then(
-                                if (useRail) Modifier.windowInsetsPadding(WindowInsets.navigationBars)
-                                else Modifier
-                            )
-                    ) {
-                        AnimatedVisibility(
-                            visible = showMiniPlayer,
-                            enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
-                            exit = slideOutVertically(targetOffsetY = { it }) + fadeOut()
+                    // Floating Mini Player (Music OR Minimized Live Video) + Bottom Nav Bar
+                    if (!inPipMode) {
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .then(
+                                    if (useRail) Modifier.windowInsetsPadding(WindowInsets.navigationBars)
+                                    else Modifier
+                                )
                         ) {
-                            playback.currentTrack?.let { track ->
-                                MiniPlayerBar(
-                                    track = track,
-                                    playback = playback,
-                                    positionMsFlow = viewModel.positionMs,
-                                    audioModName = activeModLabel,
-                                    onExpand = { viewModel.setNowPlayingExpanded(true) },
-                                    onTogglePlayPause = viewModel::togglePlayPause,
-                                    onSkipNext = viewModel::skipNext
+                            AnimatedVisibility(
+                                visible = showVideoMini,
+                                enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+                                exit = slideOutVertically(targetOffsetY = { it }) + fadeOut()
+                            ) {
+                                activeVideo?.let { vid ->
+                                    MiniVideoPlayerBar(
+                                        video = vid,
+                                        videoSnapshot = videoSnapshot,
+                                        videoPositionMsFlow = viewModel.videoPositionMs,
+                                        videoPlayer = if (!videoExpanded) viewModel.getVideoExoPlayer() else null,
+                                        onExpand = viewModel::expandVideoPlayer,
+                                        onTogglePlayPause = viewModel::toggleVideoPlayPause,
+                                        onClose = viewModel::closeVideoPlayer
+                                    )
+                                }
+                            }
+
+                            AnimatedVisibility(
+                                visible = showMusicMini,
+                                enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+                                exit = slideOutVertically(targetOffsetY = { it }) + fadeOut()
+                            ) {
+                                playback.currentTrack?.let { track ->
+                                    MiniPlayerBar(
+                                        track = track,
+                                        playback = playback,
+                                        positionMsFlow = viewModel.positionMs,
+                                        audioModName = activeModLabel,
+                                        onExpand = { viewModel.setNowPlayingExpanded(true) },
+                                        onTogglePlayPause = viewModel::togglePlayPause,
+                                        onSkipNext = viewModel::skipNext
+                                    )
+                                }
+                            }
+
+                            if (!useRail) {
+                                TempoBottomNavigationBar(
+                                    selectedTab = selectedTab,
+                                    onSelectTab = {
+                                        motion.tick(haptics)
+                                        viewModel.selectTab(it)
+                                    }
                                 )
                             }
-                        }
-
-                        if (!useRail) {
-                            TempoBottomNavigationBar(
-                                selectedTab = selectedTab,
-                                onSelectTab = {
-                                    motion.tick(haptics)
-                                    viewModel.selectTab(it)
-                                }
-                            )
                         }
                     }
 
@@ -683,7 +781,7 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
                         hostState = snackbarHostState,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .padding(bottom = if (showMiniPlayer) 152.dp else 88.dp, start = 16.dp, end = 16.dp)
+                            .padding(bottom = if (showMiniBar) 152.dp else 88.dp, start = 16.dp, end = 16.dp)
                     ) { data ->
                         Snackbar(
                             snackbarData = data,
@@ -695,9 +793,9 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
                 }
             }
 
-            // Full-Screen Morphing Now Playing Overlay
+            // Full-Screen Now Playing Overlay (Music)
             AnimatedVisibility(
-                visible = nowPlayingExpanded && playback.currentTrack != null && activeVideo == null,
+                visible = nowPlayingExpanded && playback.currentTrack != null && activeVideo == null && !inPipMode,
                 enter = slideInVertically(
                     animationSpec = motion.sheetSpec(),
                     initialOffsetY = { it }
@@ -716,6 +814,8 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
                         crossfadeProgressFlow = viewModel.crossfadeProgress,
                         audioModEnabled = audioModState.params.enabled,
                         audioModLabel = audioModState.activePresetName,
+                        equalizerEnabled = prefs.equalizer.enabled,
+                        visualizerStrength = prefs.visualizerStrength,
                         crossfadeSeconds = prefs.crossfadeSeconds,
                         contextHint = audioContextHint,
                         contextSuggestionsEnabled = prefs.contextAwareAudioModEnabled,
@@ -731,15 +831,16 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
                         onCycleRepeat = viewModel::cycleRepeatMode,
                         onToggleFavorite = { viewModel.toggleFavorite(track) },
                         onOpenAudioMod = { viewModel.setShowAudioModSheet(true) },
+                        onOpenEqualizer = { viewModel.setShowEqualizerSheet(true) },
                         onOpenQueue = { viewModel.setShowQueueSheet(true) },
                         onOpenSleepTimer = { viewModel.setShowSleepTimerSheet(true) }
                     )
                 }
             }
 
-            // Full-Bleed Video Player Screen (Audio Mod automatically bypassed)
+            // Fullscreen VLC-Style Standalone Video Player (Zero notifications, PiP, Minimize to Mini Bar)
             AnimatedVisibility(
-                visible = activeVideo != null,
+                visible = activeVideo != null && (videoExpanded || inPipMode),
                 enter = fadeIn(tween(220)),
                 exit = fadeOut(tween(180))
             ) {
@@ -747,8 +848,10 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
                     val currentIdx = videos.indexOfFirst { it.id == video.id }
                     VideoPlayerScreen(
                         video = video,
-                        playback = playback,
-                        positionMsFlow = viewModel.positionMs,
+                        snapshot = videoSnapshot,
+                        positionMsFlow = viewModel.videoPositionMs,
+                        videoPlayer = if (videoExpanded || inPipMode) viewModel.getVideoExoPlayer() else null,
+                        inPipMode = inPipMode,
                         hasPrevious = currentIdx > 0,
                         hasNext = currentIdx >= 0 && currentIdx < videos.lastIndex,
                         onPreviousVideo = {
@@ -757,10 +860,36 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
                         onNextVideo = {
                             if (currentIdx in 0 until videos.lastIndex) viewModel.playVideo(videos[currentIdx + 1])
                         },
-                        onTogglePlayPause = viewModel::togglePlayPause,
-                        onSeek = viewModel::seekTo,
-                        onSeekRelative = viewModel::seekRelative,
+                        onTogglePlayPause = viewModel::toggleVideoPlayPause,
+                        onSeek = viewModel::seekVideoTo,
+                        onSeekRelative = viewModel::seekVideoRelative,
                         onSpeedChange = viewModel::setVideoSpeed,
+                        onSetRepeatOne = viewModel::setVideoRepeatOne,
+                        onSelectAudioTrack = viewModel::selectVideoAudioTrack,
+                        onSelectSubtitleTrack = viewModel::selectVideoSubtitleTrack,
+                        onEnterPip = {
+                            val act = context as? MainActivity
+                            if (act != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                val aspect = if (video.width > 0 && video.height > 0) {
+                                    val raw = video.width.toFloat() / video.height.toFloat()
+                                    when {
+                                        raw > 2.39f -> Rational(239, 100)
+                                        raw < 0.42f -> Rational(100, 239)
+                                        else -> Rational(video.width, video.height)
+                                    }
+                                } else {
+                                    Rational(16, 9)
+                                }
+                                runCatching {
+                                    act.enterPictureInPictureMode(
+                                        PictureInPictureParams.Builder()
+                                            .setAspectRatio(aspect)
+                                            .build()
+                                    )
+                                }
+                            }
+                        },
+                        onMinimize = viewModel::minimizeVideoPlayer,
                         onClose = viewModel::closeVideoPlayer
                     )
                 }
@@ -795,16 +924,28 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
                 )
             }
 
-            // Up Next Queue Sheet
+            // Modal 5-Band Real-Time Equalizer Sheet (Music Only)
+            if (showEqualizerSheet && activeVideo == null) {
+                EqualizerSheet(
+                    equalizer = prefs.equalizer,
+                    accentOverride = globalArtPalette?.primary ?: palette.primary,
+                    onUpdateEqualizer = viewModel::updateEqualizer,
+                    onDismiss = { viewModel.setShowEqualizerSheet(false) }
+                )
+            }
+
+            // Up Next Queue Sheet with + Add Songs button
             if (showQueueSheet) {
                 QueueSheet(
                     queue = playback.queue,
                     currentIndex = playback.currentIndex,
                     isPlaying = playback.isPlaying,
+                    allLibraryTracks = allTracks,
                     onDismiss = { viewModel.setShowQueueSheet(false) },
                     onJumpToIndex = viewModel::jumpToQueueIndex,
                     onMoveItem = viewModel::moveQueueItem,
                     onRemoveIndex = viewModel::removeFromQueue,
+                    onAddTracksToQueue = viewModel::addTracksToQueue,
                     onClearQueue = viewModel::clearQueue,
                     onSaveAsPlaylist = { name -> viewModel.createPlaylist(name, playback.queue) }
                 )
@@ -819,6 +960,16 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
                     onSelectMinutes = viewModel::startSleepTimerMinutes,
                     onSelectEndOfTrack = viewModel::startSleepTimerEndOfTrack,
                     onCancel = viewModel::cancelSleepTimer
+                )
+            }
+
+            // Custom Background Live Preview Popup with 0dp–60dp Blur Slider
+            pendingCustomBgPreviewUri?.let { previewUri ->
+                CustomBackgroundPreviewDialog(
+                    imageUri = previewUri,
+                    initialBlur = prefs.customBackgroundBlur,
+                    onDismiss = viewModel::dismissCustomBgPreview,
+                    onApply = { finalBlur -> viewModel.confirmCustomBgPreview(previewUri, finalBlur) }
                 )
             }
 
@@ -847,7 +998,7 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
                 )
             }
 
-            // First-Launch Tutorial / Onboarding (gated on preferencesLoaded so returning users never see a flash)
+            // First-Launch Tutorial / Onboarding
             val shouldShowOnboarding = !showSplash && preferencesLoaded && (!prefs.hasCompletedOnboarding || showTutorialOverlay)
             AnimatedVisibility(
                 visible = shouldShowOnboarding,
@@ -892,6 +1043,168 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
                         center = center,
                         radius = (maxR * p).coerceAtLeast(1f)
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CustomBackgroundPreviewDialog(
+    imageUri: Uri,
+    initialBlur: Float,
+    onDismiss: () -> Unit,
+    onApply: (Float) -> Unit
+) {
+    val context = LocalContext.current
+    val palette = LocalTempoPalette.current
+    var blur by remember(imageUri) {
+        mutableFloatStateOf(
+            initialBlur.coerceIn(AppPreferences.MIN_CUSTOM_BG_BLUR, AppPreferences.MAX_CUSTOM_BG_BLUR)
+        )
+    }
+    var previewBitmap by remember(imageUri) { mutableStateOf<ImageBitmap?>(null) }
+
+    LaunchedEffect(imageUri, blur) {
+        previewBitmap = ArtworkColorExtractor.loadBlurredBackground(
+            context = context,
+            imageUri = imageUri.toString(),
+            blurRadius = blur,
+            minBlur = AppPreferences.MIN_CUSTOM_BG_BLUR
+        )
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(26.dp),
+            color = palette.sheetSurface,
+            border = BorderStroke(1.dp, palette.cardBorderBrush()),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .testTag("custom_bg_preview_dialog")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp)
+            ) {
+                Text(
+                    text = "Preview Background",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = palette.inkPrimary
+                )
+                Text(
+                    text = "Adjust blur freely (0dp = sharp) before applying",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.inkSecondary
+                )
+                Spacer(Modifier.height(14.dp))
+
+                // Live preview mockup showing how text & cards look over the chosen image
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(250.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(palette.background)
+                        .border(1.dp, palette.border, RoundedCornerShape(18.dp))
+                ) {
+                    previewBitmap?.let { bmp ->
+                        Image(
+                            bitmap = bmp,
+                            contentDescription = "Background preview",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    // Legibility scrim matching TempoAppBackdrop
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                if (palette.isLight) {
+                                    ComposeColor.White.copy(alpha = 0.28f)
+                                } else {
+                                    ComposeColor.Black.copy(alpha = 0.36f)
+                                }
+                            )
+                    )
+                    // Sample card overlay inside preview
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = palette.surfaceRaised,
+                        border = BorderStroke(1.dp, palette.cardBorderBrush()),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(12.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text(
+                                text = "Tempo Library Preview",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.inkPrimary
+                            )
+                            Text(
+                                text = "Cards and controls stay crisp over your image",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.inkSecondary
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                Text(
+                    text = if (blur < 0.5f) "0dp (Sharp / No blur)" else "${blur.roundToInt()}dp blur",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = palette.primary,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Slider(
+                    value = blur,
+                    onValueChange = { blur = it },
+                    valueRange = AppPreferences.MIN_CUSTOM_BG_BLUR..AppPreferences.MAX_CUSTOM_BG_BLUR,
+                    colors = SliderDefaults.colors(
+                        thumbColor = palette.inkPrimary,
+                        activeTrackColor = palette.primary,
+                        inactiveTrackColor = palette.surfaceHigh
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("custom_bg_preview_blur_slider")
+                )
+
+                Spacer(Modifier.height(10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("custom_bg_preview_cancel_button")
+                    ) {
+                        Text("Cancel", color = palette.inkSecondary)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = { onApply(blur) },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.primary,
+                            contentColor = palette.onPrimary
+                        ),
+                        modifier = Modifier.testTag("custom_bg_preview_apply_button")
+                    ) {
+                        Text("Apply", fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         }

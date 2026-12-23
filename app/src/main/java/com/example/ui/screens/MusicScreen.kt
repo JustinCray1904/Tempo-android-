@@ -31,6 +31,8 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -88,6 +90,7 @@ import com.example.data.model.PlaylistSummary
 import com.example.data.model.Track
 import com.example.data.model.formatDuration
 import com.example.ui.components.AnimatedEqualizerBars
+import com.example.ui.components.AnimatedFavoriteHeartButton
 import com.example.ui.components.SlidingCapsuleControl
 import com.example.ui.components.TempoArtwork
 import com.example.ui.components.TempoBreathingEmptyEmblem
@@ -303,22 +306,34 @@ fun MusicScreen(
                 onImportFolder = onImportFolder
             )
         } else {
-            AnimatedContent(
-                targetState = subTab,
-                transitionSpec = {
-                    val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
-                    (slideInHorizontally(tween(motion.tabTransitionDurationMs)) { it / 6 * dir } +
-                        fadeIn(tween(motion.tabTransitionDurationMs))) togetherWith
-                        (slideOutHorizontally(tween(motion.tabTransitionDurationMs)) { -it / 6 * dir } +
-                            fadeOut(tween(motion.tabTransitionDurationMs / 2)))
-                },
-                label = "music_subtab_content",
-                modifier = Modifier.weight(1f)
-            ) { activeSubTab ->
-                when (activeSubTab) {
-                    MusicSubTab.SONGS -> {
-                        val stackedByUri = remember(stackedTracks) { stackedTracks.associateBy { it.primary.uri } }
-                        SongsList(
+            val pagerState = rememberPagerState(
+                initialPage = MusicSubTab.entries.indexOf(subTab),
+                pageCount = { MusicSubTab.entries.size }
+            )
+            LaunchedEffect(subTab) {
+                val targetPage = MusicSubTab.entries.indexOf(subTab)
+                if (pagerState.currentPage != targetPage) {
+                    pagerState.animateScrollToPage(targetPage)
+                }
+            }
+            LaunchedEffect(pagerState.settledPage) {
+                val settledTab = MusicSubTab.entries[pagerState.settledPage]
+                if (settledTab != subTab) {
+                    onSelectSubTab(settledTab)
+                }
+            }
+            val stackedByUri = remember(stackedTracks) { stackedTracks.associateBy { it.primary.uri } }
+
+            HorizontalPager(
+                state = pagerState,
+                beyondViewportPageCount = 1,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .testTag("music_subtab_pager")
+            ) { page ->
+                when (MusicSubTab.entries[page]) {
+                    MusicSubTab.SONGS -> SongsList(
                         tracks = tracks,
                         stackedByUri = stackedByUri,
                         selectedMood = selectedMood,
@@ -348,8 +363,7 @@ fun MusicScreen(
                         },
                         onRequestSetAs = { setAsTrack = it },
                         onShowVersions = { versionsSheetStacked = it }
-                        )
-                    }
+                    )
                     MusicSubTab.ALBUMS -> AlbumsGrid(
                         albums = albums,
                         bottomContentPadding = bottomContentPadding,
@@ -580,6 +594,7 @@ fun MusicScreen(
                     if (info != null && info.sizeBytes > 0L) {
                         DetailRow("File Size", formatFileSize(info.sizeBytes))
                     }
+                    DetailRow("Folder", info?.folderName?.ifBlank { track.folderName } ?: track.folderName)
                     DetailRow("Source", info?.sourceLabel ?: if (track.isImportedSaf) "Imported File" else "Device Storage")
                 }
             },
@@ -691,7 +706,7 @@ private fun SongsList(
     onShowVersions: (StackedTrack) -> Unit
 ) {
     val palette = LocalTempoPalette.current
-    val heroTrack = mostPlayed?.first ?: tracks.firstOrNull()
+    val heroTrack = mostPlayed?.first
     val heroStats = mostPlayed?.second
 
     LazyColumn(
@@ -703,8 +718,8 @@ private fun SongsList(
         ),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Homepage Most Played Song Hero Card (falls back gracefully to featured track when 0 plays)
-        if (heroTrack != null) {
+        // Strict Most Played Song Hero Card — only appears once a track exceeds 15 plays
+        if (heroTrack != null && heroStats != null) {
             item(key = "most_played_hero") {
                 MostPlayedHeroCard(
                     track = heroTrack,
@@ -928,7 +943,7 @@ private fun SongsList(
 @Composable
 private fun MostPlayedHeroCard(
     track: Track,
-    stats: TrackListenStats?,
+    stats: TrackListenStats,
     onPlay: () -> Unit,
     onStartRadio: () -> Unit
 ) {
@@ -956,7 +971,7 @@ private fun MostPlayedHeroCard(
             Spacer(Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (stats != null && stats.playCount > 0) "MOST PLAYED" else "FEATURED TRACK",
+                    text = "MOST PLAYED",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                     color = if (palette.isLiquidGlass) Color.White.copy(alpha = 0.88f) else palette.primary
                 )
@@ -969,11 +984,7 @@ private fun MostPlayedHeroCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = if (stats != null && stats.playCount > 0) {
-                        "${track.artist} • ${stats.playCount} ${if (stats.playCount == 1) "play" else "plays"} • ${stats.completionPercent}%"
-                    } else {
-                        "${track.artist} • Ready offline"
-                    },
+                    text = "${track.artist} • ${stats.playCount} plays • ${stats.completionPercent}%",
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.inkSecondary,
                     maxLines = 1,
@@ -1141,17 +1152,14 @@ fun TrackRowCard(
                 modifier = Modifier.padding(horizontal = 4.dp)
             )
 
-            IconButton(
-                onClick = onToggleFavorite,
+            AnimatedFavoriteHeartButton(
+                isFavorite = track.isFavorite,
+                onToggle = onToggleFavorite,
+                activeTint = palette.primary,
+                inactiveTint = palette.inkMuted,
+                iconSize = 19.dp,
                 modifier = Modifier.testTag("fav_btn_${track.id}")
-            ) {
-                Icon(
-                    imageVector = if (track.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                    contentDescription = if (track.isFavorite) "Remove favorite" else "Favorite track",
-                    tint = if (track.isFavorite) palette.primary else palette.inkMuted,
-                    modifier = Modifier.size(19.dp)
-                )
-            }
+            )
 
             Box {
                 IconButton(onClick = { menuOpen = true }) {

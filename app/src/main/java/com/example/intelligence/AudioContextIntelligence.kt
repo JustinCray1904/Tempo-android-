@@ -12,9 +12,13 @@ import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
+import android.provider.DocumentsContract
+import android.provider.MediaStore
+import android.provider.OpenableColumns
 import androidx.compose.runtime.Immutable
 import com.example.data.model.BuiltInPresets
 import com.example.data.model.Track
+import java.io.File
 import java.nio.ByteOrder
 import java.security.MessageDigest
 import kotlin.math.log10
@@ -34,6 +38,11 @@ data class DecodedWindowStats(
     val rmsLevel: Float,
     val tailIsQuiet: Boolean,
     val replayGainDb: Float? = null
+)
+
+data class FileFingerprint(
+    val sizeBytes: Long = -1L,
+    val lastModifiedMs: Long = -1L
 )
 
 /**
@@ -188,6 +197,56 @@ object AudioContextIntelligence {
         val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
         val pct = if (level >= 0) (level * 100) / scale else 100
         return pct >= 25
+    }
+
+    fun readFileFingerprint(context: Context, uriString: String): FileFingerprint {
+        if (uriString.isBlank()) return FileFingerprint()
+        val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return FileFingerprint()
+
+        if (uri.scheme.equals("file", ignoreCase = true)) {
+            val path = uri.path ?: return FileFingerprint()
+            val file = File(path)
+            return if (file.exists()) {
+                FileFingerprint(sizeBytes = file.length(), lastModifiedMs = file.lastModified())
+            } else {
+                FileFingerprint()
+            }
+        }
+
+        var sizeBytes = -1L
+        var lastModifiedMs = -1L
+
+        runCatching {
+            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        sizeBytes = cursor.getLong(sizeIdx)
+                    }
+                    val docModIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                    if (docModIdx >= 0 && !cursor.isNull(docModIdx)) {
+                        lastModifiedMs = cursor.getLong(docModIdx)
+                    } else {
+                        val mediaModIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                        if (mediaModIdx >= 0 && !cursor.isNull(mediaModIdx)) {
+                            lastModifiedMs = cursor.getLong(mediaModIdx) * 1000L
+                        }
+                    }
+                }
+            }
+        }
+
+        if (sizeBytes < 0L) {
+            runCatching {
+                context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                    if (afd.length >= 0L) {
+                        sizeBytes = afd.length
+                    }
+                }
+            }
+        }
+
+        return FileFingerprint(sizeBytes = sizeBytes, lastModifiedMs = lastModifiedMs)
     }
 
     /**

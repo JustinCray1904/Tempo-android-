@@ -187,6 +187,24 @@ class PlaybackQueueCoordinatorTest {
     }
 
     @Test
+    fun enqueueMultipleNextInsertsBatchAfterCurrentTrack() {
+        val tracks = makeTracks(4)
+        val batch = listOf(
+            Track(id = "b1", uri = "content://media/b1", title = "Batch 1", artist = "X", album = "Y", durationMs = 120_000L),
+            Track(id = "b2", uri = "content://media/b2", title = "Batch 2", artist = "X", album = "Y", durationMs = 120_000L)
+        )
+        val coord = PlaybackQueueCoordinator(Random(21))
+        coord.setQueue(tracks, startIndex = 1, shuffle = false, repeat = RepeatMode.OFF)
+        coord.enqueueMultipleNext(batch)
+
+        assertEquals(6, coord.size)
+        assertEquals("t2", coord.currentTrack?.id)
+        assertEquals("b1", coord.activeQueue[2].id)
+        assertEquals("b2", coord.activeQueue[3].id)
+        assertEquals("t3", coord.activeQueue[4].id)
+    }
+
+    @Test
     fun removingCurrentOrEarlierTrackUpdatesIndexSafely() {
         val tracks = makeTracks(3)
         val coord = PlaybackQueueCoordinator(Random(3))
@@ -205,5 +223,77 @@ class PlaybackQueueCoordinatorTest {
         val finalRemove = coord.removeAt(0)
         assertEquals(true, finalRemove.queueNowEmpty)
         assertNull(finalRemove.newCurrentTrack)
+    }
+
+    @Test
+    fun sleepEndOfTrackHoldsCurrentTrackUntilResumeThenTargetsNextTrack() {
+        val tracks = makeTracks(4)
+        val coord = PlaybackQueueCoordinator(Random(17))
+        coord.setQueue(tracks, startIndex = 0, shuffle = false, repeat = RepeatMode.OFF)
+
+        // While sleep timer end-of-track is armed, natural end stays on the finished track
+        assertNull(coord.resolveNaturalEndIndex(sleepEndOfTrack = true))
+        assertEquals(0, coord.currentIndex)
+
+        // Once the user presses Play after sleep-at-end paused, resume targets the next track
+        assertEquals(1, coord.resolveResumeAfterSleepEndIndex())
+
+        // With RepeatMode.ALL at the final track, resume wraps cleanly to track 0
+        coord.setRepeatMode(RepeatMode.ALL)
+        coord.jumpTo(3)
+        assertNull(coord.resolveNaturalEndIndex(sleepEndOfTrack = true))
+        assertEquals(0, coord.resolveResumeAfterSleepEndIndex())
+
+        // With RepeatMode.OFF at the final track, resume returns null so player restarts track 0/position 0
+        coord.setRepeatMode(RepeatMode.OFF)
+        assertNull(coord.resolveResumeAfterSleepEndIndex())
+    }
+
+    @Test
+    fun videoResumeRestoresShuffledQueueWithoutReshufflingOrLosingOriginalOrder() {
+        val tracks = makeTracks(10)
+        val coord = PlaybackQueueCoordinator(Random(42))
+        coord.setQueue(tracks, startIndex = 0, shuffle = true, repeat = RepeatMode.OFF)
+
+        val shuffledOrderBeforeVideo = coord.activeQueue.map { it.uri }
+        val activeTrackUri = shuffledOrderBeforeVideo[3]
+        coord.jumpTo(3)
+
+        // Simulated exitVideoMode restoration uses jumpTo instead of setQueue
+        val restoreIdx = coord.activeQueue.indexOfFirst { it.uri == activeTrackUri }
+        coord.jumpTo(restoreIdx)
+
+        assertEquals(shuffledOrderBeforeVideo, coord.activeQueue.map { it.uri })
+        assertEquals(activeTrackUri, coord.currentTrack?.uri)
+
+        // Turning shuffle off afterwards still restores the true original unshuffled order
+        coord.setShuffleEnabled(false)
+        assertEquals(tracks.map { it.uri }, coord.activeQueue.map { it.uri })
+        assertEquals(activeTrackUri, coord.currentTrack?.uri)
+    }
+
+    @Test
+    fun periodicPlaybackPositionSaveRespectsFiveSecondInterval() {
+        val interval = com.example.playback.TempoPlaybackService.PERIODIC_SAVE_INTERVAL_MS
+        assertEquals(5_000L, interval)
+        assertEquals(
+            false,
+            com.example.playback.TempoPlaybackService.shouldSavePeriodicPlayback(
+                lastSavedAtMs = 10_000L,
+                nowMs = 14_999L
+            )
+        )
+        assertTrue(
+            com.example.playback.TempoPlaybackService.shouldSavePeriodicPlayback(
+                lastSavedAtMs = 10_000L,
+                nowMs = 15_000L
+            )
+        )
+        assertTrue(
+            com.example.playback.TempoPlaybackService.shouldSavePeriodicPlayback(
+                lastSavedAtMs = 0L,
+                nowMs = 5_000L
+            )
+        )
     }
 }

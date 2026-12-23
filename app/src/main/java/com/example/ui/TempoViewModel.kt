@@ -7,26 +7,30 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import coil.Coil
 import com.example.data.local.AppPreferences
+import com.example.data.media.AudioImportReport
+import com.example.data.media.TrackDetailsInfo
 import com.example.data.model.Album
 import com.example.data.model.AnimationIntensity
 import com.example.data.model.Artist
 import com.example.data.model.AudioModParams
 import com.example.data.model.AudioModPreset
 import com.example.data.model.BuiltInPresets
+import com.example.data.model.EqualizerParams
 import com.example.data.model.MainTab
 import com.example.data.model.MusicSubTab
 import com.example.data.model.PlaylistSummary
 import com.example.data.model.RepeatMode
 import com.example.data.model.TempoAccentColor
 import com.example.data.model.TempoThemeMode
-import com.example.data.media.AudioImportReport
-import com.example.data.media.TrackDetailsInfo
 import com.example.data.model.Track
 import com.example.data.model.VideoItem
+import com.example.data.model.VideoPlaylistSummary
+import com.example.data.model.VideoSubTab
 import com.example.data.repository.TempModCodec
 import com.example.data.repository.TempModParseResult
 import com.example.data.repository.TempoRepository
@@ -35,22 +39,23 @@ import com.example.intelligence.AudioContextIntelligence
 import com.example.intelligence.HarmonicProfile
 import com.example.intelligence.SmartMoodCategory
 import com.example.intelligence.SmartQueueEngine
-import com.example.intelligence.SmartStatsCodec
 import com.example.intelligence.SmartStatsEngine
 import com.example.intelligence.SmartStatsSnapshot
 import com.example.intelligence.StackedTrack
+import com.example.intelligence.TempoIntelligenceStore
 import com.example.intelligence.TrackListenStats
 import com.example.intelligence.TrackMetadataIntelligence
 import com.example.playback.PlaybackEngineBridge
 import com.example.playback.PlaybackSnapshot
 import com.example.playback.TempoPlaybackService
+import com.example.playback.VideoPlaybackController
+import com.example.playback.VideoPlaybackSnapshot
+import com.example.playback.VideoTrackOption
 import com.example.ui.motion.MotionConfig
 import com.example.ui.motion.resolveMotionConfig
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -60,16 +65,12 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
 
 data class AudioModUiState(
     val params: AudioModParams = AudioModParams.Neutral,
@@ -89,11 +90,20 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
 
+    private val videoController = VideoPlaybackController(context) { videoId, posMs ->
+        viewModelScope.launch {
+            repository.updateVideoPosition(videoId, posMs)
+        }
+    }
+
     private val _selectedTab = MutableStateFlow(MainTab.MUSIC)
     val selectedTab: StateFlow<MainTab> = _selectedTab.asStateFlow()
 
     private val _musicSubTab = MutableStateFlow(MusicSubTab.SONGS)
     val musicSubTab: StateFlow<MusicSubTab> = _musicSubTab.asStateFlow()
+
+    private val _videoSubTab = MutableStateFlow(VideoSubTab.VIDEOS)
+    val videoSubTab: StateFlow<VideoSubTab> = _videoSubTab.asStateFlow()
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
@@ -101,7 +111,7 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
 
-    private val _mediaStoreTracks = MutableStateFlow<List<Track>>(emptyList())
+    private val _hiddenTrackUris = MutableStateFlow<Set<String>>(emptySet())
 
     private val _hasAudioPermission = MutableStateFlow(false)
     val hasAudioPermission: StateFlow<Boolean> = _hasAudioPermission.asStateFlow()
@@ -115,8 +125,14 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     private val _nowPlayingExpanded = MutableStateFlow(false)
     val nowPlayingExpanded: StateFlow<Boolean> = _nowPlayingExpanded.asStateFlow()
 
+    private val _videoExpanded = MutableStateFlow(false)
+    val videoExpanded: StateFlow<Boolean> = _videoExpanded.asStateFlow()
+
     private val _showAudioModSheet = MutableStateFlow(false)
     val showAudioModSheet: StateFlow<Boolean> = _showAudioModSheet.asStateFlow()
+
+    private val _showEqualizerSheet = MutableStateFlow(false)
+    val showEqualizerSheet: StateFlow<Boolean> = _showEqualizerSheet.asStateFlow()
 
     private val _showQueueSheet = MutableStateFlow(false)
     val showQueueSheet: StateFlow<Boolean> = _showQueueSheet.asStateFlow()
@@ -124,8 +140,8 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     private val _showSleepTimerSheet = MutableStateFlow(false)
     val showSleepTimerSheet: StateFlow<Boolean> = _showSleepTimerSheet.asStateFlow()
 
-    private val _activeVideo = MutableStateFlow<VideoItem?>(null)
-    val activeVideo: StateFlow<VideoItem?> = _activeVideo.asStateFlow()
+    private val _pendingCustomBgPreviewUri = MutableStateFlow<Uri?>(null)
+    val pendingCustomBgPreviewUri: StateFlow<Uri?> = _pendingCustomBgPreviewUri.asStateFlow()
 
     private val _audioModState = MutableStateFlow(AudioModUiState())
     val audioModState: StateFlow<AudioModUiState> = _audioModState.asStateFlow()
@@ -142,11 +158,11 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     private val _selectedMoodFilter = MutableStateFlow(SmartMoodCategory.ALL)
     val selectedMoodFilter: StateFlow<SmartMoodCategory> = _selectedMoodFilter.asStateFlow()
 
-    private val _smartStats = MutableStateFlow(SmartStatsSnapshot())
-    val smartStats: StateFlow<SmartStatsSnapshot> = _smartStats.asStateFlow()
+    private val intelligenceStore = TempoIntelligenceStore.getInstance(context)
 
-    private val _scannerStatusText = MutableStateFlow("")
-    val scannerStatusText: StateFlow<String> = _scannerStatusText.asStateFlow()
+    val smartStats: StateFlow<SmartStatsSnapshot> = intelligenceStore.smartStats
+
+    val scannerStatusText: StateFlow<String> = intelligenceStore.scannerStatusText
 
     private val _audioContextHint = MutableStateFlow(
         AudioContextHint("Speaker", false, false, null, null)
@@ -159,11 +175,9 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     private val _pendingImportOverwrite = MutableStateFlow<PendingModOverwrite?>(null)
     val pendingImportOverwrite: StateFlow<PendingModOverwrite?> = _pendingImportOverwrite.asStateFlow()
 
-    private val smartStatsMutex = Mutex()
-    private val uriToContentHash = ConcurrentHashMap<String, String>()
-    private var backgroundScanJob: Job? = null
-    private var lastScannedLibrarySignature: Int = 0
     private var lastPlaybackRestored = false
+    private var quietAudioSyncedOnce = false
+    private var quietVideoSyncedOnce = false
     private val recentArtistsPlayed = ArrayDeque<String>()
 
     private val _toastMessage = MutableSharedFlow<String>(extraBufferCapacity = 4)
@@ -174,11 +188,25 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     val audioEnergy: StateFlow<Float> = PlaybackEngineBridge.audioEnergy
     val crossfadeProgress: StateFlow<Float> = PlaybackEngineBridge.crossfadeProgress
 
+    val videoSnapshot: StateFlow<VideoPlaybackSnapshot> = videoController.state
+    val videoPositionMs: StateFlow<Long> = videoController.positionMs
+
+    fun getVideoExoPlayer(): ExoPlayer? = videoController.getPlayer()
+
     val preferences: StateFlow<AppPreferences> = repository.preferences.stateIn(
         scope = viewModelScope,
         started = SharingStarted.Eagerly,
         initialValue = AppPreferences()
     )
+
+    val savedVideoFolders: StateFlow<List<Pair<String, String>>> = preferences
+        .map { prefs ->
+            prefs.savedVideoTreeUris
+                .map { uri -> uri to repository.resolveTreeDisplayName(uri) }
+                .sortedBy { it.second.lowercase() }
+        }
+        .flowOn(Dispatchers.IO)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val customAudioMods: StateFlow<List<AudioModPreset>> = repository.customAudioMods.stateIn(
         scope = viewModelScope,
@@ -192,6 +220,12 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         initialValue = emptyList()
     )
 
+    val videoPlaylists: StateFlow<List<VideoPlaylistSummary>> = repository.videoPlaylists.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
     val videos: StateFlow<List<VideoItem>> = repository.videos.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
@@ -199,19 +233,21 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     /**
-     * Raw merged track list WITHOUT favorites so toggling ❤️ never triggers O(N) organizeLibrary().
+     * Loads immediately from Room cache (`cachedDeviceAudioTracks`) + imported SAF tracks
+     * without waiting for a cold MediaStore scan, excluding favorites so ❤️ toggles never block.
      */
     private val rawMergedTracks: StateFlow<List<Track>> = combine(
-        _mediaStoreTracks,
-        repository.importedAudioTracks
-    ) { scanned, imported ->
+        repository.cachedDeviceAudioTracks,
+        repository.importedAudioTracks,
+        _hiddenTrackUris
+    ) { cached, imported, hidden ->
         val seenUris = HashSet<String>()
-        val merged = ArrayList<Track>(scanned.size + imported.size)
-        for (t in scanned) {
-            if (seenUris.add(t.uri)) merged.add(t)
+        val merged = ArrayList<Track>(cached.size + imported.size)
+        for (t in cached) {
+            if (t.uri !in hidden && seenUris.add(t.uri)) merged.add(t)
         }
         for (t in imported) {
-            if (seenUris.add(t.uri)) merged.add(t)
+            if (t.uri !in hidden && seenUris.add(t.uri)) merged.add(t)
         }
         merged.sortBy { it.title.lowercase() }
         merged
@@ -228,17 +264,11 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    /**
-     * Organized library computed strictly off the Main Thread and independent of favorites/search.
-     */
     private val organizedBaseLibrary: StateFlow<List<StackedTrack>> = rawMergedTracks
         .map { raw -> TrackMetadataIntelligence.organizeLibrary(raw) }
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    /**
-     * Favorites overlaid cleanly in O(N) on Dispatchers.Default so heart taps feel instantaneous.
-     */
     val stackedLibrary: StateFlow<List<StackedTrack>> = combine(
         organizedBaseLibrary,
         repository.favorites
@@ -278,11 +308,11 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     /**
-     * #1 Most Played track for the homepage hero card.
+     * #1 Most Played track (> 15 plays strictly enforced in SmartStatsEngine).
      */
     val mostPlayedEntry: StateFlow<Pair<Track, TrackListenStats>?> = combine(
         stackedLibrary,
-        _smartStats
+        smartStats
     ) { stacked, stats ->
         val tracks = stacked.map { it.primary }
         SmartStatsEngine.mostPlayedTrack(tracks, stats, ::hashForTrack)
@@ -290,12 +320,9 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
-    /**
-     * Surface-Area Decay ("Forgotten Gems" shelf).
-     */
     val forgottenGems: StateFlow<List<Track>> = combine(
         stackedLibrary,
-        _smartStats
+        smartStats
     ) { stacked, stats ->
         val tracks = stacked.map { it.primary }
         SmartStatsEngine.forgottenGems(tracks, stats, ::hashForTrack)
@@ -342,13 +369,13 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         val token = SessionToken(context, ComponentName(context, TempoPlaybackService::class.java))
         controllerFuture = MediaController.Builder(context, token).buildAsync().also { future ->
             future.addListener({
-                // Service is now running and bound; push initial prefs cleanly
                 viewModelScope.launch {
                     val prefs = repository.preferencesRepository.current()
                     PlaybackEngineBridge.setCrossfadeSeconds(prefs.crossfadeSeconds)
                     PlaybackEngineBridge.setShuffleEnabled(prefs.shuffleEnabled)
                     PlaybackEngineBridge.setRepeatMode(prefs.repeatMode)
                     PlaybackEngineBridge.applyAudioMod(_audioModState.value.params)
+                    PlaybackEngineBridge.applyEqualizer(prefs.equalizer)
                 }
             }, MoreExecutors.directExecutor())
         }
@@ -358,6 +385,7 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val prefs = repository.preferencesRepository.current()
             _preferencesLoaded.value = true
+            PlaybackEngineBridge.applyEqualizer(prefs.equalizer)
             val savedMod = repository.resolveSavedModOnStartup()
             if (savedMod != null) {
                 val applied = savedMod.params.copy(
@@ -371,7 +399,6 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 PlaybackEngineBridge.applyAudioMod(applied)
             } else {
-                // Start cleanly untouched when last session was unsaved or Stay On was off
                 _audioModState.value = AudioModUiState(
                     params = AudioModParams(
                         enabled = false,
@@ -403,13 +430,6 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun initSmartIntelligence() {
-        // Restore persisted content-hash stats, Vibe Graph & audio analysis cache
-        viewModelScope.launch {
-            val savedJson = repository.preferencesRepository.smartStatsJson.first()
-            _smartStats.value = SmartStatsCodec.decode(savedJson)
-        }
-
-        // Keep PlaybackEngineBridge flags synced with DataStore prefs
         viewModelScope.launch {
             preferences.collect { p ->
                 PlaybackEngineBridge.loudnessNormalizationEnabled = p.loudnessNormalizationEnabled
@@ -418,36 +438,18 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Wire real-time per-track normalization gain & tail-silence checks into playback
-        PlaybackEngineBridge.trackNormalizationGainProvider = { uri ->
-            val track = allTracks.value.firstOrNull { it.uri == uri }
-            val hash = track?.let(::hashForTrack)
-            val analysis = hash?.let { _smartStats.value.analysisByHash[it] }
-            if (analysis != null) AudioContextIntelligence.dbToLinearGain(analysis.gainDbOffset) else 1f
-        }
-        PlaybackEngineBridge.trackTailQuietProvider = { uri ->
-            val track = allTracks.value.firstOrNull { it.uri == uri }
-            val hash = track?.let(::hashForTrack)
-            hash?.let { _smartStats.value.analysisByHash[it]?.tailIsQuiet } ?: false
-        }
-        PlaybackEngineBridge.onTrackListenOutcome = { uri, listenedMs, durationMs, isManualSkip ->
-            recordListenOutcomeForUri(uri, listenedMs, durationMs, isManualSkip)
-        }
-        PlaybackEngineBridge.onTrackTransition = { fromUri, toUri ->
-            recordVibeEdgeForUris(fromUri, toUri)
-        }
-        PlaybackEngineBridge.onSaveVideoPosition = { videoId, pos ->
-            viewModelScope.launch { repository.updateVideoPosition(videoId, pos) }
+        viewModelScope.launch {
+            rawMergedTracks.collect { tracks ->
+                intelligenceStore.indexTracks(tracks)
+            }
         }
 
-        // Refresh audio output context hint when track changes & persist last playback snapshot
         viewModelScope.launch {
-            var lastSavedUri: String? = null
-            var lastSavedAtMs = 0L
+            var lastTrackedUri: String? = null
             playback.collect { snap ->
                 val track = snap.currentTrack
                 if (track != null) {
-                    if (track.uri != lastSavedUri) {
+                    if (track.uri != lastTrackedUri) {
                         val mood = TrackMetadataIntelligence.classifyMood(track)
                         val newHint = AudioContextIntelligence.inspectAudioContext(context, mood)
                         if (newHint.suggestedPresetId != _audioContextHint.value.suggestedPresetId) {
@@ -458,22 +460,16 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                             recentArtistsPlayed.addLast(track.artist)
                             while (recentArtistsPlayed.size > 6) recentArtistsPlayed.removeFirst()
                         }
-                        lastSavedUri = track.uri
-                        lastSavedAtMs = System.currentTimeMillis()
-                        if (!snap.isVideoMode) {
-                            repository.preferencesRepository.saveLastPlayback(track.uri, positionMs.value)
-                        }
-                    } else if (!snap.isVideoMode && System.currentTimeMillis() - lastSavedAtMs >= 5000L) {
-                        lastSavedAtMs = System.currentTimeMillis()
-                        repository.preferencesRepository.saveLastPlayback(track.uri, positionMs.value)
+                        lastTrackedUri = track.uri
                     }
                 } else {
+                    lastTrackedUri = null
                     _audioContextHint.value = AudioContextIntelligence.inspectAudioContext(context, null)
                 }
             }
         }
 
-        // Restore last played track & position (paused) once library finishes loading on cold launch
+        // Restore last played track & position (paused) immediately from Room cache
         viewModelScope.launch {
             organizedBaseLibrary.collect { library ->
                 if (!lastPlaybackRestored && library.isNotEmpty() && playback.value.currentTrack == null) {
@@ -498,120 +494,18 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Launch battery-paced background scan ONLY when track URI membership changes (never on ❤️ toggles!)
         viewModelScope.launch {
             organizedBaseLibrary
                 .distinctUntilChanged { a, b ->
                     a.size == b.size && a.map { it.primary.uri } == b.map { it.primary.uri }
                 }
                 .collect { library ->
-                    scheduleBatteryPacedScan(library)
+                    intelligenceStore.scheduleLibraryScan(library)
                 }
         }
     }
 
-    private fun scheduleBatteryPacedScan(library: List<StackedTrack>) {
-        if (library.isEmpty()) {
-            _scannerStatusText.value = "Waiting for local music"
-            return
-        }
-        val sig = library.fold(17) { acc, item -> 31 * acc + item.primary.uri.hashCode() }
-        if (sig == lastScannedLibrarySignature && backgroundScanJob?.isActive == true) return
-        lastScannedLibrarySignature = sig
-
-        backgroundScanJob?.cancel()
-        backgroundScanJob = viewModelScope.launch(Dispatchers.IO) {
-            var analyzedCount = 0
-            val pending = HashMap<String, com.example.intelligence.AudioAnalysisEntry>()
-            val existingAnalysis = _smartStats.value.analysisByHash
-
-            for (item in library) {
-                val track = item.primary
-                val cachedHash = uriToContentHash[track.uri]
-                if (cachedHash != null && (existingAnalysis.containsKey(cachedHash) || pending.containsKey(cachedHash))) {
-                    analyzedCount++
-                    continue
-                }
-                if (!AudioContextIntelligence.canRunHeavyBackgroundScan(context)) {
-                    _scannerStatusText.value = AudioContextIntelligence.scannerStatusLabel(context, analyzedCount, library.size)
-                    break
-                }
-                val (hash, entry) = AudioContextIntelligence.analyzeTrackLightweight(context, track, item.mood)
-                uriToContentHash[track.uri] = hash
-                pending[hash] = entry
-                analyzedCount++
-
-                // Batch-commit every 20 tracks so we never spam DataStore or trigger 483 recompositions
-                if (pending.size >= 20) {
-                    val batch = HashMap(pending)
-                    pending.clear()
-                    mutateSmartStats { snap ->
-                        snap.copy(analysisByHash = snap.analysisByHash + batch)
-                    }
-                    _scannerStatusText.value = AudioContextIntelligence.scannerStatusLabel(context, analyzedCount, library.size)
-                }
-                delay(60L)
-            }
-
-            if (pending.isNotEmpty()) {
-                val batch = HashMap(pending)
-                mutateSmartStats { snap ->
-                    snap.copy(analysisByHash = snap.analysisByHash + batch)
-                }
-            }
-            _scannerStatusText.value = AudioContextIntelligence.scannerStatusLabel(context, analyzedCount, library.size)
-        }
-    }
-
-    private suspend fun mutateSmartStats(
-        persist: Boolean = true,
-        transform: (SmartStatsSnapshot) -> SmartStatsSnapshot
-    ) {
-        smartStatsMutex.withLock {
-            val updated = transform(_smartStats.value)
-            _smartStats.value = updated
-            if (persist) {
-                repository.preferencesRepository.saveSmartStatsJson(SmartStatsCodec.encode(updated))
-            }
-        }
-    }
-
-    fun hashForTrack(track: Track): String {
-        return uriToContentHash[track.uri] ?: SmartStatsEngine.fallbackContentHash(track)
-    }
-
-    private fun recordListenOutcomeForUri(uri: String, listenedMs: Long, durationMs: Long, isManualSkip: Boolean) {
-        val track = allTracks.value.firstOrNull { it.uri == uri } ?: return
-        if (durationMs <= 0L) return
-        val ratio = (listenedMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-        val hash = hashForTrack(track)
-        viewModelScope.launch(Dispatchers.IO) {
-            mutateSmartStats { snapshot ->
-                SmartStatsEngine.recordListenOutcome(
-                    snapshot = snapshot,
-                    contentHash = hash,
-                    listenRatio = ratio,
-                    manualOutroSkip = isManualSkip
-                )
-            }
-        }
-    }
-
-    private fun recordVibeEdgeForUris(fromUri: String, toUri: String) {
-        val fromTrack = allTracks.value.firstOrNull { it.uri == fromUri } ?: return
-        val toTrack = allTracks.value.firstOrNull { it.uri == toUri } ?: return
-        val fromHash = hashForTrack(fromTrack)
-        val toHash = hashForTrack(toTrack)
-        viewModelScope.launch(Dispatchers.IO) {
-            mutateSmartStats { snapshot ->
-                SmartStatsEngine.recordVibeTransition(
-                    snapshot = snapshot,
-                    fromHash = fromHash,
-                    toHash = toHash
-                )
-            }
-        }
-    }
+    fun hashForTrack(track: Track): String = intelligenceStore.hashForTrack(track)
 
     fun selectMoodFilter(mood: SmartMoodCategory) {
         _selectedMoodFilter.value = mood
@@ -619,7 +513,7 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startVibeRadio(seed: Track) {
         viewModelScope.launch {
-            val snapshot = _smartStats.value
+            val snapshot = smartStats.value
             val currentLib = stackedLibrary.value
             val radioQueue = withContext(Dispatchers.Default) {
                 val pool = currentLib.map { it.primary }
@@ -664,7 +558,7 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     fun playDjFlow(tracks: List<Track>, seed: Track? = null) {
         if (tracks.isEmpty()) return
         val start = seed ?: playback.value.currentTrack ?: tracks.first()
-        val analysis = _smartStats.value.analysisByHash
+        val analysis = smartStats.value.analysisByHash
         viewModelScope.launch {
             val result = withContext(Dispatchers.Default) {
                 val profiles = analysis.mapValues { (_, a) -> HarmonicProfile(a.bpm, a.camelotKey) }
@@ -694,19 +588,49 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     // Navigation & Sheets
     fun selectTab(tab: MainTab) { _selectedTab.value = tab }
     fun selectMusicSubTab(subTab: MusicSubTab) { _musicSubTab.value = subTab }
+    fun selectVideoSubTab(subTab: VideoSubTab) { _videoSubTab.value = subTab }
     fun updateSearchQuery(query: String) { _searchQuery.value = query }
     fun setNowPlayingExpanded(expanded: Boolean) { _nowPlayingExpanded.value = expanded }
+
     fun setShowAudioModSheet(show: Boolean) {
-        if (show && playback.value.isVideoMode) {
+        if (show && videoSnapshot.value.activeVideo != null) {
             emitToast("Audio Mod is only available for music.")
             return
         }
         _showAudioModSheet.value = show
     }
+
+    fun setShowEqualizerSheet(show: Boolean) {
+        if (show && videoSnapshot.value.activeVideo != null) {
+            emitToast("Equalizer is only available for music.")
+            return
+        }
+        _showEqualizerSheet.value = show
+    }
+
     fun setShowQueueSheet(show: Boolean) { _showQueueSheet.value = show }
     fun setShowSleepTimerSheet(show: Boolean) { _showSleepTimerSheet.value = show }
 
-    // Permissions & Scanning
+    // Permissions & Quiet Startup Delta Sync vs Explicit Rescan
+    fun quietSyncOnStartup(audioGranted: Boolean, videoGrantedOrPartial: Boolean, videoPartialOnly: Boolean = false) {
+        _hasAudioPermission.value = audioGranted
+        _hasVideoPermission.value = videoGrantedOrPartial
+        _partialVideoPermission.value = videoPartialOnly
+
+        if (audioGranted && !quietAudioSyncedOnce) {
+            quietAudioSyncedOnce = true
+            viewModelScope.launch {
+                runCatching { repository.reconcileDeviceAudioDelta() }
+            }
+        }
+        if ((videoGrantedOrPartial || preferences.value.savedVideoTreeUris.isNotEmpty()) && !quietVideoSyncedOnce) {
+            quietVideoSyncedOnce = true
+            viewModelScope.launch {
+                runCatching { repository.reconcileDeviceVideosDelta() }
+            }
+        }
+    }
+
     fun onAudioPermissionResult(granted: Boolean) {
         _hasAudioPermission.value = granted
         if (granted) rescanDeviceMusic()
@@ -715,12 +639,12 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     fun rescanDeviceMusic() {
         viewModelScope.launch {
             _isScanning.value = true
-            val found = repository.scanDeviceAudio()
-            _mediaStoreTracks.value = found
+            val found = repository.reconcileDeviceAudioDelta()
+            _hiddenTrackUris.value = emptySet()
             _isScanning.value = false
             emitToast(
                 if (found.isEmpty()) "No local music files found yet."
-                else "Found ${found.size} local ${if (found.size == 1) "song" else "songs"}."
+                else "Indexed ${found.size} local ${if (found.size == 1) "song" else "songs"}."
             )
         }
     }
@@ -772,11 +696,33 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
 
     fun rescanDeviceVideos() {
         viewModelScope.launch {
-            val found = repository.scanDeviceVideos()
+            val found = repository.reconcileDeviceVideosDelta()
             emitToast(
-                if (found.isEmpty()) "No local videos found on device."
-                else "Found ${found.size} local ${if (found.size == 1) "video" else "videos"}."
+                if (found.isEmpty()) "No local videos found."
+                else "Indexed ${found.size} ${if (found.size == 1) "video" else "videos"}."
             )
+        }
+    }
+
+    fun importVideoFolder(treeUri: Uri) {
+        viewModelScope.launch {
+            _isScanning.value = true
+            val report = repository.importVideoFolder(treeUri)
+            _isScanning.value = false
+            val folderTag = if (report.folderName.isNotBlank()) " in ${report.folderName}" else ""
+            val msg = if (report.importedCount > 0) {
+                "Added ${report.importedCount} ${if (report.importedCount == 1) "video" else "videos"}$folderTag."
+            } else {
+                "No supported video files found$folderTag."
+            }
+            emitToast(msg)
+        }
+    }
+
+    fun removeSavedVideoFolder(treeUri: String) {
+        viewModelScope.launch {
+            repository.removeSavedVideoFolder(treeUri)
+            emitToast("Video folder removed.")
         }
     }
 
@@ -792,6 +738,9 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteVideo(videoId: String) {
+        if (videoSnapshot.value.activeVideo?.id == videoId) {
+            closeVideoPlayer()
+        }
         viewModelScope.launch {
             repository.deleteVideo(videoId)
             emitToast("Video removed from library.")
@@ -804,44 +753,24 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                 repository.removeImportedAudio(track.uri)
                 emitToast("Removed \"${track.title}\" from library.")
             } else {
-                // Remove from current session index cleanly without forcing dangerous system delete dialogs
-                _mediaStoreTracks.value = _mediaStoreTracks.value.filterNot { it.uri == track.uri }
+                _hiddenTrackUris.value = _hiddenTrackUris.value + track.uri
                 emitToast("Hidden \"${track.title}\" from Tempo. Rescan anytime to restore.")
             }
         }
     }
 
-    suspend fun loadTrackDetails(track: Track): TrackDetailsInfo {
-        return repository.getTrackDetails(track)
-    }
+    suspend fun loadTrackDetails(track: Track): TrackDetailsInfo = repository.getTrackDetails(track)
 
-    suspend fun prepareShareUri(track: Track): Uri? {
-        return repository.prepareShareableUri(track)
-    }
+    suspend fun prepareShareUri(track: Track): Uri? = repository.prepareShareableUri(track)
 
-    // Playback Controls
+    // Music Playback Controls
     fun playTrackList(tracks: List<Track>, startIndex: Int) {
         if (tracks.isEmpty()) return
-        _activeVideo.value = null
+        if (videoSnapshot.value.activeVideo != null) {
+            closeVideoPlayer()
+        }
+        intelligenceStore.indexTracks(tracks)
         PlaybackEngineBridge.playTracks(tracks, startIndex, autoPlay = true)
-        viewModelScope.launch {
-            val t = tracks.getOrNull(startIndex)
-            repository.preferencesRepository.saveLastPlayback(t?.uri, 0L)
-        }
-    }
-
-    fun playVideo(video: VideoItem) {
-        _nowPlayingExpanded.value = false
-        _showAudioModSheet.value = false
-        _activeVideo.value = video
-        PlaybackEngineBridge.playVideo(video, resumeFromLast = true)
-    }
-
-    fun closeVideoPlayer() {
-        PlaybackEngineBridge.exitVideoMode { videoId, pos ->
-            viewModelScope.launch { repository.updateVideoPosition(videoId, pos) }
-        }
-        _activeVideo.value = null
     }
 
     fun togglePlayPause() = PlaybackEngineBridge.togglePlayPause()
@@ -853,9 +782,16 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     fun removeFromQueue(index: Int) = PlaybackEngineBridge.removeFromQueue(index)
     fun moveQueueItem(from: Int, to: Int) = PlaybackEngineBridge.moveQueueItem(from, to)
     fun clearQueue() = PlaybackEngineBridge.clearQueue()
+
     fun enqueueNext(track: Track) {
         PlaybackEngineBridge.enqueueNext(track)
         emitToast("Queued \"${track.title}\" next.")
+    }
+
+    fun addTracksToQueue(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        PlaybackEngineBridge.enqueueMultipleNext(tracks)
+        emitToast("Added ${tracks.size} ${if (tracks.size == 1) "song" else "songs"} to Up Next.")
     }
 
     fun toggleShuffle() {
@@ -874,7 +810,43 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repository.preferencesRepository.setRepeatMode(next) }
     }
 
-    fun setVideoSpeed(speed: Float) = PlaybackEngineBridge.setVideoSpeed(speed)
+    // Standalone Notification-Free Video Controls
+    fun playVideo(video: VideoItem, resumeFromLast: Boolean = true) {
+        _nowPlayingExpanded.value = false
+        _showAudioModSheet.value = false
+        _showEqualizerSheet.value = false
+        _showQueueSheet.value = false
+        PlaybackEngineBridge.clearForVideoPlayback()
+        videoController.playVideo(video, resumeFromLast = resumeFromLast)
+        _videoExpanded.value = true
+    }
+
+    fun minimizeVideoPlayer() {
+        if (videoSnapshot.value.activeVideo != null) {
+            _videoExpanded.value = false
+        }
+    }
+
+    fun expandVideoPlayer() {
+        if (videoSnapshot.value.activeVideo != null) {
+            _videoExpanded.value = true
+        }
+    }
+
+    fun closeVideoPlayer() {
+        videoController.stopAndClear()
+        _videoExpanded.value = false
+    }
+
+    fun pauseVideoIfPlaying() = videoController.pauseIfPlaying()
+    fun toggleVideoPlayPause() = videoController.togglePlayPause()
+    fun seekVideoTo(positionMs: Long) = videoController.seekTo(positionMs)
+    fun seekVideoRelative(deltaMs: Long) = videoController.seekRelative(deltaMs)
+    fun setVideoSpeed(speed: Float) = videoController.setSpeed(speed)
+    fun setVideoRepeatOne(enabled: Boolean) = videoController.setRepeatOne(enabled)
+    fun selectVideoAudioTrack(option: VideoTrackOption) = videoController.selectAudioTrack(option)
+    fun selectVideoSubtitleTrack(option: VideoTrackOption?) = videoController.selectSubtitleTrack(option)
+    fun clearVideoError() = videoController.clearError()
 
     fun startSleepTimerMinutes(minutes: Int) {
         PlaybackEngineBridge.startSleepTimerMinutes(minutes)
@@ -891,7 +863,7 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         emitToast("Sleep timer cleared.")
     }
 
-    // Favorites & Playlists
+    // Favorites & Music Playlists
     fun toggleFavorite(track: Track) {
         viewModelScope.launch {
             repository.toggleFavorite(track.uri, track.isFavorite)
@@ -957,6 +929,46 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repository.removeTrackFromPlaylist(playlistId, trackUri) }
     }
 
+    // Video Playlists CRUD
+    fun createVideoPlaylist(name: String, videoIds: List<String> = emptyList()) {
+        viewModelScope.launch {
+            val cover = videos.value.firstOrNull { it.id in videoIds }?.thumbnailUri
+            repository.createVideoPlaylist(name, videoIds, cover)
+            emitToast("Created video playlist \"$name\".")
+        }
+    }
+
+    fun renameVideoPlaylist(playlistId: Long, newName: String) {
+        viewModelScope.launch { repository.renameVideoPlaylist(playlistId, newName) }
+    }
+
+    fun deleteVideoPlaylist(playlistId: Long) {
+        viewModelScope.launch {
+            repository.deleteVideoPlaylist(playlistId)
+            emitToast("Video playlist deleted.")
+        }
+    }
+
+    fun addVideosToPlaylist(playlistId: Long, videoIds: List<String>) {
+        if (videoIds.isEmpty()) return
+        viewModelScope.launch {
+            repository.addVideosToPlaylist(playlistId, videoIds)
+            emitToast("Added ${videoIds.size} ${if (videoIds.size == 1) "video" else "videos"} to playlist.")
+        }
+    }
+
+    fun removeVideoFromPlaylist(playlistId: Long, videoId: String) {
+        viewModelScope.launch { repository.removeVideoFromPlaylist(playlistId, videoId) }
+    }
+
+    // Equalizer
+    fun updateEqualizer(eq: EqualizerParams) {
+        PlaybackEngineBridge.applyEqualizer(eq)
+        viewModelScope.launch {
+            repository.preferencesRepository.setEqualizer(eq)
+        }
+    }
+
     // Audio Mod Studio
     fun setAudioModEnabled(enabled: Boolean) {
         val updated = _audioModState.value.params.copy(enabled = enabled)
@@ -988,7 +1000,6 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateAudioModParams(transform: (AudioModParams) -> AudioModParams) {
         val next = transform(_audioModState.value.params)
-        // Check if tweak matches any built-in or saved preset exactly
         val matchedBuiltIn = BuiltInPresets.all.firstOrNull { it.params.matchesTuning(next) }
         val matchedCustom = if (matchedBuiltIn == null) {
             customAudioMods.value.firstOrNull { it.params.matchesTuning(next) }
@@ -1003,7 +1014,6 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         )
         PlaybackEngineBridge.applyAudioMod(next)
 
-        // Strict desktop rule: unsaved tweaks stay active this session ONLY and never persist across restart
         viewModelScope.launch {
             if (match != null && preferences.value.audioModStayOn && match.id != BuiltInPresets.ID_NORMAL) {
                 repository.preferencesRepository.setActiveSavedModId(match.id)
@@ -1042,9 +1052,7 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun exportTempModJson(preset: AudioModPreset): String {
-        return TempModCodec.encode(preset.name, preset.params)
-    }
+    fun exportTempModJson(preset: AudioModPreset): String = TempModCodec.encode(preset.name, preset.params)
 
     fun exportCurrentTempModJson(): String {
         val st = _audioModState.value
@@ -1097,7 +1105,7 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         applyPreset(BuiltInPresets.all.first())
     }
 
-    // Settings Controls
+    // Settings Controls & Custom Background Live Preview
     fun setThemeMode(mode: TempoThemeMode) {
         viewModelScope.launch {
             repository.preferencesRepository.setThemeMode(mode)
@@ -1111,10 +1119,20 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun setCustomBackgroundImage(sourceUri: Uri) {
+    fun previewCustomBackground(sourceUri: Uri) {
+        _pendingCustomBgPreviewUri.value = sourceUri
+    }
+
+    fun dismissCustomBgPreview() {
+        _pendingCustomBgPreviewUri.value = null
+    }
+
+    fun confirmCustomBgPreview(sourceUri: Uri, blurRadius: Float) {
+        _pendingCustomBgPreviewUri.value = null
         viewModelScope.launch {
             val saved = repository.saveCustomBackgroundImage(sourceUri)
             if (saved != null) {
+                repository.preferencesRepository.setCustomBackgroundBlur(blurRadius)
                 repository.preferencesRepository.setCustomBackgroundUri(saved)
                 emitToast("Custom background applied.")
             } else {
@@ -1165,6 +1183,10 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setLiveVisualizer(enabled: Boolean) {
         viewModelScope.launch { repository.preferencesRepository.setLiveVisualizer(enabled) }
+    }
+
+    fun setVisualizerStrength(strength: Float) {
+        viewModelScope.launch { repository.preferencesRepository.setVisualizerStrength(strength) }
     }
 
     fun setHaptics(enabled: Boolean) {
@@ -1280,12 +1302,7 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
-        backgroundScanJob?.cancel()
-        PlaybackEngineBridge.trackNormalizationGainProvider = null
-        PlaybackEngineBridge.trackTailQuietProvider = null
-        PlaybackEngineBridge.onTrackListenOutcome = null
-        PlaybackEngineBridge.onTrackTransition = null
-        PlaybackEngineBridge.onSaveVideoPosition = null
+        videoController.release()
         controllerFuture?.let { MediaController.releaseFuture(it) }
         super.onCleared()
     }

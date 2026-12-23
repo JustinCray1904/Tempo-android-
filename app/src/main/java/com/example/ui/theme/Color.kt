@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import com.example.data.model.TempoAccentColor
 import com.example.data.model.TempoThemeMode
 
@@ -22,7 +23,7 @@ val AmberHighlight = Color(0xFFFFB84D)
 val AmberContainer = Color(0xFF2B1E08)
 val AmberOnPrimary = Color(0xFF140D02)
 
-// Studio Teal Accent (Custom .tempmod Mods & Video Cues)
+// Studio Teal Accent
 val StudioTeal = Color(0xFF2DD4BF)
 val StudioTealContainer = Color(0xFF0D2B29)
 
@@ -35,13 +36,6 @@ val InkMuted = Color(0xFF686878)
 val TempoError = Color(0xFFF87171)
 val TempoErrorContainer = Color(0xFF331517)
 
-/**
- * Dynamic semantic palette powering Tempo's three switchable themes
- * and user-selectable accent colors:
- * - [TempoThemeMode.DARK] (Obsidian Studio Dark)
- * - [TempoThemeMode.LIGHT] (Clean Apple Daylight)
- * - [TempoThemeMode.LIQUID_GLASS] (Luminous frosted Apple Liquid Glass)
- */
 @Immutable
 data class TempoPalette(
     val mode: TempoThemeMode,
@@ -67,11 +61,9 @@ data class TempoPalette(
     val error: Color,
     val errorContainer: Color,
     val isLight: Boolean,
-    val isLiquidGlass: Boolean
+    val isLiquidGlass: Boolean,
+    val usePureNeutralGlass: Boolean = false
 ) {
-    /**
-     * Crisp multi-stop specular border simulating Apple Liquid Glass edge refraction.
-     */
     fun cardBorderBrush(accentOverride: Color? = null): Brush = when {
         accentOverride != null -> Brush.linearGradient(
             colors = listOf(
@@ -82,10 +74,10 @@ data class TempoPalette(
         )
         isLiquidGlass -> Brush.linearGradient(
             colors = listOf(
-                Color.White.copy(alpha = 0.74f),
-                Color.White.copy(alpha = 0.22f),
+                Color.White.copy(alpha = 0.68f),
+                Color.White.copy(alpha = 0.20f),
                 Color.White.copy(alpha = 0.14f),
-                Color.White.copy(alpha = 0.52f)
+                Color.White.copy(alpha = 0.48f)
             )
         )
         else -> Brush.verticalGradient(
@@ -94,23 +86,38 @@ data class TempoPalette(
     }
 
     /**
-     * Luminous frosted glass fill for cards in Liquid Glass mode (milky white top-left
-     * specular sheen tapering into airy lavender-periwinkle translucency), falling back
-     * to clean flat tonal surfaces in Dark and Light modes.
+     * In Liquid Glass mode:
+     * - When artwork or custom background is active (`usePureNeutralGlass`), uses 100% pure
+     *   neutral/artwork glass translucency with ZERO lavender or purple stops!
+     * - Otherwise falls back to airy translucent glass.
      */
     fun cardSurfaceBrush(accentTint: Color? = null): Brush = when {
+        isLiquidGlass && usePureNeutralGlass && accentTint != null -> Brush.linearGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.22f),
+                accentTint.copy(alpha = 0.24f),
+                Color.Black.copy(alpha = 0.18f)
+            )
+        )
+        isLiquidGlass && usePureNeutralGlass -> Brush.linearGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.22f),
+                Color.White.copy(alpha = 0.10f),
+                Color.Black.copy(alpha = 0.16f)
+            )
+        )
         isLiquidGlass && accentTint != null -> Brush.linearGradient(
             colors = listOf(
-                Color.White.copy(alpha = 0.30f),
-                accentTint.copy(alpha = 0.20f),
-                Color(0xFF8B84D8).copy(alpha = 0.24f)
+                Color.White.copy(alpha = 0.28f),
+                accentTint.copy(alpha = 0.22f),
+                Color.White.copy(alpha = 0.14f)
             )
         )
         isLiquidGlass -> Brush.linearGradient(
             colors = listOf(
-                Color.White.copy(alpha = 0.30f),
-                Color.White.copy(alpha = 0.14f),
-                Color(0xFFA7A0EC).copy(alpha = 0.20f)
+                Color.White.copy(alpha = 0.26f),
+                Color.White.copy(alpha = 0.13f),
+                Color(0xFFA7A0EC).copy(alpha = 0.18f)
             )
         )
         accentTint != null -> Brush.verticalGradient(
@@ -191,13 +198,13 @@ val LiquidGlassTempoPalette = TempoPalette(
     primary = Color(0xFFFFFFFF),
     primaryHighlight = Color(0xFFF3E8FF),
     primaryContainer = Color(0x47FFFFFF),
-    onPrimary = Color(0xFF3E3A70),
+    onPrimary = Color(0xFF1A1B24),
     secondary = Color(0xFFA5F3FC),
     secondaryContainer = Color(0x38A5F3FC),
     onSecondary = Color(0xFF1F2B47),
     inkPrimary = Color(0xFFFFFFFF),
-    inkSecondary = Color(0xFFE9E7FF),
-    inkMuted = Color(0xFFCCC8EE),
+    inkSecondary = Color(0xFFEBEBF5),
+    inkMuted = Color(0xFFC8CAD6),
     error = Color(0xFFFFB4B4),
     errorContainer = Color(0x40F87171),
     isLight = false,
@@ -207,7 +214,9 @@ val LiquidGlassTempoPalette = TempoPalette(
 fun paletteFor(
     mode: TempoThemeMode,
     accent: TempoAccentColor = TempoAccentColor.AMBER,
-    systemIsDark: Boolean = true
+    systemIsDark: Boolean = true,
+    artworkPalette: ArtworkPalette? = null,
+    hasCustomBackground: Boolean = false
 ): TempoPalette {
     val resolvedMode = if (mode == TempoThemeMode.SYSTEM) {
         if (systemIsDark) TempoThemeMode.DARK else TempoThemeMode.LIGHT
@@ -233,14 +242,52 @@ fun paletteFor(
             primaryContainer = lightPrimary.copy(alpha = 0.13f),
             onPrimary = Color.White
         )
-        TempoThemeMode.LIQUID_GLASS -> LiquidGlassTempoPalette.copy(
-            accent = accent,
-            primary = darkHighlight,
-            primaryHighlight = darkHighlight.copy(red = (darkHighlight.red * 0.7f + 0.3f), green = (darkHighlight.green * 0.7f + 0.3f), blue = (darkHighlight.blue * 0.7f + 0.3f)),
-            primaryContainer = darkPrimary.copy(alpha = 0.28f),
-            onPrimary = darkOnPrimary
-        )
+        TempoThemeMode.LIQUID_GLASS -> {
+            val usePureArtworkOrBg = artworkPalette != null || hasCustomBackground
+            if (usePureArtworkOrBg) {
+                val baseDark = Color(0xFF121319)
+                val artTop = artworkPalette?.backdropTop ?: baseDark
+                val artBot = artworkPalette?.backdropBottom ?: baseDark
+                val artPri = artworkPalette?.primary ?: darkPrimary
+                val artSec = artworkPalette?.secondary ?: darkHighlight
+                val raisedBase = lerp(baseDark, artTop, 0.45f)
+                val barBase = lerp(baseDark, artBot, 0.40f)
+                LiquidGlassTempoPalette.copy(
+                    accent = accent,
+                    background = artTop,
+                    surface = Color(0x28FFFFFF),
+                    surfaceRaised = raisedBase.copy(alpha = 0.88f),
+                    sheetSurface = lerp(Color(0xFF101116), artTop, 0.34f).copy(alpha = 0.94f),
+                    surfaceHigh = Color(0x3DFFFFFF),
+                    glassBar = barBase.copy(alpha = 0.86f),
+                    primary = artPri,
+                    primaryHighlight = artSec,
+                    primaryContainer = artPri.copy(alpha = 0.28f),
+                    onPrimary = contrastingInk(artPri),
+                    inkSecondary = Color(0xFFF0F1F5),
+                    inkMuted = Color(0xFFC2C6D2),
+                    usePureNeutralGlass = true
+                )
+            } else {
+                LiquidGlassTempoPalette.copy(
+                    accent = accent,
+                    primary = darkHighlight,
+                    primaryHighlight = darkHighlight.copy(
+                        red = (darkHighlight.red * 0.7f + 0.3f),
+                        green = (darkHighlight.green * 0.7f + 0.3f),
+                        blue = (darkHighlight.blue * 0.7f + 0.3f)
+                    ),
+                    primaryContainer = darkPrimary.copy(alpha = 0.28f),
+                    onPrimary = darkOnPrimary
+                )
+            }
+        }
     }
+}
+
+fun contrastingInk(bg: Color): Color {
+    val lum = 0.299f * bg.red + 0.587f * bg.green + 0.114f * bg.blue
+    return if (lum > 0.55f) Color(0xFF101218) else Color.White
 }
 
 val LocalTempoPalette = staticCompositionLocalOf { DarkTempoPalette }

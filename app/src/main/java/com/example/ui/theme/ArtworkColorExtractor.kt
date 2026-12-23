@@ -79,24 +79,25 @@ object ArtworkColorExtractor {
         context: Context,
         imageUri: String?,
         blurRadius: Float,
-        minBlur: Float = 12f
+        minBlur: Float = 0f
     ): ImageBitmap? {
         if (imageUri.isNullOrBlank()) return null
-        val safeBlur = blurRadius.coerceAtLeast(minBlur)
-        val quantized = (safeBlur / 2f).toInt() * 2
+        val safeBlur = blurRadius.coerceIn(minBlur.coerceAtLeast(0f), 60f)
+        val quantized = if (safeBlur < 0.5f) 0 else (safeBlur / 2f).toInt().coerceAtLeast(1) * 2
         val cacheKey = "${imageUri}__b$quantized"
         customBgCache[cacheKey]?.let { return it }
 
-        val blurred = withContext(Dispatchers.IO) {
+        val result = withContext(Dispatchers.IO) {
             runCatching {
                 val uri = Uri.parse(imageUri)
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 context.contentResolver.openInputStream(uri)?.use {
                     BitmapFactory.decodeStream(it, null, bounds)
                 }
+                val targetMaxEdge = if (quantized == 0) 960 else 480
                 val maxDim = max(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
                 var sample = 1
-                while (maxDim / sample > 480) sample *= 2
+                while (maxDim / sample > targetMaxEdge) sample *= 2
                 val opts = BitmapFactory.Options().apply {
                     inSampleSize = sample
                     inPreferredConfig = Bitmap.Config.ARGB_8888
@@ -105,6 +106,10 @@ object ArtworkColorExtractor {
                     BitmapFactory.decodeStream(it, null, opts)
                 } ?: return@runCatching null
 
+                if (quantized == 0) {
+                    return@runCatching decoded.asImageBitmap()
+                }
+
                 // Scale proportionally to max edge 180px for silky fast 3-pass Gaussian-like blur
                 val scale = 180f / max(decoded.width, decoded.height).coerceAtLeast(1).toFloat()
                 val tw = (decoded.width * scale).toInt().coerceIn(48, 180)
@@ -112,17 +117,16 @@ object ArtworkColorExtractor {
                 val small = Bitmap.createScaledBitmap(decoded, tw, th, true)
                 if (small !== decoded && !decoded.isRecycled) decoded.recycle()
 
-                val boxRadius = ((safeBlur / 60f) * 14f).toInt().coerceIn(3, 14)
+                val boxRadius = ((safeBlur / 60f) * 14f).toInt().coerceIn(1, 14)
                 val out = applyBoxBlur(small, boxRadius, passes = 3)
                 if (out !== small && !small.isRecycled) small.recycle()
                 out.asImageBitmap()
             }.getOrNull()
         } ?: return null
 
-        // Keep cache tiny (latest ~4 blur steps)
-        if (customBgCache.size > 6) customBgCache.clear()
-        customBgCache[cacheKey] = blurred
-        return blurred
+        if (customBgCache.size > 8) customBgCache.clear()
+        customBgCache[cacheKey] = result
+        return result
     }
 
     private fun applyBoxBlur(source: Bitmap, radius: Int, passes: Int): Bitmap {

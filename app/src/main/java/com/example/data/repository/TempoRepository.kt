@@ -2,26 +2,30 @@ package com.example.data.repository
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.net.Uri
-import com.example.R
+import androidx.core.content.FileProvider
 import com.example.data.local.AppPreferences
+import com.example.data.local.CachedAudioEntity
 import com.example.data.local.CustomAudioModEntity
 import com.example.data.local.FavoriteTrackEntity
 import com.example.data.local.PlaylistEntity
 import com.example.data.local.PreferencesRepository
 import com.example.data.local.TempoDao
 import com.example.data.local.TempoDatabase
-import android.graphics.BitmapFactory
-import androidx.core.content.FileProvider
+import com.example.data.local.VideoEntity
+import com.example.data.local.VideoPlaylistEntity
 import com.example.data.media.AudioImportReport
 import com.example.data.media.LocalMediaScanner
 import com.example.data.media.TrackDetailsInfo
+import com.example.data.media.VideoImportReport
 import com.example.data.model.AudioModParams
 import com.example.data.model.AudioModPreset
 import com.example.data.model.BuiltInPresets
 import com.example.data.model.PlaylistSummary
 import com.example.data.model.Track
 import com.example.data.model.VideoItem
+import com.example.data.model.VideoPlaylistSummary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -43,6 +47,13 @@ class TempoRepository(private val context: Context) {
     val favorites: Flow<Set<String>> = dao.observeFavorites()
         .map { list -> list.map { it.trackUri }.toSet() }
 
+    /**
+     * Immediately emits cached device audio from Room on startup (zero cold-start lag)
+     * before background delta sync runs.
+     */
+    val cachedDeviceAudioTracks: Flow<List<Track>> = dao.observeCachedAudio()
+        .map { items -> items.map { it.toDomain() } }
+
     val importedAudioTracks: Flow<List<Track>> = dao.observeImportedAudio()
         .map { items ->
             items.map { entity ->
@@ -56,7 +67,8 @@ class TempoRepository(private val context: Context) {
                     durationMs = entity.durationMs,
                     dateAdded = entity.addedAt / 1000L,
                     mimeType = entity.mimeType,
-                    isImportedSaf = true
+                    isImportedSaf = true,
+                    folderName = "Imported Audio"
                 )
             }
         }
@@ -73,6 +85,23 @@ class TempoRepository(private val context: Context) {
                 id = pl.id,
                 name = pl.name,
                 trackUris = uris,
+                coverArtUri = pl.coverArtUri,
+                createdAt = pl.createdAt
+            )
+        }
+    }
+
+    val videoPlaylists: Flow<List<VideoPlaylistSummary>> = combine(
+        dao.observeVideoPlaylists(),
+        dao.observeAllVideoPlaylistItems()
+    ) { playlists, entries ->
+        val byPlaylist = entries.groupBy { it.playlistId }
+        playlists.map { pl ->
+            val ids = byPlaylist[pl.id].orEmpty().sortedBy { it.position }.map { it.videoId }
+            VideoPlaylistSummary(
+                id = pl.id,
+                name = pl.name,
+                videoIds = ids,
                 coverArtUri = pl.coverArtUri,
                 createdAt = pl.createdAt
             )
@@ -114,21 +143,7 @@ class TempoRepository(private val context: Context) {
         }
 
     val videos: Flow<List<VideoItem>> = dao.observeVideos()
-        .map { entities ->
-            entities.map {
-                VideoItem(
-                    id = it.id,
-                    uri = it.uri,
-                    title = it.title,
-                    durationMs = it.durationMs,
-                    width = it.width,
-                    height = it.height,
-                    sizeBytes = it.sizeBytes,
-                    addedAt = it.addedAt,
-                    lastPositionMs = it.lastPositionMs
-                )
-            }
-        }
+        .map { entities -> entities.map { it.toDomain() } }
 
     suspend fun removeImportedAudio(uri: String) {
         dao.deleteImportedAudio(uri)
@@ -156,7 +171,33 @@ class TempoRepository(private val context: Context) {
         }.getOrNull()
     }
 
-    suspend fun scanDeviceAudio(): List<Track> = scanner.scanDeviceAudio()
+    /**
+     * Quietly scans device MediaStore audio in IO and reconciles ONLY delta additions,
+     * metadata edits, and deletions into [CachedAudioEntity].
+     */
+    suspend fun reconcileDeviceAudioDelta(): List<Track> = withContext(Dispatchers.IO) {
+        val scanned = scanner.scanDeviceAudio()
+        val cached = dao.getCachedAudioOnce()
+        val cachedById = cached.associateBy { it.id }
+        val scannedIds = scanned.map { it.id }.toHashSet()
+
+        val staleIds = cached.filter { it.id !in scannedIds }.map { it.id }
+        if (staleIds.isNotEmpty()) {
+            dao.deleteCachedAudioByIds(staleIds)
+        }
+
+        val toUpsert = scanned.mapNotNull { track ->
+            val entity = scanner.trackToCachedEntity(track)
+            val prev = cachedById[entity.id]
+            if (prev == null || prev != entity) entity else null
+        }
+        if (toUpsert.isNotEmpty()) {
+            dao.upsertCachedAudio(toUpsert)
+        }
+        scanned
+    }
+
+    suspend fun scanDeviceAudio(): List<Track> = reconcileDeviceAudioDelta()
 
     suspend fun importAudioUris(uris: List<Uri>): AudioImportReport = withContext(Dispatchers.IO) {
         val entities = mutableListOf<com.example.data.local.ImportedAudioEntity>()
@@ -197,54 +238,170 @@ class TempoRepository(private val context: Context) {
         )
     }
 
-    suspend fun scanDeviceVideos(): List<VideoItem> {
-        val entities = scanner.scanDeviceVideos()
-        val existing = dao.observeVideos().first()
+    /**
+     * Quietly scans both MediaStore Video and all user-added SAF video folders,
+     * applying delta upserts & deletions while preserving playback positions and thumbnails.
+     */
+    suspend fun reconcileDeviceVideosDelta(): List<VideoItem> = withContext(Dispatchers.IO) {
+        val existing = dao.getVideosOnce()
         val existingByUri = existing.associateBy { it.uri }
-        val scannedIds = entities.map { it.id }.toHashSet()
 
-        // Remove stale MediaStore video entries deleted from the device while keeping manually imported vid_* rows!
-        val staleMediaStoreIds = existing
-            .filter { it.id.startsWith("msvid_") && it.id !in scannedIds }
-            .map { it.id }
-        if (staleMediaStoreIds.isNotEmpty()) {
-            dao.deleteVideosByIds(staleMediaStoreIds)
-        }
+        // 1. Device MediaStore videos
+        val mediaStoreScanned = scanner.scanDeviceVideos()
+        val scannedMediaStoreIds = mediaStoreScanned.map { it.id }.toHashSet()
+        val staleMsIds = existing.filter { it.id.startsWith("msvid_") && it.id !in scannedMediaStoreIds }.map { it.id }
 
-        if (entities.isNotEmpty()) {
-            val merged = entities.map { entity ->
-                val prev = existingByUri[entity.uri]
-                if (prev != null && prev.lastPositionMs > 0L) {
-                    entity.copy(lastPositionMs = prev.lastPositionMs)
+        // 2. Saved SAF video folder trees
+        val savedTrees = preferencesRepository.current().savedVideoTreeUris
+        val safEntities = mutableListOf<VideoEntity>()
+        val activeSafIds = hashSetOf<String>()
+        for (treeStr in savedTrees) {
+            val treeUri = runCatching { Uri.parse(treeStr) }.getOrNull() ?: continue
+            val scan = scanner.scanDocumentTreeForVideos(treeUri)
+            for (entry in scan.entries) {
+                val uriStr = entry.uri.toString()
+                val prev = existingByUri[uriStr]
+                if (prev != null &&
+                    prev.sizeBytes == entry.sizeBytes &&
+                    prev.lastModifiedMs == entry.lastModifiedMs &&
+                    prev.durationMs > 0L
+                ) {
+                    val unchanged = prev.copy(
+                        folderName = entry.folderName.ifBlank { prev.folderName },
+                        sourceTreeUri = treeStr
+                    )
+                    safEntities.add(unchanged)
+                    activeSafIds.add(unchanged.id)
                 } else {
-                    entity
+                    val fresh = scanner.extractVideoMetadata(
+                        uri = entry.uri,
+                        folderNameOverride = entry.folderName,
+                        sourceTreeUri = treeStr,
+                        sizeOverride = entry.sizeBytes,
+                        lastModifiedOverride = entry.lastModifiedMs,
+                        mimeOverride = entry.mimeType
+                    )
+                    val merged = fresh.copy(
+                        lastPositionMs = prev?.lastPositionMs ?: 0L,
+                        thumbnailUri = prev?.thumbnailUri ?: fresh.thumbnailUri
+                    )
+                    safEntities.add(merged)
+                    activeSafIds.add(merged.id)
                 }
             }
-            dao.upsertVideos(merged)
-            return merged.map {
-                VideoItem(
-                    id = it.id,
-                    uri = it.uri,
-                    title = it.title,
-                    durationMs = it.durationMs,
-                    width = it.width,
-                    height = it.height,
-                    sizeBytes = it.sizeBytes,
-                    addedAt = it.addedAt,
-                    lastPositionMs = it.lastPositionMs
+        }
+
+        // Remove stale entries belonging to saved trees (deleted files) while keeping individual manually picked videos
+        val staleSafIds = existing.filter {
+            it.sourceTreeUri != null && (it.sourceTreeUri !in savedTrees || it.id !in activeSafIds)
+        }.map { it.id }
+
+        val toDelete = (staleMsIds + staleSafIds).distinct()
+        if (toDelete.isNotEmpty()) {
+            dao.deleteVideosByIds(toDelete)
+        }
+
+        val combined = (mediaStoreScanned + safEntities).distinctBy { it.id }
+        val toUpsert = combined.mapNotNull { entity ->
+            val prev = existingByUri[entity.uri]
+            val merged = if (prev != null) {
+                entity.copy(
+                    lastPositionMs = prev.lastPositionMs,
+                    thumbnailUri = entity.thumbnailUri ?: prev.thumbnailUri
                 )
+            } else entity
+            if (prev == null || prev != merged) merged else null
+        }
+
+        if (toUpsert.isNotEmpty()) {
+            dao.upsertVideos(toUpsert)
+        }
+
+        // Quietly warm up missing thumbnails without blocking UI
+        val missingThumbs = (toUpsert + combined).distinctBy { it.id }.filter { it.thumbnailUri.isNullOrBlank() }.take(40)
+        for (item in missingThumbs) {
+            val thumb = scanner.getOrCreateVideoThumbnail(item.uri)
+            if (thumb != null) {
+                dao.updateVideoThumbnail(item.id, thumb)
             }
         }
-        return emptyList()
+
+        dao.getVideosOnce().map { it.toDomain() }
     }
 
-    suspend fun getVideoThumbnailUri(videoUri: String): String? =
-        scanner.getOrCreateVideoThumbnail(videoUri)
+    suspend fun scanDeviceVideos(): List<VideoItem> = reconcileDeviceVideosDelta()
 
-    /**
-     * Atomically copies a user-selected image to a temp file, validates its image bounds,
-     * swaps it into place, and deletes the previous file ONLY after the new one is valid.
-     */
+    suspend fun importVideoFolder(treeUri: Uri): VideoImportReport = withContext(Dispatchers.IO) {
+        takePersistableRead(treeUri)
+        val treeStr = treeUri.toString()
+        preferencesRepository.addVideoTreeUri(treeStr)
+        val scan = scanner.scanDocumentTreeForVideos(treeUri)
+        val existingByUri = dao.getVideosOnce().associateBy { it.uri }
+
+        val toUpsert = mutableListOf<VideoEntity>()
+        var failed = 0
+        for (entry in scan.entries) {
+            try {
+                val prev = existingByUri[entry.uri.toString()]
+                val meta = if (prev != null && prev.sizeBytes == entry.sizeBytes && prev.lastModifiedMs == entry.lastModifiedMs && prev.durationMs > 0L) {
+                    prev.copy(folderName = entry.folderName, sourceTreeUri = treeStr)
+                } else {
+                    scanner.extractVideoMetadata(
+                        uri = entry.uri,
+                        folderNameOverride = entry.folderName,
+                        sourceTreeUri = treeStr,
+                        sizeOverride = entry.sizeBytes,
+                        lastModifiedOverride = entry.lastModifiedMs,
+                        mimeOverride = entry.mimeType
+                    ).let { fresh ->
+                        if (prev != null) fresh.copy(
+                            lastPositionMs = prev.lastPositionMs,
+                            thumbnailUri = prev.thumbnailUri ?: fresh.thumbnailUri
+                        ) else fresh
+                    }
+                }
+                toUpsert.add(meta)
+            } catch (_: Exception) {
+                failed++
+            }
+        }
+        if (toUpsert.isNotEmpty()) {
+            dao.upsertVideos(toUpsert)
+            toUpsert.filter { it.thumbnailUri.isNullOrBlank() }.take(30).forEach { entity ->
+                scanner.getOrCreateVideoThumbnail(entity.uri)?.let { thumb ->
+                    dao.updateVideoThumbnail(entity.id, thumb)
+                }
+            }
+        }
+        VideoImportReport(
+            importedCount = toUpsert.size,
+            failedCount = failed,
+            folderName = scan.folderLabel,
+            hitFileLimit = scan.hitFileLimit,
+            hitDepthLimit = scan.hitDepthLimit
+        )
+    }
+
+    suspend fun removeSavedVideoFolder(treeUri: String) = withContext(Dispatchers.IO) {
+        preferencesRepository.removeVideoTreeUri(treeUri)
+        val staleIds = dao.getVideosOnce().filter { it.sourceTreeUri == treeUri }.map { it.id }
+        if (staleIds.isNotEmpty()) {
+            dao.deleteVideosByIds(staleIds)
+        }
+    }
+
+    fun resolveTreeDisplayName(treeUri: String): String =
+        runCatching { scanner.resolveTreeDisplayName(Uri.parse(treeUri)) }.getOrDefault("Folder")
+
+    suspend fun getVideoThumbnailUri(videoUri: String): String? {
+        val uri = scanner.getOrCreateVideoThumbnail(videoUri) ?: return null
+        val vid = dao.getVideosOnce().firstOrNull { it.uri == videoUri }
+        if (vid != null && vid.thumbnailUri.isNullOrBlank()) {
+            dao.updateVideoThumbnail(vid.id, uri)
+        }
+        return uri
+    }
+
     private fun copyAndValidateImageAtomic(dir: File, prefix: String, sourceUri: Uri): String? {
         if (!dir.exists()) dir.mkdirs()
         val tmp = File(dir, "${prefix}_tmp_${System.currentTimeMillis()}.tmp")
@@ -259,7 +416,6 @@ class TempoRepository(private val context: Context) {
             runCatching { tmp.delete() }
             return null
         }
-        // Validate image header before replacing existing background/cover
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         val valid = runCatching {
             BitmapFactory.decodeFile(tmp.absolutePath, bounds)
@@ -278,7 +434,6 @@ class TempoRepository(private val context: Context) {
             runCatching { tmp.delete() }
             return null
         }
-        // Delete previous versions ONLY after new file succeeded
         dir.listFiles { f -> f.name.startsWith("${prefix}_") && f.absolutePath != finalFile.absolutePath && !f.name.endsWith(".tmp") }
             ?.forEach { runCatching { it.delete() } }
         return finalFile.toURI().toString()
@@ -318,6 +473,13 @@ class TempoRepository(private val context: Context) {
         }
         if (entities.isNotEmpty()) {
             dao.upsertVideos(entities)
+            withContext(Dispatchers.IO) {
+                entities.forEach { entity ->
+                    scanner.getOrCreateVideoThumbnail(entity.uri)?.let { thumb ->
+                        dao.updateVideoThumbnail(entity.id, thumb)
+                    }
+                }
+            }
         }
         return entities.size
     }
@@ -328,6 +490,48 @@ class TempoRepository(private val context: Context) {
 
     suspend fun deleteVideo(videoId: String) {
         dao.deleteVideo(videoId)
+    }
+
+    // Video Playlist CRUD
+    suspend fun createVideoPlaylist(name: String, initialVideoIds: List<String> = emptyList(), coverArtUri: String? = null): Long {
+        val cleanName = name.trim().ifEmpty { "Video Playlist" }
+        val id = dao.insertVideoPlaylist(VideoPlaylistEntity(name = cleanName, coverArtUri = coverArtUri))
+        if (initialVideoIds.isNotEmpty()) {
+            dao.replaceVideoPlaylistItems(id, initialVideoIds.distinct())
+        }
+        return id
+    }
+
+    suspend fun renameVideoPlaylist(playlistId: Long, newName: String) {
+        val clean = newName.trim()
+        if (clean.isNotEmpty()) {
+            dao.renameVideoPlaylist(playlistId, clean)
+        }
+    }
+
+    suspend fun deleteVideoPlaylist(playlistId: Long) {
+        dao.deleteVideoPlaylist(playlistId)
+    }
+
+    suspend fun addVideosToPlaylist(playlistId: Long, videoIds: List<String>) {
+        if (videoIds.isEmpty()) return
+        val existing = dao.getVideoPlaylistItems(playlistId).map { it.videoId }.toMutableList()
+        val existingSet = existing.toHashSet()
+        var changed = false
+        for (vidId in videoIds) {
+            if (existingSet.add(vidId)) {
+                existing.add(vidId)
+                changed = true
+            }
+        }
+        if (changed) {
+            dao.replaceVideoPlaylistItems(playlistId, existing)
+        }
+    }
+
+    suspend fun removeVideoFromPlaylist(playlistId: Long, videoId: String) {
+        val updated = dao.getVideoPlaylistItems(playlistId).map { it.videoId }.filterNot { it == videoId }
+        dao.replaceVideoPlaylistItems(playlistId, updated)
     }
 
     suspend fun toggleFavorite(trackUri: String, currentlyFavorite: Boolean) {
@@ -449,7 +653,6 @@ class TempoRepository(private val context: Context) {
         val savedId = prefs.activeSavedModId ?: return null
         BuiltInPresets.findById(savedId)?.let { return it }
         val custom = dao.getCustomModById(savedId) ?: run {
-            // Deleted saved mod must not come back on cold start
             preferencesRepository.setActiveSavedModId(null)
             return null
         }
@@ -489,9 +692,40 @@ class TempoRepository(private val context: Context) {
                 Intent.FLAG_GRANT_READ_URI_PERMISSION
             )
         } catch (_: SecurityException) {
-            // Photo Picker URIs may grant temporary/session read access cleanly without persistable flag
         } catch (_: UnsupportedOperationException) {
-            // Safe to ignore
         }
     }
+
+    private fun CachedAudioEntity.toDomain(): Track = Track(
+        id = id,
+        uri = uri,
+        title = title,
+        artist = artist,
+        album = album,
+        albumId = albumId,
+        albumArtUri = albumArtUri,
+        durationMs = durationMs,
+        dateAdded = dateAdded,
+        mimeType = mimeType,
+        folderName = folderName,
+        sizeBytes = sizeBytes,
+        lastModifiedMs = lastModifiedMs
+    )
+
+    private fun VideoEntity.toDomain(): VideoItem = VideoItem(
+        id = id,
+        uri = uri,
+        title = title,
+        durationMs = durationMs,
+        width = width,
+        height = height,
+        sizeBytes = sizeBytes,
+        addedAt = addedAt,
+        lastPositionMs = lastPositionMs,
+        folderName = folderName,
+        mimeType = mimeType,
+        lastModifiedMs = lastModifiedMs,
+        thumbnailUri = thumbnailUri,
+        sourceTreeUri = sourceTreeUri
+    )
 }

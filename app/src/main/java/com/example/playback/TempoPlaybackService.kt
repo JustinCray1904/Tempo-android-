@@ -35,9 +35,11 @@ import com.example.MainActivity
 import com.example.R
 import com.example.data.local.PreferencesRepository
 import com.example.data.model.AudioModParams
+import com.example.data.model.EqualizerParams
 import com.example.data.model.RepeatMode
 import com.example.data.model.Track
 import com.example.data.model.VideoItem
+import com.example.intelligence.TempoIntelligenceStore
 import com.google.common.collect.ImmutableList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -70,6 +72,8 @@ class TempoPlaybackService : MediaSessionService() {
     private lateinit var processorB: TempoEffectsAudioProcessor
     private lateinit var sessionPlayer: SessionRoutingPlayer
     private lateinit var audioManager: AudioManager
+    private lateinit var prefsRepo: PreferencesRepository
+    private lateinit var intelligenceStore: TempoIntelligenceStore
 
     private var activeDeckIsA = true
     private var mediaSession: MediaSession? = null
@@ -79,8 +83,10 @@ class TempoPlaybackService : MediaSessionService() {
     private var savedMusicPositionMs: Long = 0L
     private var savedMusicTrackUri: String? = null
     private var lastVideoSavedAtMs: Long = 0L
+    private var lastMusicSavedAtMs: Long = 0L
 
     private var audioModParams: AudioModParams = AudioModParams.Neutral
+    private var equalizerParams: EqualizerParams = EqualizerParams()
     private var crossfadeSeconds: Int = 0
     private var videoSpeed: Float = 1f
 
@@ -95,6 +101,7 @@ class TempoPlaybackService : MediaSessionService() {
     private var positionTickerJob: Job? = null
     private var sleepTimerJob: Job? = null
     private var sleepEndOfTrack = false
+    private var pausedAtEndBySleepTimer = false
     private var sleepGainMultiplier = 1f
     private var duckGainMultiplier = 1f
 
@@ -219,6 +226,10 @@ class TempoPlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         audioManager = getSystemService(AudioManager::class.java)
+        prefsRepo = PreferencesRepository(applicationContext)
+        intelligenceStore = TempoIntelligenceStore.getInstance(applicationContext)
+        wireIntelligenceBridge()
+        observeIntelligencePreferences()
         ensureNotificationChannel()
 
         processorA = TempoEffectsAudioProcessor { energy ->
@@ -299,29 +310,83 @@ class TempoPlaybackService : MediaSessionService() {
         return mediaSession
     }
 
-    override fun onTaskRemoved(rootIntent: Intent?) {
+    private fun wireIntelligenceBridge() {
+        PlaybackEngineBridge.trackNormalizationGainProvider = { uri ->
+            intelligenceStore.normalizationGainForUri(uri)
+        }
+        PlaybackEngineBridge.trackTailQuietProvider = { uri ->
+            intelligenceStore.isTailQuietForUri(uri)
+        }
+        PlaybackEngineBridge.onTrackListenOutcome = { uri, listenedMs, durationMs, isManualSkip ->
+            intelligenceStore.recordListenOutcome(uri, listenedMs, durationMs, isManualSkip)
+        }
+        PlaybackEngineBridge.onTrackTransition = { fromUri, toUri ->
+            intelligenceStore.recordTransition(fromUri, toUri)
+        }
+    }
+
+    private fun observeIntelligencePreferences() {
+        serviceScope.launch {
+            prefsRepo.preferences.collect { prefs ->
+                PlaybackEngineBridge.loudnessNormalizationEnabled = prefs.loudnessNormalizationEnabled
+                PlaybackEngineBridge.smartCrossfadeEnabled = prefs.smartCrossfadeEnabled
+                if (prefs.equalizer != equalizerParams) {
+                    applyEqualizer(prefs.equalizer)
+                }
+                refreshActiveVolume()
+            }
+        }
+    }
+
+    private fun saveCurrentMusicPositionAsync(
+        trackUri: String? = queueCoordinator.currentTrack?.uri,
+        posMs: Long = runCatching { activePlayer.currentPosition }.getOrDefault(0L)
+    ) {
+        if (currentVideo != null || trackUri.isNullOrBlank()) return
+        val clamped = posMs.coerceAtLeast(0L)
+        lastMusicSavedAtMs = System.currentTimeMillis()
+        serviceScope.launch(Dispatchers.IO) {
+            prefsRepo.saveLastPlayback(trackUri, clamped)
+        }
+    }
+
+    private fun flushPlaybackPositionBlocking(timeoutMs: Long = 450L) {
         val lastTrack = queueCoordinator.currentTrack
         val lastPos = runCatching { activePlayer.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
         if (currentVideo == null && lastTrack != null) {
             runCatching {
                 runBlocking(Dispatchers.IO) {
-                    withTimeoutOrNull(450L) {
-                        PreferencesRepository(applicationContext).saveLastPlayback(lastTrack.uri, lastPos)
+                    withTimeoutOrNull(timeoutMs) {
+                        prefsRepo.saveLastPlayback(lastTrack.uri, lastPos)
                     }
                 }
             }
         } else {
             currentVideo?.let { vid ->
-                PlaybackEngineBridge.onSaveVideoPosition?.invoke(vid.id, lastPos)
+                runCatching {
+                    runBlocking(Dispatchers.IO) {
+                        withTimeoutOrNull(timeoutMs) {
+                            intelligenceStore.saveVideoPositionNow(vid.id, lastPos)
+                        }
+                    }
+                }
             }
         }
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        flushPlaybackPositionBlocking(timeoutMs = 450L)
         cancelCrossfade()
         sleepTimerJob?.cancel()
+        sleepEndOfTrack = false
+        pausedAtEndBySleepTimer = false
         abandonAudioFocus()
         runCatching {
+            deckA.pauseAtEndOfMediaItems = false
             deckA.playWhenReady = false
             deckA.pause()
             deckA.stop()
+            deckB.pauseAtEndOfMediaItems = false
             deckB.playWhenReady = false
             deckB.pause()
             deckB.stop()
@@ -334,6 +399,7 @@ class TempoPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        flushPlaybackPositionBlocking(timeoutMs = 300L)
         crossfadeJob?.cancel()
         positionTickerJob?.cancel()
         sleepTimerJob?.cancel()
@@ -383,11 +449,40 @@ class TempoPlaybackService : MediaSessionService() {
             .build()
     }
 
+    private fun handleSleepEndOfTrackReached() {
+        if (!sleepEndOfTrack) return
+        sleepEndOfTrack = false
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        activePlayer.pauseAtEndOfMediaItems = false
+        standbyPlayer.pauseAtEndOfMediaItems = false
+        reportListenOutcomeOnce(isManualSkip = false, forceFullDuration = true)
+        pausedAtEndBySleepTimer = true
+        pausePlaybackInternal()
+        PlaybackEngineBridge.updateState {
+            it.copy(sleepTimerRemainingMs = null, sleepTimerEndOfTrack = false)
+        }
+        syncPlaybackSnapshot()
+    }
+
     private fun createPlayerListener(isDeckA: Boolean) = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isDeckA == activeDeckIsA) {
                 syncPlaybackSnapshot()
             }
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (isDeckA != activeDeckIsA) return
+            if (currentVideo == null &&
+                !playWhenReady &&
+                reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM &&
+                sleepEndOfTrack
+            ) {
+                handleSleepEndOfTrackReached()
+                return
+            }
+            syncPlaybackSnapshot()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -402,10 +497,10 @@ class TempoPlaybackService : MediaSessionService() {
                     return
                 }
                 if (sleepEndOfTrack) {
-                    reportListenOutcomeOnce(isManualSkip = false, forceFullDuration = true)
-                    sleepEndOfTrack = false
-                    cancelSleepTimer()
-                    pausePlaybackInternal()
+                    handleSleepEndOfTrackReached()
+                    return
+                }
+                if (pausedAtEndBySleepTimer) {
                     syncPlaybackSnapshot()
                     return
                 }
@@ -428,13 +523,7 @@ class TempoPlaybackService : MediaSessionService() {
             if (crossfadeSeconds == 0 && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
                 val prevTrack = queueCoordinator.currentTrack
                 if (sleepEndOfTrack) {
-                    reportListenOutcomeOnce(isManualSkip = false, forceFullDuration = true)
-                    sleepEndOfTrack = false
-                    pausePlaybackInternal()
-                    PlaybackEngineBridge.updateState {
-                        it.copy(sleepTimerEndOfTrack = false, sleepTimerRemainingMs = null)
-                    }
-                    syncPlaybackSnapshot()
+                    handleSleepEndOfTrackReached()
                     return
                 }
                 val playerIdx = activePlayer.currentMediaItemIndex
@@ -445,6 +534,7 @@ class TempoPlaybackService : MediaSessionService() {
                     val nextTrack = queueCoordinator.currentTrack
                     reportTransition(prevTrack, nextTrack)
                     activePlayer.volume = effectiveVolume(nextTrack)
+                    saveCurrentMusicPositionAsync(nextTrack?.uri, 0L)
                 }
             }
             syncPlaybackSnapshot()
@@ -466,8 +556,10 @@ class TempoPlaybackService : MediaSessionService() {
 
     fun playTracks(tracks: List<Track>, startIndex: Int, autoPlay: Boolean = true, initialPositionMs: Long = 0L) {
         if (tracks.isEmpty()) return
+        intelligenceStore.indexTracks(tracks)
         val prevTrack = queueCoordinator.currentTrack
         cancelCrossfade()
+        pausedAtEndBySleepTimer = false
         currentVideo = null
         savedMusicTrackUri = null
         savedMusicPositionMs = 0L
@@ -492,6 +584,7 @@ class TempoPlaybackService : MediaSessionService() {
         val player = activePlayer
         standbyPlayer.stop()
         standbyPlayer.clearMediaItems()
+        standbyPlayer.pauseAtEndOfMediaItems = false
 
         if (crossfadeSeconds > 0) {
             player.setMediaItem(newTrack.toMediaItem(), startPos)
@@ -506,6 +599,7 @@ class TempoPlaybackService : MediaSessionService() {
             player.shuffleModeEnabled = false
             player.repeatMode = queueCoordinator.repeatMode.toPlayerRepeatMode()
         }
+        player.pauseAtEndOfMediaItems = sleepEndOfTrack
         player.volume = effectiveVolume(newTrack)
         player.prepare()
         if (autoPlay && requestAudioFocusForPlayback()) {
@@ -514,97 +608,12 @@ class TempoPlaybackService : MediaSessionService() {
             player.playWhenReady = false
         }
         rebindSession(player)
+        saveCurrentMusicPositionAsync(newTrack.uri, startPos)
         PlaybackEngineBridge.updatePosition(startPos)
         syncPlaybackSnapshot(posMs = startPos)
     }
 
-    fun playVideo(video: VideoItem, resumeFromLast: Boolean) {
-        // Save current music track & exact position before switching into video mode
-        if (currentVideo == null) {
-            queueCoordinator.currentTrack?.let { cur ->
-                savedMusicTrackUri = cur.uri
-                savedMusicPositionMs = activePlayer.currentPosition.coerceAtLeast(0L)
-            }
-        } else {
-            currentVideo?.let { prevVid ->
-                PlaybackEngineBridge.onSaveVideoPosition?.invoke(
-                    prevVid.id,
-                    activePlayer.currentPosition.coerceAtLeast(0L)
-                )
-            }
-        }
-
-        cancelCrossfade()
-        standbyPlayer.stop()
-        standbyPlayer.clearMediaItems()
-
-        currentVideo = video
-        lastVideoSavedAtMs = System.currentTimeMillis()
-        processorA.setVideoBypass(true)
-        processorB.setVideoBypass(true)
-
-        val player = activePlayer
-        player.playbackParameters = PlaybackParameters(videoSpeed, 1f)
-        player.setMediaItem(video.toMediaItem())
-        player.repeatMode = if (videoRepeatOne) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-        player.shuffleModeEnabled = false
-        player.volume = (sleepGainMultiplier * duckGainMultiplier).coerceIn(0f, 1f)
-        val seekStart = if (resumeFromLast && video.lastPositionMs > 2_000L &&
-            (video.durationMs == 0L || video.lastPositionMs < video.durationMs - 3_000L)
-        ) video.lastPositionMs else 0L
-        player.seekTo(seekStart)
-        player.prepare()
-        player.playWhenReady = requestAudioFocusForPlayback()
-        rebindSession(player)
-        PlaybackEngineBridge.updatePosition(seekStart)
-        syncPlaybackSnapshot(posMs = seekStart)
-    }
-
-    fun pauseVideoIfPlaying() {
-        if (currentVideo != null && activePlayer.isPlaying) {
-            val vid = currentVideo!!
-            PlaybackEngineBridge.onSaveVideoPosition?.invoke(vid.id, activePlayer.currentPosition.coerceAtLeast(0L))
-            activePlayer.pause()
-            syncPlaybackSnapshot()
-        }
-    }
-
-    fun setVideoRepeatOne(enabled: Boolean) {
-        videoRepeatOne = enabled
-        if (currentVideo != null) {
-            activePlayer.repeatMode = if (enabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-        }
-    }
-
-    fun exitVideoMode(savePosition: (String, Long) -> Unit) {
-        val video = currentVideo ?: return
-        savePosition(video.id, activePlayer.currentPosition.coerceAtLeast(0L))
-        activePlayer.pause()
-        currentVideo = null
-        videoRepeatOne = false
-        processorA.setVideoBypass(false)
-        processorB.setVideoBypass(false)
-        applyAudioModToDecks()
-
-        val savedUri = savedMusicTrackUri
-        val savedPos = savedMusicPositionMs
-        savedMusicTrackUri = null
-        savedMusicPositionMs = 0L
-
-        if (!queueCoordinator.isEmpty) {
-            val restoreIdx = if (savedUri != null) {
-                queueCoordinator.activeQueue.indexOfFirst { it.uri == savedUri }
-                    .takeIf { it >= 0 } ?: queueCoordinator.currentIndex
-            } else {
-                queueCoordinator.currentIndex
-            }.coerceIn(0, queueCoordinator.size - 1)
-            playTracks(queueCoordinator.activeQueue, restoreIdx, autoPlay = false, initialPositionMs = savedPos)
-        } else {
-            activePlayer.clearMediaItems()
-            PlaybackEngineBridge.updatePosition(0L)
-            syncPlaybackSnapshot(posMs = 0L)
-        }
-    }
+    // Standalone VideoPlaybackController handles video playback outside MediaSessionService.
 
     fun togglePlayPause() {
         if (activePlayer.isPlaying || (isCrossfading && !crossfadePaused)) {
@@ -621,10 +630,37 @@ class TempoPlaybackService : MediaSessionService() {
             crossfadePaused = true
             standbyPlayer.pause()
         }
+        if (currentVideo == null) {
+            saveCurrentMusicPositionAsync()
+        }
     }
 
     private fun resumePlaybackInternal() {
         if (!requestAudioFocusForPlayback()) return
+        if (pausedAtEndBySleepTimer && currentVideo == null && !queueCoordinator.isEmpty) {
+            pausedAtEndBySleepTimer = false
+            val outgoing = queueCoordinator.currentTrack
+            val nextIdx = queueCoordinator.resolveResumeAfterSleepEndIndex()
+            if (nextIdx != null) {
+                val incoming = queueCoordinator.activeQueue.getOrNull(nextIdx)
+                reportTransition(outgoing, incoming)
+                if (crossfadeSeconds == 0 && activePlayer.mediaItemCount == queueCoordinator.size) {
+                    queueCoordinator.jumpTo(nextIdx)
+                    bumpPlayToken()
+                    activePlayer.seekTo(nextIdx, 0L)
+                    activePlayer.volume = effectiveVolume(incoming)
+                    activePlayer.play()
+                    saveCurrentMusicPositionAsync(incoming?.uri, 0L)
+                    PlaybackEngineBridge.updatePosition(0L)
+                    syncPlaybackSnapshot(posMs = 0L)
+                } else {
+                    loadSingleTrackOnActiveDeck(nextIdx, autoPlay = true)
+                }
+                return
+            }
+            activePlayer.seekTo(0L)
+            bumpPlayToken()
+        }
         if (activePlayer.playbackState == Player.STATE_ENDED) {
             activePlayer.seekTo(0L)
         }
@@ -637,10 +673,12 @@ class TempoPlaybackService : MediaSessionService() {
 
     fun seekTo(positionMs: Long) {
         cancelCrossfade()
+        pausedAtEndBySleepTimer = false
         val duration = activePlayer.duration.coerceAtLeast(0L)
         val target = if (duration > 0L) positionMs.coerceIn(0L, duration) else positionMs.coerceAtLeast(0L)
         activePlayer.seekTo(target)
         activePlayer.volume = effectiveVolume()
+        saveCurrentMusicPositionAsync(posMs = target)
         PlaybackEngineBridge.updatePosition(target)
         syncPlaybackSnapshot(posMs = target)
     }
@@ -654,6 +692,7 @@ class TempoPlaybackService : MediaSessionService() {
         val outgoing = queueCoordinator.currentTrack
         reportListenOutcomeOnce(isManualSkip = true)
         cancelCrossfade()
+        pausedAtEndBySleepTimer = false
 
         val nextIdx = queueCoordinator.resolveSkipNextIndex() ?: return
         val incoming = queueCoordinator.activeQueue.getOrNull(nextIdx)
@@ -665,6 +704,7 @@ class TempoPlaybackService : MediaSessionService() {
             activePlayer.seekTo(nextIdx, 0L)
             if (requestAudioFocusForPlayback()) activePlayer.play()
             activePlayer.volume = effectiveVolume(incoming)
+            saveCurrentMusicPositionAsync(incoming?.uri, 0L)
             PlaybackEngineBridge.updatePosition(0L)
             syncPlaybackSnapshot(posMs = 0L)
         } else {
@@ -674,19 +714,22 @@ class TempoPlaybackService : MediaSessionService() {
 
     fun skipPrevious() {
         if (currentVideo != null || queueCoordinator.isEmpty) return
-        if (activePlayer.currentPosition > 3_500L) {
+        if (activePlayer.currentPosition > 3_500L && !pausedAtEndBySleepTimer) {
             seekTo(0L)
             return
         }
         cancelCrossfade()
+        pausedAtEndBySleepTimer = false
         val prevIdx = queueCoordinator.resolveSkipPreviousIndex() ?: return
         queueCoordinator.jumpTo(prevIdx)
         bumpPlayToken()
+        val incoming = queueCoordinator.currentTrack
 
         if (crossfadeSeconds == 0 && activePlayer.mediaItemCount == queueCoordinator.size) {
             activePlayer.seekTo(prevIdx, 0L)
             if (requestAudioFocusForPlayback()) activePlayer.play()
-            activePlayer.volume = effectiveVolume(queueCoordinator.currentTrack)
+            activePlayer.volume = effectiveVolume(incoming)
+            saveCurrentMusicPositionAsync(incoming?.uri, 0L)
             PlaybackEngineBridge.updatePosition(0L)
             syncPlaybackSnapshot(posMs = 0L)
         } else {
@@ -699,6 +742,7 @@ class TempoPlaybackService : MediaSessionService() {
         val outgoing = queueCoordinator.currentTrack
         reportListenOutcomeOnce(isManualSkip = true)
         cancelCrossfade()
+        pausedAtEndBySleepTimer = false
         val incoming = queueCoordinator.jumpTo(index) ?: return
         bumpPlayToken()
         reportTransition(outgoing, incoming)
@@ -707,6 +751,7 @@ class TempoPlaybackService : MediaSessionService() {
             activePlayer.seekTo(index, 0L)
             if (requestAudioFocusForPlayback()) activePlayer.play()
             activePlayer.volume = effectiveVolume(incoming)
+            saveCurrentMusicPositionAsync(incoming.uri, 0L)
             PlaybackEngineBridge.updatePosition(0L)
             syncPlaybackSnapshot(posMs = 0L)
         } else {
@@ -733,11 +778,13 @@ class TempoPlaybackService : MediaSessionService() {
         if (currentVideo == null) {
             if (res.removedCurrent) {
                 // Removing the currently playing track MUST switch BOTH audio and metadata cleanly!
+                pausedAtEndBySleepTimer = false
                 bumpPlayToken()
                 if (crossfadeSeconds == 0 && index < activePlayer.mediaItemCount) {
                     activePlayer.removeMediaItem(index)
                     activePlayer.seekTo(queueCoordinator.currentIndex, 0L)
                     activePlayer.volume = effectiveVolume(res.newCurrentTrack)
+                    saveCurrentMusicPositionAsync(res.newCurrentTrack?.uri, 0L)
                     PlaybackEngineBridge.updatePosition(0L)
                 } else {
                     loadSingleTrackOnActiveDeck(queueCoordinator.currentIndex, autoPlay = activePlayer.playWhenReady)
@@ -762,6 +809,7 @@ class TempoPlaybackService : MediaSessionService() {
 
     fun clearQueue() {
         cancelCrossfade()
+        pausedAtEndBySleepTimer = false
         queueCoordinator.clear()
         activePlayer.stop()
         activePlayer.clearMediaItems()
@@ -771,16 +819,56 @@ class TempoPlaybackService : MediaSessionService() {
         syncPlaybackSnapshot(posMs = 0L)
     }
 
+    fun clearForVideoPlayback() {
+        cancelCrossfade()
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        sleepEndOfTrack = false
+        pausedAtEndBySleepTimer = false
+        sleepGainMultiplier = 1f
+        currentVideo = null
+        savedMusicTrackUri = null
+        savedMusicPositionMs = 0L
+        queueCoordinator.clear()
+        runCatching {
+            deckA.pauseAtEndOfMediaItems = false
+            deckA.playWhenReady = false
+            deckA.stop()
+            deckA.clearMediaItems()
+            deckB.pauseAtEndOfMediaItems = false
+            deckB.playWhenReady = false
+            deckB.stop()
+            deckB.clearMediaItems()
+        }
+        abandonAudioFocus()
+        PlaybackEngineBridge.updateCrossfadeProgress(0f)
+        PlaybackEngineBridge.updatePosition(0L)
+        PlaybackEngineBridge.updateEnergy(0f)
+        PlaybackEngineBridge.updateState { PlaybackSnapshot() }
+        runCatching {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            getSystemService(NotificationManager::class.java)?.cancelAll()
+        }
+        stopSelf()
+    }
+
     fun enqueueNext(track: Track) {
+        enqueueMultipleNext(listOf(track))
+    }
+
+    fun enqueueMultipleNext(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        intelligenceStore.indexTracks(tracks)
         if (queueCoordinator.isEmpty) {
-            playTracks(listOf(track), 0, autoPlay = true)
+            playTracks(tracks, 0, autoPlay = true)
             return
         }
         cancelCrossfade()
         val insertIdx = (queueCoordinator.currentIndex + 1).coerceIn(0, queueCoordinator.size)
-        queueCoordinator.enqueueNext(track)
+        queueCoordinator.enqueueMultipleNext(tracks)
         if (crossfadeSeconds == 0 && currentVideo == null) {
-            activePlayer.addMediaItem(insertIdx, track.toMediaItem())
+            val items = tracks.map { it.toMediaItem() }
+            activePlayer.addMediaItems(insertIdx.coerceAtMost(activePlayer.mediaItemCount), items)
         }
         syncPlaybackSnapshot()
     }
@@ -800,6 +888,7 @@ class TempoPlaybackService : MediaSessionService() {
             )
             activePlayer.shuffleModeEnabled = false
             activePlayer.repeatMode = queueCoordinator.repeatMode.toPlayerRepeatMode()
+            activePlayer.pauseAtEndOfMediaItems = sleepEndOfTrack
             activePlayer.prepare()
             activePlayer.playWhenReady = playing
         }
@@ -831,6 +920,7 @@ class TempoPlaybackService : MediaSessionService() {
         if (clamped > 0 && wasZero) {
             activePlayer.setMediaItem(queueCoordinator.currentTrack!!.toMediaItem(), pos)
             activePlayer.repeatMode = if (queueCoordinator.repeatMode == RepeatMode.ONE) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+            activePlayer.pauseAtEndOfMediaItems = sleepEndOfTrack
             activePlayer.prepare()
             activePlayer.playWhenReady = playing
         } else if (clamped == 0) {
@@ -841,6 +931,7 @@ class TempoPlaybackService : MediaSessionService() {
             )
             activePlayer.shuffleModeEnabled = false
             activePlayer.repeatMode = queueCoordinator.repeatMode.toPlayerRepeatMode()
+            activePlayer.pauseAtEndOfMediaItems = sleepEndOfTrack
             activePlayer.prepare()
             activePlayer.playWhenReady = playing
         }
@@ -850,6 +941,12 @@ class TempoPlaybackService : MediaSessionService() {
     fun applyAudioMod(params: AudioModParams) {
         audioModParams = params
         applyAudioModToDecks()
+    }
+
+    fun applyEqualizer(eq: EqualizerParams) {
+        equalizerParams = eq
+        processorA.updateEqualizer(eq)
+        processorB.updateEqualizer(eq)
     }
 
     fun setVideoSpeed(speed: Float) {
@@ -863,6 +960,8 @@ class TempoPlaybackService : MediaSessionService() {
     private fun applyAudioModToDecks() {
         processorA.updateParams(audioModParams)
         processorB.updateParams(audioModParams)
+        processorA.updateEqualizer(equalizerParams)
+        processorB.updateEqualizer(equalizerParams)
         if (currentVideo != null) return
         val pp = if (audioModParams.enabled && !audioModParams.isEffectivelyNeutral) {
             PlaybackParameters(audioModParams.speedRatio, audioModParams.effectivePitchRatio)
@@ -875,6 +974,7 @@ class TempoPlaybackService : MediaSessionService() {
 
     private fun loadSingleTrackOnActiveDeck(index: Int, autoPlay: Boolean) {
         val track = queueCoordinator.jumpTo(index) ?: return
+        pausedAtEndBySleepTimer = false
         bumpPlayToken()
         val player = activePlayer
         player.setMediaItem(track.toMediaItem())
@@ -883,10 +983,12 @@ class TempoPlaybackService : MediaSessionService() {
         } else {
             queueCoordinator.repeatMode.toPlayerRepeatMode()
         }
+        player.pauseAtEndOfMediaItems = sleepEndOfTrack && currentVideo == null
         player.volume = effectiveVolume(track)
         player.prepare()
         player.playWhenReady = autoPlay && requestAudioFocusForPlayback()
         applyAudioModToDecks()
+        saveCurrentMusicPositionAsync(track.uri, 0L)
         PlaybackEngineBridge.updatePosition(0L)
         syncPlaybackSnapshot(posMs = 0L)
     }
@@ -911,12 +1013,12 @@ class TempoPlaybackService : MediaSessionService() {
 
                 PlaybackEngineBridge.updatePosition(pos)
 
-                // Periodically save video resume position while watching (~every 5s)
-                if (currentVideo != null && player.isPlaying) {
+                // Periodically save active resume position (~every 5s)
+                if (player.isPlaying) {
                     val now = System.currentTimeMillis()
-                    if (now - lastVideoSavedAtMs >= 5_000L) {
-                        lastVideoSavedAtMs = now
-                        PlaybackEngineBridge.onSaveVideoPosition?.invoke(currentVideo!!.id, pos)
+                    val track = queueCoordinator.currentTrack
+                    if (track != null && shouldSavePeriodicPlayback(lastMusicSavedAtMs, now)) {
+                        saveCurrentMusicPositionAsync(track.uri, pos)
                     }
                 }
 
@@ -959,6 +1061,7 @@ class TempoPlaybackService : MediaSessionService() {
         incoming.setMediaItem(nextTrack.toMediaItem())
         standbyProcessor.setVideoBypass(false)
         standbyProcessor.updateParams(audioModParams)
+        standbyProcessor.updateEqualizer(equalizerParams)
         incoming.playbackParameters = outgoing.playbackParameters
         incoming.volume = 0f
         incoming.prepare()
@@ -1001,7 +1104,9 @@ class TempoPlaybackService : MediaSessionService() {
             isCrossfading = false
             crossfadePaused = false
             crossfadeTargetIdx = -1
+            incoming.pauseAtEndOfMediaItems = sleepEndOfTrack && currentVideo == null
             incoming.volume = effectiveVolume(nextTrack)
+            saveCurrentMusicPositionAsync(nextTrack.uri, incoming.currentPosition)
             rebindSession(activePlayer)
             PlaybackEngineBridge.updateCrossfadeProgress(0f)
             PlaybackEngineBridge.updateState { it.copy(isCrossfading = false) }
@@ -1027,6 +1132,9 @@ class TempoPlaybackService : MediaSessionService() {
     fun startSleepTimerMinutes(minutes: Int) {
         sleepTimerJob?.cancel()
         sleepEndOfTrack = false
+        pausedAtEndBySleepTimer = false
+        activePlayer.pauseAtEndOfMediaItems = false
+        standbyPlayer.pauseAtEndOfMediaItems = false
         val totalMs = minutes.coerceAtLeast(1) * 60_000L
         sleepTimerJob = serviceScope.launch {
             var remaining = totalMs
@@ -1052,7 +1160,13 @@ class TempoPlaybackService : MediaSessionService() {
 
     fun startSleepTimerEndOfTrack() {
         sleepTimerJob?.cancel()
+        sleepTimerJob = null
         sleepEndOfTrack = true
+        pausedAtEndBySleepTimer = false
+        if (currentVideo == null) {
+            activePlayer.pauseAtEndOfMediaItems = true
+        }
+        standbyPlayer.pauseAtEndOfMediaItems = false
         sleepGainMultiplier = 1f
         refreshActiveVolume()
         PlaybackEngineBridge.updateState {
@@ -1064,6 +1178,9 @@ class TempoPlaybackService : MediaSessionService() {
         sleepTimerJob?.cancel()
         sleepTimerJob = null
         sleepEndOfTrack = false
+        pausedAtEndBySleepTimer = false
+        activePlayer.pauseAtEndOfMediaItems = false
+        standbyPlayer.pauseAtEndOfMediaItems = false
         sleepGainMultiplier = 1f
         refreshActiveVolume()
         PlaybackEngineBridge.updateState {
@@ -1189,5 +1306,12 @@ class TempoPlaybackService : MediaSessionService() {
 
     companion object {
         private const val CHANNEL_ID = "tempo_playback"
+        internal const val PERIODIC_SAVE_INTERVAL_MS = 5_000L
+
+        internal fun shouldSavePeriodicPlayback(
+            lastSavedAtMs: Long,
+            nowMs: Long,
+            intervalMs: Long = PERIODIC_SAVE_INTERVAL_MS
+        ): Boolean = nowMs - lastSavedAtMs >= intervalMs
     }
 }

@@ -83,7 +83,20 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImage
+import com.example.data.model.VideoItem
+import com.example.playback.VideoPlaybackSnapshot
+import com.example.ui.components.AnimatedFavoriteHeartButton
+import com.example.ui.theme.contrastingInk
 import kotlinx.coroutines.flow.StateFlow
 import com.example.intelligence.AudioContextHint
 import com.example.ui.theme.LocalTempoPalette
@@ -117,15 +130,22 @@ fun MiniPlayerBar(
         audioModName != null -> palette.primary
         else -> null
     }
+    val elevation = if (motion.enableSpringPhysics) 18.dp else 6.dp
 
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = palette.glassBar,
         border = BorderStroke(1.dp, palette.cardBorderBrush(accentBorder)),
-        shadowElevation = if (motion.enableSpringPhysics) 10.dp else 0.dp,
+        shadowElevation = elevation,
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp)
+            .shadow(
+                elevation = elevation,
+                shape = RoundedCornerShape(18.dp),
+                ambientColor = Color.Black.copy(alpha = 0.58f),
+                spotColor = Color.Black.copy(alpha = 0.68f)
+            )
             .tempoPressScale(targetScale = 0.98f)
             .clip(RoundedCornerShape(18.dp))
             .clickable {
@@ -239,9 +259,171 @@ fun MiniPlayerBar(
 }
 
 /**
+ * Minimized live video preview bar floating cleanly above the navigation bar
+ * with Play/Pause, Close (stops video), and tap-to-expand fullscreen.
+ */
+@androidx.annotation.OptIn(UnstableApi::class)
+@Composable
+fun MiniVideoPlayerBar(
+    video: VideoItem,
+    videoSnapshot: VideoPlaybackSnapshot,
+    videoPositionMsFlow: StateFlow<Long>,
+    videoPlayer: Player?,
+    onExpand: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalTempoPalette.current
+    val motion = LocalMotionConfig.current
+    val haptics = LocalHapticFeedback.current
+    val positionMs by videoPositionMsFlow.collectAsStateWithLifecycle()
+    val dur = videoSnapshot.durationMs.coerceAtLeast(video.durationMs)
+    val progress = if (dur > 0L) (positionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
+    val elevation = if (motion.enableSpringPhysics) 18.dp else 6.dp
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = palette.glassBar,
+        border = BorderStroke(1.dp, palette.cardBorderBrush(palette.secondary)),
+        shadowElevation = elevation,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .shadow(
+                elevation = elevation,
+                shape = RoundedCornerShape(18.dp),
+                ambientColor = Color.Black.copy(alpha = 0.58f),
+                spotColor = Color.Black.copy(alpha = 0.68f)
+            )
+            .tempoPressScale(targetScale = 0.98f)
+            .clip(RoundedCornerShape(18.dp))
+            .clickable {
+                motion.tick(haptics)
+                onExpand()
+            }
+            .testTag("mini_video_player_bar")
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(74.dp)
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color.Black),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (videoPlayer != null) {
+                        AndroidView(
+                            factory = { ctx ->
+                                PlayerView(ctx).apply {
+                                    useController = false
+                                    player = videoPlayer
+                                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                }
+                            },
+                            update = { pv ->
+                                if (pv.player !== videoPlayer) pv.player = videoPlayer
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else if (!video.thumbnailUri.isNullOrBlank()) {
+                        AsyncImage(
+                            model = video.thumbnailUri,
+                            contentDescription = video.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Videocam,
+                            contentDescription = null,
+                            tint = palette.secondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = video.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = palette.inkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (videoSnapshot.isPlaying) {
+                            "Playing video • ${formatDuration(positionMs)}"
+                        } else {
+                            "Video paused • ${video.folderName}"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                IconButton(
+                    onClick = {
+                        motion.tick(haptics)
+                        onTogglePlayPause()
+                    },
+                    modifier = Modifier.testTag("mini_video_play_pause_button")
+                ) {
+                    Icon(
+                        imageVector = if (videoSnapshot.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (videoSnapshot.isPlaying) "Pause video" else "Play video",
+                        tint = palette.inkPrimary,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = {
+                        motion.tick(haptics)
+                        onClose()
+                    },
+                    modifier = Modifier.testTag("mini_video_close_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Close video",
+                        tint = palette.inkSecondary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp)
+                    .background(palette.inkPrimary.copy(alpha = 0.08f))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(progress)
+                        .height(2.dp)
+                        .background(palette.secondary)
+                )
+            }
+        }
+    }
+}
+
+/**
  * Full-screen Apple Music-style Now Playing experience with breathing artwork,
  * drifting ambient color mesh, swipe-down rubber-band dismissal, horizontal
- * swipe track skipping, liquid scrub bar, and Audio Mod studio trigger.
+ * swipe track skipping, liquid scrub bar, Equalizer, and Audio Mod studio trigger.
  */
 @Composable
 fun NowPlayingScreen(
@@ -252,6 +434,8 @@ fun NowPlayingScreen(
     crossfadeProgressFlow: StateFlow<Float>,
     audioModEnabled: Boolean,
     audioModLabel: String,
+    equalizerEnabled: Boolean = false,
+    visualizerStrength: Float = 1.0f,
     crossfadeSeconds: Int,
     contextHint: AudioContextHint? = null,
     contextSuggestionsEnabled: Boolean = false,
@@ -267,6 +451,7 @@ fun NowPlayingScreen(
     onCycleRepeat: () -> Unit,
     onToggleFavorite: () -> Unit,
     onOpenAudioMod: () -> Unit,
+    onOpenEqualizer: () -> Unit = {},
     onOpenQueue: () -> Unit,
     onOpenSleepTimer: () -> Unit
 ) {
@@ -296,6 +481,7 @@ fun NowPlayingScreen(
     val smoothArtShadow by animateColorAsState(targetValue = artPalette.shadow, label = "art_shadow")
     val smoothBgTop by animateColorAsState(targetValue = artPalette.backdropTop, label = "art_bg_top")
     val smoothBgBottom by animateColorAsState(targetValue = artPalette.backdropBottom, label = "art_bg_bottom")
+    val artForeground = contrastingInk(smoothArtPrimary)
 
     var dragY by remember { mutableFloatStateOf(0f) }
     val animatedDragY by animateFloatAsState(
@@ -308,11 +494,6 @@ fun NowPlayingScreen(
         targetValue = artSwipeX,
         animationSpec = motion.artworkSpec(),
         label = "art_swipe_x"
-    )
-
-    val favTint by animateColorAsState(
-        targetValue = if (track.isFavorite) smoothArtPrimary else palette.inkSecondary,
-        label = "fav_tint"
     )
 
     BackHandler { onCollapse() }
@@ -447,13 +628,13 @@ fun NowPlayingScreen(
                     Text(
                         text = if (playback.isCrossfading) "BLENDING DECKS" else "NOW PLAYING",
                         style = MonoBadgeStyle,
-                        color = if (playback.isCrossfading) palette.secondary else palette.inkMuted
+                        color = if (playback.isCrossfading) smoothArtSecondary else palette.inkMuted
                     )
                     if (audioModEnabled) {
                         Text(
                             text = audioModLabel,
                             style = MaterialTheme.typography.labelSmall,
-                            color = palette.primary
+                            color = smoothArtPrimary
                         )
                     } else if (crossfadeSeconds > 0) {
                         Text(
@@ -464,20 +645,14 @@ fun NowPlayingScreen(
                     }
                 }
 
-                IconButton(
-                    onClick = {
-                        motion.tick(haptics)
-                        onToggleFavorite()
-                    },
+                AnimatedFavoriteHeartButton(
+                    isFavorite = track.isFavorite,
+                    onToggle = onToggleFavorite,
+                    activeTint = smoothArtPrimary,
+                    inactiveTint = palette.inkSecondary,
+                    iconSize = 24.dp,
                     modifier = Modifier.testTag("now_playing_fav_button")
-                ) {
-                    Icon(
-                        imageVector = if (track.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                        contentDescription = "Toggle favorite",
-                        tint = favTint,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
+                )
             }
 
             Spacer(Modifier.weight(0.5f))
@@ -522,6 +697,7 @@ fun NowPlayingScreen(
                     audioEnergy = audioEnergy,
                     audioModEnabled = audioModEnabled,
                     isCrossfading = playback.isCrossfading,
+                    visualizerStrength = visualizerStrength,
                     artworkPrimary = smoothArtPrimary,
                     artworkSecondary = smoothArtSecondary,
                     artworkShadow = smoothArtShadow,
@@ -539,8 +715,8 @@ fun NowPlayingScreen(
             ) {
                 TempoStatusBadge(
                     label = "Equal-Power Crossfade ${(crossfadeProgress * 100).roundToInt()}%",
-                    accentColor = palette.secondary,
-                    containerColor = palette.secondaryContainer,
+                    accentColor = smoothArtSecondary,
+                    containerColor = smoothArtSecondary.copy(alpha = 0.22f),
                     modifier = Modifier.padding(bottom = 10.dp)
                 )
             }
@@ -561,8 +737,8 @@ fun NowPlayingScreen(
                 if (suggestionReason != null) {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = palette.primaryContainer.copy(alpha = 0.85f),
-                        border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.45f)),
+                        color = smoothArtPrimary.copy(alpha = 0.18f),
+                        border = BorderStroke(1.dp, smoothArtPrimary.copy(alpha = 0.45f)),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(bottom = 10.dp)
@@ -579,7 +755,7 @@ fun NowPlayingScreen(
                             Icon(
                                 imageVector = Icons.Rounded.AutoAwesome,
                                 contentDescription = null,
-                                tint = palette.primary,
+                                tint = smoothArtPrimary,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(Modifier.width(8.dp))
@@ -639,12 +815,13 @@ fun NowPlayingScreen(
 
             Spacer(Modifier.height(10.dp))
 
-            // Liquid scrub bar
+            // Liquid scrub bar (always driven by playing song's artwork colors)
             TempoLiquidScrubber(
                 positionMs = positionMs,
                 durationMs = playback.durationMs,
                 onSeek = onSeek,
-                activeColor = if (palette.isLiquidGlass) Color.White else smoothArtPrimary
+                activeColor = smoothArtPrimary,
+                secondaryColor = smoothArtSecondary
             )
 
             Spacer(Modifier.height(14.dp))
@@ -665,7 +842,7 @@ fun NowPlayingScreen(
                     Icon(
                         imageVector = Icons.Rounded.Shuffle,
                         contentDescription = "Shuffle",
-                        tint = if (playback.shuffleEnabled) palette.primary else palette.inkSecondary,
+                        tint = if (playback.shuffleEnabled) smoothArtPrimary else palette.inkSecondary,
                         modifier = Modifier.size(23.dp)
                     )
                 }
@@ -689,7 +866,7 @@ fun NowPlayingScreen(
 
                 Surface(
                     shape = CircleShape,
-                    color = palette.primary,
+                    color = smoothArtPrimary,
                     shadowElevation = if (motion.enableSpringPhysics) 14.dp else 0.dp,
                     modifier = Modifier
                         .size(72.dp)
@@ -705,7 +882,7 @@ fun NowPlayingScreen(
                         Icon(
                             imageVector = if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                             contentDescription = if (playback.isPlaying) "Pause" else "Play",
-                            tint = palette.onPrimary,
+                            tint = artForeground,
                             modifier = Modifier.size(38.dp)
                         )
                     }
@@ -740,25 +917,30 @@ fun NowPlayingScreen(
                             Icons.Rounded.RepeatOne
                         } else Icons.Rounded.Repeat,
                         contentDescription = "Repeat mode",
-                        tint = if (playback.repeatMode != RepeatMode.OFF) palette.primary else palette.inkSecondary,
+                        tint = if (playback.repeatMode != RepeatMode.OFF) smoothArtPrimary else palette.inkSecondary,
                         modifier = Modifier.size(23.dp)
                     )
                 }
             }
 
-            Spacer(Modifier.height(22.dp))
+            Spacer(Modifier.height(18.dp))
 
-            // Bottom Studio Action Bar: Audio Mod / Sleep Timer / Up Next Queue
+            // Bottom Studio Action Bar: Audio Mod / Equalizer / Sleep Timer / Up Next Queue
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 color = if (palette.isLiquidGlass) palette.surface else palette.surfaceHigh.copy(alpha = 0.72f),
-                border = BorderStroke(1.dp, palette.cardBorderBrush()),
+                border = BorderStroke(
+                    1.dp,
+                    palette.cardBorderBrush(
+                        if (audioModEnabled || equalizerEnabled) smoothArtPrimary else null
+                    )
+                ),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -766,10 +948,22 @@ fun NowPlayingScreen(
                         icon = TempoIcons.AudioModWave,
                         label = if (audioModEnabled) audioModLabel else "Audio Mod",
                         active = audioModEnabled,
+                        accentColor = smoothArtPrimary,
                         onClick = onOpenAudioMod,
                         modifier = Modifier
                             .weight(1f)
                             .testTag("np_audio_mod_button")
+                    )
+
+                    StudioPillAction(
+                        icon = Icons.Rounded.Equalizer,
+                        label = "Equalizer",
+                        active = equalizerEnabled,
+                        accentColor = smoothArtPrimary,
+                        onClick = onOpenEqualizer,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("np_equalizer_button")
                     )
 
                     val timerActive = playback.sleepTimerRemainingMs != null || playback.sleepTimerEndOfTrack
@@ -782,6 +976,7 @@ fun NowPlayingScreen(
                         icon = Icons.Rounded.Bedtime,
                         label = timerLabel,
                         active = timerActive,
+                        accentColor = smoothArtPrimary,
                         onClick = onOpenSleepTimer,
                         modifier = Modifier
                             .weight(1f)
@@ -792,6 +987,7 @@ fun NowPlayingScreen(
                         icon = Icons.Rounded.QueueMusic,
                         label = "Up Next",
                         active = false,
+                        accentColor = smoothArtPrimary,
                         onClick = onOpenQueue,
                         modifier = Modifier
                             .weight(1f)
@@ -810,37 +1006,43 @@ private fun StudioPillAction(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     active: Boolean,
+    accentColor: Color = LocalTempoPalette.current.primary,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalTempoPalette.current
     val bg by animateColorAsState(
-        targetValue = if (active) palette.primaryContainer else Color.Transparent,
+        targetValue = if (active) accentColor.copy(alpha = 0.22f) else Color.Transparent,
         label = "studio_pill_bg"
     )
-    Row(
+    val contentTint by animateColorAsState(
+        targetValue = if (active) accentColor else palette.inkSecondary,
+        label = "studio_pill_tint"
+    )
+    Column(
         modifier = modifier
-            .height(48.dp)
+            .height(54.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(bg)
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically
+            .padding(horizontal = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
     ) {
         Icon(
             imageVector = icon,
             contentDescription = label,
-            tint = if (active) palette.primary else palette.inkSecondary,
+            tint = contentTint,
             modifier = Modifier.size(18.dp)
         )
-        Spacer(Modifier.width(6.dp))
+        Spacer(Modifier.height(2.dp))
         Text(
             text = label,
-            style = MaterialTheme.typography.labelMedium.copy(
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 11.sp,
                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
             ),
-            color = if (active) palette.primary else palette.inkSecondary,
+            color = contentTint,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
