@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Tempo</string>
+    <string name="playback_channel_name">Tempo Playback</string>
+    <string name="playback_channel_description">Media controls for music and video playback</string>
+</resources>

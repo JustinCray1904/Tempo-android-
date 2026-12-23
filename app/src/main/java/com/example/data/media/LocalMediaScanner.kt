@@ -1,0 +1,342 @@
+package com.example.data.media
+
+import android.content.ContentUris
+import android.content.Context
+import android.database.Cursor
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.provider.DocumentsContract
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import com.example.data.local.ImportedAudioEntity
+import com.example.data.local.VideoEntity
+import com.example.data.model.Track
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.security.MessageDigest
+
+data class TrackDetailsInfo(
+    val title: String,
+    val artist: String,
+    val album: String,
+    val durationMs: Long,
+    val mimeType: String,
+    val bitrateKbps: Int = 0,
+    val sampleRateHz: Int = 0,
+    val sizeBytes: Long = 0L,
+    val sourceLabel: String = "Local Library"
+)
+
+class LocalMediaScanner(private val context: Context) {
+
+    private val artworkDir: File
+        get() = File(context.cacheDir, "artwork").apply { if (!exists()) mkdirs() }
+
+    /**
+     * Checks whether embedded artwork was previously cached for [trackUri].
+     */
+    fun cachedArtworkUri(trackUri: String): String? {
+        val file = artworkFileFor(trackUri)
+        return if (file.exists() && file.length() > 0L) file.toURI().toString() else null
+    }
+
+    private fun artworkFileFor(trackUri: String): File {
+        return File(artworkDir, "art_${sha1Short(trackUri)}.jpg")
+    }
+
+    private fun cacheEmbeddedPicture(trackUri: String, retriever: MediaMetadataRetriever): String? {
+        val dest = artworkFileFor(trackUri)
+        if (dest.exists() && dest.length() > 0L) return dest.toURI().toString()
+        val bytes = runCatching { retriever.embeddedPicture }.getOrNull() ?: return null
+        if (bytes.isEmpty()) return null
+        return runCatching {
+            dest.writeBytes(bytes)
+            dest.toURI().toString()
+        }.getOrNull()
+    }
+
+    private fun extractEmbeddedArtworkUri(uri: Uri): String? {
+        val cached = cachedArtworkUri(uri.toString())
+        if (cached != null) return cached
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(context, uri)
+            cacheEmbeddedPicture(uri.toString(), retriever)
+        } catch (_: Exception) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    private fun isAlbumArtOpenable(artUri: Uri): Boolean {
+        return runCatching {
+            context.contentResolver.openAssetFileDescriptor(artUri, "r")?.use { true } ?: false
+        }.getOrDefault(false)
+    }
+
+    suspend fun scanDeviceAudio(): List<Track> = withContext(Dispatchers.IO) {
+        val tracks = mutableListOf<Track>()
+        val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        val projection = arrayOf(
+            MediaStore.Audio.Media._ID,
+            MediaStore.Audio.Media.TITLE,
+            MediaStore.Audio.Media.ARTIST,
+            MediaStore.Audio.Media.ALBUM,
+            MediaStore.Audio.Media.ALBUM_ID,
+            MediaStore.Audio.Media.DURATION,
+            MediaStore.Audio.Media.DATE_ADDED,
+            MediaStore.Audio.Media.MIME_TYPE,
+            MediaStore.Audio.Media.IS_MUSIC
+        )
+        val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} >= 5000"
+        val sortOrder = "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC"
+
+        val albumArtBase = Uri.parse("content://media/external/audio/albumart")
+
+        try {
+            context.contentResolver.query(collection, projection, selection, null, sortOrder)?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+                val titleCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
+                val artistCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
+                val albumCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
+                val albumIdCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
+                val durationCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+                val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
+                val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE)
+
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(idCol)
+                    val contentUri = ContentUris.withAppendedId(collection, id)
+                    val albumId = cursor.getLong(albumIdCol)
+
+                    // Prefer cached embedded picture, then verify MediaStore albumart is actually readable,
+                    // then fall back to extracting embedded APIC bytes directly.
+                    val artUri = cachedArtworkUri(contentUri.toString())
+                        ?: run {
+                            val candidate = if (albumId > 0L) ContentUris.withAppendedId(albumArtBase, albumId) else null
+                            if (candidate != null && isAlbumArtOpenable(candidate)) candidate.toString() else null
+                        }
+                        ?: extractEmbeddedArtworkUri(contentUri)
+
+                    val rawArtist = cursor.getString(artistCol)?.trim().orEmpty()
+                    val artist = if (rawArtist.isEmpty() || rawArtist == "<unknown>") "Unknown Artist" else rawArtist
+                    val rawAlbum = cursor.getString(albumCol)?.trim().orEmpty()
+                    val album = if (rawAlbum.isEmpty() || rawAlbum == "<unknown>") "Singles" else rawAlbum
+
+                    tracks.add(
+                        Track(
+                            id = "ms_$id",
+                            uri = contentUri.toString(),
+                            title = cursor.getString(titleCol)?.takeIf { it.isNotBlank() } ?: "Untitled Track",
+                            artist = artist,
+                            album = album,
+                            albumId = albumId,
+                            albumArtUri = artUri,
+                            durationMs = cursor.getLong(durationCol),
+                            dateAdded = cursor.getLong(dateCol),
+                            mimeType = cursor.getString(mimeCol) ?: "audio/*"
+                        )
+                    )
+                }
+            }
+        } catch (_: SecurityException) {
+            return@withContext emptyList()
+        } catch (_: Exception) {
+            return@withContext emptyList()
+        }
+        tracks
+    }
+
+    suspend fun extractAudioMetadata(uri: Uri): ImportedAudioEntity? = withContext(Dispatchers.IO) {
+        val displayName = queryDisplayName(uri) ?: uri.lastPathSegment?.substringAfterLast('/') ?: "Imported Audio"
+        val cleanName = displayName.substringBeforeLast('.')
+        var title = cleanName
+        var artist = "Local File"
+        var album = "Imported"
+        var durationMs = 0L
+        val mime = context.contentResolver.getType(uri) ?: "audio/*"
+
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(context, uri)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+                ?.takeIf { it.isNotBlank() }?.let { title = it }
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+                ?.takeIf { it.isNotBlank() }?.let { artist = it }
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
+                ?.takeIf { it.isNotBlank() }?.let { album = it }
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull()?.let { durationMs = it }
+            // Cache embedded APIC cover art so imported SAF tracks always show real artwork
+            cacheEmbeddedPicture(uri.toString(), retriever)
+        } catch (_: Exception) {
+            // Keep display-name fallback when retriever cannot read tags
+        } finally {
+            runCatching { retriever.release() }
+        }
+
+        ImportedAudioEntity(
+            uri = uri.toString(),
+            title = title,
+            artist = artist,
+            album = album,
+            durationMs = durationMs,
+            mimeType = mime
+        )
+    }
+
+    suspend fun extractTrackDetails(track: Track): TrackDetailsInfo = withContext(Dispatchers.IO) {
+        val uri = Uri.parse(track.uri)
+        var bitrateKbps = 0
+        var sampleRateHz = 0
+        var sizeBytes = 0L
+
+        if (track.uri.startsWith("content://")) {
+            sizeBytes = queryNameAndSize(uri).second
+        } else if (track.uri.startsWith("android.resource://")) {
+            runCatching {
+                context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                    if (afd.length > 0L) sizeBytes = afd.length
+                }
+            }
+        }
+
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(context, uri)
+            bitrateKbps = (retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 0) / 1000
+            sampleRateHz = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE)?.toIntOrNull() ?: 0
+        } catch (_: Exception) {
+            // Ignore unreadable metadata cleanly
+        } finally {
+            runCatching { retriever.release() }
+        }
+
+        val sourceLabel = when {
+            track.id.startsWith("builtin_test_") -> "Built-in Test Track"
+            track.isImportedSaf -> "Imported File"
+            else -> "Device Storage"
+        }
+
+        TrackDetailsInfo(
+            title = track.title,
+            artist = track.artist,
+            album = track.album,
+            durationMs = track.durationMs,
+            mimeType = track.mimeType,
+            bitrateKbps = bitrateKbps,
+            sampleRateHz = sampleRateHz,
+            sizeBytes = sizeBytes,
+            sourceLabel = sourceLabel
+        )
+    }
+
+    suspend fun scanDocumentTreeForAudio(treeUri: Uri): List<Uri> = withContext(Dispatchers.IO) {
+        val results = mutableListOf<Uri>()
+        try {
+            val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            collectAudioFromFolder(treeUri, rootDocId, results, depth = 0)
+        } catch (_: Exception) {
+            // Ignore inaccessible folders gracefully
+        }
+        results
+    }
+
+    private fun collectAudioFromFolder(
+        treeUri: Uri,
+        documentId: String,
+        out: MutableList<Uri>,
+        depth: Int
+    ) {
+        if (depth > 4 || out.size >= 500) return
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, documentId)
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME
+        )
+        context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+            while (cursor.moveToNext() && out.size < 500) {
+                val childId = cursor.getString(0) ?: continue
+                val mime = cursor.getString(1).orEmpty()
+                val name = cursor.getString(2).orEmpty().lowercase()
+                if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                    collectAudioFromFolder(treeUri, childId, out, depth + 1)
+                } else if (mime.startsWith("audio/") || AUDIO_EXTENSIONS.any { name.endsWith(it) }) {
+                    out.add(DocumentsContract.buildDocumentUriUsingTree(treeUri, childId))
+                }
+            }
+        }
+    }
+
+    suspend fun extractVideoMetadata(uri: Uri): VideoEntity = withContext(Dispatchers.IO) {
+        val (displayName, sizeBytes) = queryNameAndSize(uri)
+        val cleanTitle = (displayName ?: uri.lastPathSegment ?: "Local Video").substringBeforeLast('.')
+        var durationMs = 0L
+        var width = 0
+        var height = 0
+
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(context, uri)
+            durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull() ?: 0L
+            width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                ?.toIntOrNull() ?: 0
+            height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                ?.toIntOrNull() ?: 0
+        } catch (_: Exception) {
+            // Keep basic fallback metadata
+        } finally {
+            runCatching { retriever.release() }
+        }
+
+        val id = "vid_" + sha1Short(uri.toString())
+        VideoEntity(
+            id = id,
+            uri = uri.toString(),
+            title = cleanTitle,
+            durationMs = durationMs,
+            width = width,
+            height = height,
+            sizeBytes = sizeBytes
+        )
+    }
+
+    private fun queryDisplayName(uri: Uri): String? = queryNameAndSize(uri).first
+
+    private fun queryNameAndSize(uri: Uri): Pair<String?, Long> {
+        var cursor: Cursor? = null
+        return try {
+            cursor = context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null
+            )
+            if (cursor != null && cursor.moveToFirst()) {
+                val name = cursor.getString(0)
+                val size = if (!cursor.isNull(1)) cursor.getLong(1) else 0L
+                name to size
+            } else {
+                null to 0L
+            }
+        } catch (_: Exception) {
+            null to 0L
+        } finally {
+            cursor?.close()
+        }
+    }
+
+    private fun sha1Short(input: String): String {
+        val bytes = MessageDigest.getInstance("SHA-1").digest(input.toByteArray())
+        return bytes.take(8).joinToString("") { "%02x".format(it) }
+    }
+
+    companion object {
+        private val AUDIO_EXTENSIONS = listOf(".mp3", ".m4a", ".aac", ".flac", ".wav", ".ogg", ".opus", ".wma")
+    }
+}

@@ -1,0 +1,562 @@
+package com.example.ui.components
+
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathOperation
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.dp
+import com.example.ui.motion.LocalMotionConfig
+import com.example.ui.theme.LocalTempoPalette
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+/**
+ * Custom animated Sun emblem with radiant rays that gently rotate when active.
+ */
+@Composable
+fun AnimatedSunIcon(
+    isSelected: Boolean,
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    val motion = LocalMotionConfig.current
+    val rayAngle = if (isSelected && motion.enableSpringPhysics) {
+        val transition = rememberInfiniteTransition(label = "sun_rays")
+        val a by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(tween(14000, easing = LinearEasing), RepeatMode.Restart),
+            label = "sun_rot"
+        )
+        a
+    } else 0f
+
+    val scale by animateFloatAsState(
+        targetValue = if (isSelected) 1.08f else 0.94f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+        label = "sun_scale"
+    )
+
+    Canvas(modifier = modifier.graphicsLayer { scaleX = scale; scaleY = scale }) {
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        val coreR = size.minDimension * 0.22f
+        val innerRayR = size.minDimension * 0.31f
+        val outerRayR = size.minDimension * if (isSelected) 0.45f else 0.40f
+
+        if (isSelected) {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(tint.copy(alpha = 0.35f), Color.Transparent),
+                    center = Offset(cx, cy),
+                    radius = size.minDimension * 0.56f
+                ),
+                radius = size.minDimension * 0.56f,
+                center = Offset(cx, cy)
+            )
+        }
+
+        rotate(degrees = rayAngle, pivot = Offset(cx, cy)) {
+            val rayCount = 8
+            for (i in 0 until rayCount) {
+                val rad = (i * (2 * PI / rayCount)).toFloat()
+                drawLine(
+                    color = tint,
+                    start = Offset(cx + cos(rad) * innerRayR, cy + sin(rad) * innerRayR),
+                    end = Offset(cx + cos(rad) * outerRayR, cy + sin(rad) * outerRayR),
+                    strokeWidth = size.minDimension * 0.08f,
+                    cap = StrokeCap.Round
+                )
+            }
+        }
+        drawCircle(color = tint, radius = coreR, center = Offset(cx, cy))
+    }
+}
+
+/**
+ * Custom animated Crescent Moon emblem with soft twinkling stars when active.
+ */
+@Composable
+fun AnimatedMoonIcon(
+    isSelected: Boolean,
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    val motion = LocalMotionConfig.current
+    val twinkle = if (isSelected && motion.enableSpringPhysics) {
+        val transition = rememberInfiniteTransition(label = "moon_twinkle")
+        val t by transition.animateFloat(
+            initialValue = 0.4f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(tween(1500), RepeatMode.Reverse),
+            label = "star_alpha"
+        )
+        t
+    } else if (isSelected) 0.9f else 0.35f
+
+    val tilt by animateFloatAsState(
+        targetValue = if (isSelected) -14f else 0f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+        label = "moon_tilt"
+    )
+
+    Canvas(modifier = modifier) {
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        val r = size.minDimension * 0.30f
+
+        if (isSelected) {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(tint.copy(alpha = 0.28f), Color.Transparent),
+                    center = Offset(cx, cy),
+                    radius = size.minDimension * 0.56f
+                ),
+                radius = size.minDimension * 0.56f,
+                center = Offset(cx, cy)
+            )
+        }
+
+        rotate(degrees = tilt, pivot = Offset(cx, cy)) {
+            val outer = Path().apply {
+                addOval(androidx.compose.ui.geometry.Rect(cx - r, cy - r, cx + r, cy + r))
+            }
+            val cutout = Path().apply {
+                val shiftX = r * 0.55f
+                val shiftY = -r * 0.25f
+                val cr = r * 0.85f
+                addOval(androidx.compose.ui.geometry.Rect(cx + shiftX - cr, cy + shiftY - cr, cx + shiftX + cr, cy + shiftY + cr))
+            }
+            val crescent = Path.combine(PathOperation.Difference, outer, cutout)
+            drawPath(path = crescent, color = tint)
+        }
+
+        // Tiny twinkling accent stars
+        drawCircle(
+            color = tint.copy(alpha = twinkle),
+            radius = size.minDimension * 0.055f,
+            center = Offset(cx + r * 0.78f, cy - r * 0.72f)
+        )
+        drawCircle(
+            color = tint.copy(alpha = (1.3f - twinkle).coerceIn(0.25f, 1f)),
+            radius = size.minDimension * 0.036f,
+            center = Offset(cx + r * 1.12f, cy - r * 0.22f)
+        )
+    }
+}
+
+/**
+ * Tactile horizontal Sun / Moon theme slider:
+ * - Slide LEFT  -> Moon (Dark theme)
+ * - Slide RIGHT -> Sun  (Light theme)
+ * Also supports direct tapping either side for instant spring glide.
+ */
+@Composable
+fun SunMoonSliderToggle(
+    isLightActive: Boolean,
+    onSlideToDark: () -> Unit,
+    onSlideToLight: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalTempoPalette.current
+    val motion = LocalMotionConfig.current
+    val haptics = LocalHapticFeedback.current
+
+    var dragProgress by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<Float?>(null) }
+    val targetFraction = if (isLightActive) 1f else 0f
+    val animatedFraction by animateFloatAsState(
+        targetValue = dragProgress ?: targetFraction,
+        animationSpec = if (dragProgress != null) {
+            spring(stiffness = Spring.StiffnessHigh)
+        } else {
+            spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow)
+        },
+        label = "sun_moon_slider_pos"
+    )
+
+    val trackBg = if (palette.isLiquidGlass) {
+        Brush.horizontalGradient(
+            listOf(Color(0x8824254E), Color(0x668274CE), Color(0x88F6CE88))
+        )
+    } else {
+        Brush.horizontalGradient(
+            listOf(
+                Color(0xFF171A2B).copy(alpha = if (palette.isLight) 0.16f else 0.96f),
+                palette.primary.copy(alpha = if (palette.isLight) 0.22f else 0.26f)
+            )
+        )
+    }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(58.dp)
+            .clip(CircleShape)
+            .background(trackBg)
+            .border(1.dp, palette.cardBorderBrush(palette.primary.copy(alpha = 0.55f)), CircleShape)
+            .pointerInput(isLightActive) {
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        dragProgress = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        dragProgress = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
+                    },
+                    onDragEnd = {
+                        val finalP = dragProgress ?: targetFraction
+                        dragProgress = null
+                        if (finalP >= 0.5f && !isLightActive) {
+                            motion.confirm(haptics)
+                            onSlideToLight()
+                        } else if (finalP < 0.5f && isLightActive) {
+                            motion.confirm(haptics)
+                            onSlideToDark()
+                        }
+                    },
+                    onDragCancel = { dragProgress = null }
+                )
+            }
+            .clickable {
+                motion.confirm(haptics)
+                if (isLightActive) onSlideToDark() else onSlideToLight()
+            }
+            .padding(4.dp)
+    ) {
+        val pillWidth = maxWidth / 2f
+        val maxOffset = maxWidth - pillWidth
+
+        // Inactive side hints
+        Row(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxSize(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AnimatedMoonIcon(
+                    isSelected = false,
+                    tint = if (palette.isLight) palette.inkSecondary else palette.inkMuted,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Dark",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (palette.isLight) palette.inkSecondary else palette.inkMuted
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxSize(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AnimatedSunIcon(
+                    isSelected = false,
+                    tint = if (palette.isLight) palette.inkMuted else palette.inkSecondary,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Light",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (palette.isLight) palette.inkMuted else palette.inkSecondary
+                )
+            }
+        }
+
+        // Sliding luminous capsule thumb carrying the active Moon / Sun icon + label
+        val thumbTint = androidx.compose.ui.graphics.lerp(
+            Color(0xFF282B54),
+            Color(0xFFFFF8E6),
+            animatedFraction
+        )
+        val thumbInk = androidx.compose.ui.graphics.lerp(
+            Color(0xFFE0E7FF),
+            Color(0xFF92400E),
+            animatedFraction
+        )
+        Box(
+            modifier = Modifier
+                .offset(x = maxOffset * animatedFraction)
+                .width(pillWidth)
+                .height(50.dp)
+                .shadow(
+                    elevation = 10.dp,
+                    shape = CircleShape,
+                    ambientColor = if (animatedFraction > 0.5f) Color(0xFFF5A623) else Color(0xFF6B7CFF),
+                    spotColor = if (animatedFraction > 0.5f) Color(0xFFF5A623) else Color(0xFF6B7CFF)
+                )
+                .clip(CircleShape)
+                .background(thumbTint)
+                .border(1.dp, Color.White.copy(alpha = 0.65f), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (animatedFraction >= 0.5f) {
+                    AnimatedSunIcon(
+                        isSelected = true,
+                        tint = Color(0xFFD98200),
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Light",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = thumbInk
+                    )
+                } else {
+                    AnimatedMoonIcon(
+                        isSelected = true,
+                        tint = Color(0xFFC7D2FE),
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Dark",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = thumbInk
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Circular cover artwork with a rich artwork-tinted shadow and a live radial bar
+ * spectrum visualizer that smoothly disappears when paused.
+ * Intentionally does NOT rotate the cover image.
+ */
+@Composable
+fun TempoRadialArtworkVisualizer(
+    artUri: String?,
+    contentDescription: String,
+    isPlaying: Boolean,
+    audioEnergy: Float,
+    audioModEnabled: Boolean,
+    isCrossfading: Boolean,
+    artworkPrimary: Color = LocalTempoPalette.current.primary,
+    artworkSecondary: Color = LocalTempoPalette.current.secondary,
+    artworkShadow: Color = LocalTempoPalette.current.primary,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalTempoPalette.current
+    val motion = LocalMotionConfig.current
+
+    val transition = rememberInfiniteTransition(label = "radial_viz")
+    val barPhase by if (isPlaying && motion.enableVisualizer) {
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2f * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2800, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "radial_phase"
+        )
+    } else {
+        animateFloatAsState(targetValue = 0f, label = "static_phase")
+    }
+
+    // Smoothly collapse & fade visualizer completely out when paused
+    val vizVisibility by animateFloatAsState(
+        targetValue = if (isPlaying && motion.enableVisualizer) 1f else 0f,
+        animationSpec = tween(durationMillis = 360),
+        label = "radial_viz_visibility"
+    )
+
+    val smoothEnergy by animateFloatAsState(
+        targetValue = if (isPlaying) (0.38f + audioEnergy * 0.62f).coerceIn(0.30f, 1f) else 0f,
+        animationSpec = tween(160),
+        label = "radial_energy"
+    )
+
+    val artScale by animateFloatAsState(
+        targetValue = if (isPlaying) 1f else 0.94f,
+        animationSpec = motion.artworkSpec(),
+        label = "radial_art_scale"
+    )
+
+    val primaryBarColor = if (isCrossfading) palette.secondary else artworkPrimary
+    val highlightBarColor = if (isCrossfading) palette.primaryHighlight else artworkSecondary
+
+    Box(
+        modifier = modifier.aspectRatio(1f),
+        contentAlignment = Alignment.Center
+    ) {
+        // Radial Bar Spectrum Visualizer Canvas — completely invisible when paused
+        if (vizVisibility > 0.01f) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val center = Offset(size.width / 2f, size.height / 2f)
+                val minSide = size.minDimension
+                val discRadius = minSide * 0.345f
+                val baseBarStart = discRadius + 8.dp.toPx()
+                val maxBarLen = (minSide / 2f) - baseBarStart - 4.dp.toPx()
+
+                // Ambient soft halo tinted with artwork color while playing
+                if (motion.enableAmbientMesh) {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                primaryBarColor.copy(
+                                    alpha = (0.28f * smoothEnergy + if (audioModEnabled) 0.10f else 0f) * vizVisibility
+                                ),
+                                Color.Transparent
+                            ),
+                            center = center,
+                            radius = minSide * 0.50f
+                        ),
+                        radius = minSide * 0.50f,
+                        center = center
+                    )
+                }
+
+                val barCount = 68
+                val strokeW = 2.8.dp.toPx()
+
+                for (i in 0 until barCount) {
+                    val angleRad = (i.toFloat() / barCount) * (2f * PI).toFloat() - (PI / 2f).toFloat()
+                    val cosA = cos(angleRad)
+                    val sinA = sin(angleRad)
+
+                    val w1 = sin(barPhase * 2f + i * 0.36f)
+                    val w2 = cos(barPhase * 1.4f - i * 0.62f)
+                    val w3 = sin(barPhase + i * 0.18f)
+                    val wave = 0.32f + 0.68f * ((w1 * 0.45f + w2 * 0.35f + w3 * 0.20f) * 0.5f + 0.5f)
+
+                    val len = (maxBarLen * smoothEnergy * wave * vizVisibility)
+                        .coerceIn(0f, maxBarLen.coerceAtLeast(4.dp.toPx()))
+                    if (len < 1f) continue
+
+                    val start = Offset(center.x + cosA * baseBarStart, center.y + sinA * baseBarStart)
+                    val end = Offset(center.x + cosA * (baseBarStart + len), center.y + sinA * (baseBarStart + len))
+
+                    val ratio = (len / maxBarLen.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                    val barColor = androidx.compose.ui.graphics.lerp(primaryBarColor, highlightBarColor, ratio)
+                        .copy(alpha = (0.58f + 0.42f * ratio) * vizVisibility)
+
+                    drawLine(
+                        color = barColor,
+                        start = start,
+                        end = end,
+                        strokeWidth = strokeW,
+                        cap = StrokeCap.Round
+                    )
+                }
+            }
+        }
+
+        // Soft layered artwork-tinted halo shadow beneath the circular cover
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize(0.84f)
+                .graphicsLayer {
+                    scaleX = artScale
+                    scaleY = artScale
+                }
+        ) {
+            val center = Offset(size.width / 2f, size.height / 2f + 6.dp.toPx())
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        Color.Black.copy(alpha = if (palette.isLight) 0.28f else 0.55f),
+                        artworkShadow.copy(alpha = if (palette.isLight) 0.22f else 0.36f),
+                        Color.Transparent
+                    ),
+                    center = center,
+                    radius = size.minDimension * 0.50f
+                ),
+                radius = size.minDimension * 0.50f,
+                center = center
+            )
+        }
+
+        // Stationary circular album cover with elevation shadow (NO rotation)
+        Box(
+            modifier = Modifier
+                .fillMaxSize(0.68f)
+                .graphicsLayer {
+                    scaleX = artScale
+                    scaleY = artScale
+                }
+                .shadow(
+                    elevation = if (isPlaying) 28.dp else 18.dp,
+                    shape = CircleShape,
+                    ambientColor = artworkShadow.copy(alpha = 0.65f),
+                    spotColor = artworkShadow.copy(alpha = 0.72f)
+                )
+                .clip(CircleShape)
+                .border(
+                    width = 2.dp,
+                    brush = palette.cardBorderBrush(if (audioModEnabled) artworkPrimary else null),
+                    shape = CircleShape
+                )
+        ) {
+            TempoArtwork(
+                artUri = artUri,
+                contentDescription = contentDescription,
+                cornerRadius = 999.dp,
+                modifier = Modifier.fillMaxSize()
+            )
+            // Subtle glass specular rim sheen overlay
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                drawCircle(
+                    brush = Brush.linearGradient(
+                        colors = listOf(Color.White.copy(alpha = 0.16f), Color.Transparent, Color.Black.copy(alpha = 0.14f)),
+                        start = Offset.Zero,
+                        end = Offset(size.width, size.height)
+                    )
+                )
+            }
+        }
+    }
+}

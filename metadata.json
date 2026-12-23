@@ -1,0 +1,6 @@
+{
+  "name": "Tempo",
+  "description": "Offline-first Android music and video player with crossfade, gapless playback, live Audio Mod studio, custom .tempmod presets, and fluid animations.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,760 @@
+package com.example.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import com.example.data.model.RepeatMode
+import com.example.data.model.Track
+import com.example.data.model.formatDuration
+import com.example.playback.PlaybackSnapshot
+import com.example.ui.components.AmbientMeshBackdrop
+import com.example.ui.components.AnimatedEqualizerBars
+import com.example.ui.components.TempoArtwork
+import com.example.ui.components.TempoLiquidScrubber
+import com.example.ui.components.TempoRadialArtworkVisualizer
+import com.example.ui.components.TempoStatusBadge
+import com.example.ui.icons.TempoIcons
+import com.example.ui.motion.LocalMotionConfig
+import com.example.ui.motion.tempoPressScale
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.layout.ContentScale
+import com.example.ui.theme.LocalTempoPalette
+import com.example.ui.theme.MonoBadgeStyle
+import kotlin.math.roundToInt
+
+/**
+ * Floating frosted Mini Player pill anchored cleanly above the bottom navigation bar.
+ */
+@Composable
+fun MiniPlayerBar(
+    track: Track,
+    playback: PlaybackSnapshot,
+    audioModName: String?,
+    onExpand: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSkipNext: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalTempoPalette.current
+    val motion = LocalMotionConfig.current
+    val haptics = LocalHapticFeedback.current
+    val progress = if (playback.durationMs > 0L) {
+        (playback.positionMs.toFloat() / playback.durationMs.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+
+    val accentBorder = when {
+        playback.isCrossfading -> palette.secondary
+        audioModName != null -> palette.primary
+        else -> null
+    }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = palette.glassBar,
+        border = BorderStroke(1.dp, palette.cardBorderBrush(accentBorder)),
+        shadowElevation = if (motion.enableSpringPhysics) 10.dp else 0.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .tempoPressScale(targetScale = 0.98f)
+            .clip(RoundedCornerShape(18.dp))
+            .clickable {
+                motion.tick(haptics)
+                onExpand()
+            }
+            .testTag("mini_player_bar")
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    TempoArtwork(
+                        artUri = track.albumArtUri,
+                        contentDescription = "${track.title} artwork",
+                        cornerRadius = 11.dp,
+                        modifier = Modifier.size(44.dp)
+                    )
+                    if (playback.isPlaying) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(Color.Black.copy(alpha = 0.45f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            AnimatedEqualizerBars(isPlaying = true, color = palette.primaryHighlight)
+                        }
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = track.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = palette.inkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = if (playback.isCrossfading) "Crossfading..." else track.artist,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (playback.isCrossfading) palette.secondary else palette.inkSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (audioModName != null && !playback.isCrossfading) {
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "• $audioModName",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.primary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+                IconButton(
+                    onClick = {
+                        motion.tick(haptics)
+                        onTogglePlayPause()
+                    },
+                    modifier = Modifier.testTag("mini_play_pause_button")
+                ) {
+                    Icon(
+                        imageVector = if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (playback.isPlaying) "Pause" else "Play",
+                        tint = palette.inkPrimary,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        motion.tick(haptics)
+                        onSkipNext()
+                    },
+                    modifier = Modifier.testTag("mini_next_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SkipNext,
+                        contentDescription = "Next track",
+                        tint = palette.inkPrimary,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+            }
+
+            // Slim progress line hugging the bottom rim
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp)
+                    .background(palette.inkPrimary.copy(alpha = 0.08f))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(progress)
+                        .height(2.dp)
+                        .background(if (playback.isCrossfading) palette.secondary else palette.primary)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Full-screen Apple Music-style Now Playing experience with breathing artwork,
+ * drifting ambient color mesh, swipe-down rubber-band dismissal, horizontal
+ * swipe track skipping, liquid scrub bar, and Audio Mod studio trigger.
+ */
+@Composable
+fun NowPlayingScreen(
+    track: Track,
+    playback: PlaybackSnapshot,
+    audioModEnabled: Boolean,
+    audioModLabel: String,
+    crossfadeSeconds: Int,
+    onCollapse: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onSkipNext: () -> Unit,
+    onSkipPrevious: () -> Unit,
+    onToggleShuffle: () -> Unit,
+    onCycleRepeat: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onOpenAudioMod: () -> Unit,
+    onOpenQueue: () -> Unit,
+    onOpenSleepTimer: () -> Unit
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val palette = LocalTempoPalette.current
+    val motion = LocalMotionConfig.current
+    val haptics = LocalHapticFeedback.current
+
+    var artPalette by androidx.compose.runtime.remember(track.id) {
+        androidx.compose.runtime.mutableStateOf(
+            com.example.ui.theme.ArtworkColorExtractor.fallback(palette.primary, palette.secondary)
+        )
+    }
+    androidx.compose.runtime.LaunchedEffect(track.albumArtUri, palette.primary, palette.secondary) {
+        artPalette = com.example.ui.theme.ArtworkColorExtractor.extract(
+            context = context,
+            artUri = track.albumArtUri,
+            fallbackPrimary = palette.primary,
+            fallbackSecondary = palette.secondary
+        )
+    }
+    val smoothArtPrimary by animateColorAsState(targetValue = artPalette.primary, label = "art_primary")
+    val smoothArtSecondary by animateColorAsState(targetValue = artPalette.secondary, label = "art_secondary")
+    val smoothArtShadow by animateColorAsState(targetValue = artPalette.shadow, label = "art_shadow")
+    val smoothBgTop by animateColorAsState(targetValue = artPalette.backdropTop, label = "art_bg_top")
+    val smoothBgBottom by animateColorAsState(targetValue = artPalette.backdropBottom, label = "art_bg_bottom")
+
+    var dragY by remember { mutableFloatStateOf(0f) }
+    val animatedDragY by animateFloatAsState(
+        targetValue = dragY,
+        animationSpec = motion.sheetSpec(),
+        label = "np_drag_y"
+    )
+    var artSwipeX by remember { mutableFloatStateOf(0f) }
+    val animatedArtSwipeX by animateFloatAsState(
+        targetValue = artSwipeX,
+        animationSpec = motion.artworkSpec(),
+        label = "art_swipe_x"
+    )
+
+    val favTint by animateColorAsState(
+        targetValue = if (track.isFavorite) smoothArtPrimary else palette.inkSecondary,
+        label = "fav_tint"
+    )
+
+    BackHandler { onCollapse() }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .offset { IntOffset(0, animatedDragY.roundToInt().coerceAtLeast(0)) }
+            .pointerInput(Unit) {
+                detectVerticalDragGestures(
+                    onDragEnd = {
+                        if (dragY > 180f) {
+                            onCollapse()
+                        }
+                        dragY = 0f
+                    },
+                    onDragCancel = { dragY = 0f },
+                    onVerticalDrag = { _, dragAmount ->
+                        val next = dragY + dragAmount
+                        dragY = if (next >= 0f) next else next * 0.15f // Rubber band up
+                    }
+                )
+            }
+    ) {
+        // Full-bleed artwork-derived gradient base (replaces hardcoded glass lilac backdrop)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = if (palette.isLight) {
+                            listOf(
+                                androidx.compose.ui.graphics.lerp(smoothArtPrimary, Color.White, 0.72f),
+                                androidx.compose.ui.graphics.lerp(smoothArtSecondary, Color.White, 0.80f),
+                                palette.background
+                            )
+                        } else {
+                            listOf(smoothBgTop, smoothBgBottom, Color(0xFF0A0A10))
+                        }
+                    )
+                )
+        )
+
+        // Real blurred album artwork of the currently playing track (Android 9+ compatible)
+        artPalette.blurredBackdrop?.let { blurred ->
+            Image(
+                bitmap = blurred,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                alpha = if (palette.isLight) 0.34f else if (palette.isLiquidGlass) 0.72f else 0.56f,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        // Readability veil tinted softly by the artwork palette so text stays crisp
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = if (palette.isLight) {
+                            listOf(
+                                Color.White.copy(alpha = 0.28f),
+                                Color.White.copy(alpha = 0.42f),
+                                Color.White.copy(alpha = 0.76f)
+                            )
+                        } else if (palette.isLiquidGlass) {
+                            listOf(
+                                Color.Black.copy(alpha = 0.16f),
+                                Color.Black.copy(alpha = 0.28f),
+                                Color.Black.copy(alpha = 0.52f)
+                            )
+                        } else {
+                            listOf(
+                                Color.Black.copy(alpha = 0.26f),
+                                Color.Black.copy(alpha = 0.38f),
+                                Color.Black.copy(alpha = 0.68f)
+                            )
+                        }
+                    )
+                )
+        )
+
+        // Stationary ambient artwork-derived color blob glowing directly behind the circular cover
+        AmbientMeshBackdrop(
+            isPlaying = playback.isPlaying,
+            primaryGlow = smoothArtPrimary,
+            secondaryGlow = if (playback.isCrossfading) palette.secondary else smoothArtSecondary,
+            modifier = Modifier.fillMaxSize()
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 560.dp)
+                .align(Alignment.Center)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            // Grabber handle
+            Box(
+                modifier = Modifier
+                    .width(42.dp)
+                    .height(5.dp)
+                    .clip(CircleShape)
+                    .background(palette.inkPrimary.copy(alpha = 0.25f))
+            )
+
+            // Top Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                IconButton(
+                    onClick = onCollapse,
+                    modifier = Modifier.testTag("now_playing_collapse_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = "Collapse player",
+                        tint = palette.inkPrimary,
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = if (playback.isCrossfading) "BLENDING DECKS" else "NOW PLAYING",
+                        style = MonoBadgeStyle,
+                        color = if (playback.isCrossfading) palette.secondary else palette.inkMuted
+                    )
+                    if (audioModEnabled) {
+                        Text(
+                            text = audioModLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.primary
+                        )
+                    } else if (crossfadeSeconds > 0) {
+                        Text(
+                            text = "Crossfade ${crossfadeSeconds}s",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.inkSecondary
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = {
+                        motion.tick(haptics)
+                        onToggleFavorite()
+                    },
+                    modifier = Modifier.testTag("now_playing_fav_button")
+                ) {
+                    Icon(
+                        imageVector = if (track.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        contentDescription = "Toggle favorite",
+                        tint = favTint,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+
+            Spacer(Modifier.weight(0.5f))
+
+            // Circular Artwork with live Radial Bar Visualizer & swipe-to-skip gesture
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1f)
+                    .pointerInput(track.id) {
+                        detectHorizontalDragGestures(
+                            onDragEnd = {
+                                when {
+                                    artSwipeX < -120f -> {
+                                        motion.tick(haptics)
+                                        onSkipNext()
+                                    }
+                                    artSwipeX > 120f -> {
+                                        motion.tick(haptics)
+                                        onSkipPrevious()
+                                    }
+                                }
+                                artSwipeX = 0f
+                            },
+                            onDragCancel = { artSwipeX = 0f },
+                            onHorizontalDrag = { _, delta ->
+                                artSwipeX = (artSwipeX + delta).coerceIn(-180f, 180f)
+                            }
+                        )
+                    }
+                    .graphicsLayer {
+                        translationX = animatedArtSwipeX * 0.45f
+                        rotationZ = if (motion.enableSpringPhysics) animatedArtSwipeX * 0.02f else 0f
+                        alpha = 1f - (kotlin.math.abs(animatedArtSwipeX) / 520f).coerceIn(0f, 0.35f)
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                TempoRadialArtworkVisualizer(
+                    artUri = track.albumArtUri,
+                    contentDescription = "${track.title} cover art",
+                    isPlaying = playback.isPlaying,
+                    audioEnergy = playback.audioEnergy,
+                    audioModEnabled = audioModEnabled,
+                    isCrossfading = playback.isCrossfading,
+                    artworkPrimary = smoothArtPrimary,
+                    artworkSecondary = smoothArtSecondary,
+                    artworkShadow = smoothArtShadow,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            Spacer(Modifier.weight(0.6f))
+
+            // Crossfade pill animation
+            AnimatedVisibility(
+                visible = playback.isCrossfading,
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                TempoStatusBadge(
+                    label = "Equal-Power Crossfade ${(playback.crossfadeProgress * 100).roundToInt()}%",
+                    accentColor = palette.secondary,
+                    containerColor = palette.secondaryContainer,
+                    modifier = Modifier.padding(bottom = 10.dp)
+                )
+            }
+
+            // Track Info
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.Start
+            ) {
+                Text(
+                    text = track.title,
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = palette.inkPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "${track.artist} — ${track.album}",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = palette.inkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            // Liquid scrub bar
+            TempoLiquidScrubber(
+                positionMs = playback.positionMs,
+                durationMs = playback.durationMs,
+                onSeek = onSeek,
+                activeColor = if (palette.isLiquidGlass) Color.White else smoothArtPrimary
+            )
+
+            Spacer(Modifier.height(14.dp))
+
+            // Primary Transport Controls
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = {
+                        motion.tick(haptics)
+                        onToggleShuffle()
+                    },
+                    modifier = Modifier.testTag("np_shuffle_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Shuffle,
+                        contentDescription = "Shuffle",
+                        tint = if (playback.shuffleEnabled) palette.primary else palette.inkSecondary,
+                        modifier = Modifier.size(23.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = {
+                        motion.tick(haptics)
+                        onSkipPrevious()
+                    },
+                    modifier = Modifier
+                        .size(56.dp)
+                        .testTag("np_prev_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SkipPrevious,
+                        contentDescription = "Previous track",
+                        tint = palette.inkPrimary,
+                        modifier = Modifier.size(36.dp)
+                    )
+                }
+
+                Surface(
+                    shape = CircleShape,
+                    color = palette.primary,
+                    shadowElevation = if (motion.enableSpringPhysics) 14.dp else 0.dp,
+                    modifier = Modifier
+                        .size(72.dp)
+                        .tempoPressScale(targetScale = 0.92f)
+                        .clip(CircleShape)
+                        .clickable {
+                            motion.confirm(haptics)
+                            onTogglePlayPause()
+                        }
+                        .testTag("np_play_pause_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (playback.isPlaying) "Pause" else "Play",
+                            tint = palette.onPrimary,
+                            modifier = Modifier.size(38.dp)
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = {
+                        motion.tick(haptics)
+                        onSkipNext()
+                    },
+                    modifier = Modifier
+                        .size(56.dp)
+                        .testTag("np_next_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SkipNext,
+                        contentDescription = "Next track",
+                        tint = palette.inkPrimary,
+                        modifier = Modifier.size(36.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = {
+                        motion.tick(haptics)
+                        onCycleRepeat()
+                    },
+                    modifier = Modifier.testTag("np_repeat_button")
+                ) {
+                    Icon(
+                        imageVector = if (playback.repeatMode == RepeatMode.ONE) {
+                            Icons.Rounded.RepeatOne
+                        } else Icons.Rounded.Repeat,
+                        contentDescription = "Repeat mode",
+                        tint = if (playback.repeatMode != RepeatMode.OFF) palette.primary else palette.inkSecondary,
+                        modifier = Modifier.size(23.dp)
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(22.dp))
+
+            // Bottom Studio Action Bar: Audio Mod / Sleep Timer / Up Next Queue
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = if (palette.isLiquidGlass) palette.surface else palette.surfaceHigh.copy(alpha = 0.72f),
+                border = BorderStroke(1.dp, palette.cardBorderBrush()),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    StudioPillAction(
+                        icon = TempoIcons.AudioModWave,
+                        label = if (audioModEnabled) audioModLabel else "Audio Mod",
+                        active = audioModEnabled,
+                        onClick = onOpenAudioMod,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("np_audio_mod_button")
+                    )
+
+                    val timerActive = playback.sleepTimerRemainingMs != null || playback.sleepTimerEndOfTrack
+                    val timerLabel = when {
+                        playback.sleepTimerEndOfTrack -> "Track end"
+                        playback.sleepTimerRemainingMs != null -> formatDuration(playback.sleepTimerRemainingMs)
+                        else -> "Sleep"
+                    }
+                    StudioPillAction(
+                        icon = Icons.Rounded.Bedtime,
+                        label = timerLabel,
+                        active = timerActive,
+                        onClick = onOpenSleepTimer,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("np_sleep_timer_button")
+                    )
+
+                    StudioPillAction(
+                        icon = Icons.Rounded.QueueMusic,
+                        label = "Up Next",
+                        active = false,
+                        onClick = onOpenQueue,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("np_queue_button")
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+private fun StudioPillAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalTempoPalette.current
+    val bg by animateColorAsState(
+        targetValue = if (active) palette.primaryContainer else Color.Transparent,
+        label = "studio_pill_bg"
+    )
+    Row(
+        modifier = modifier
+            .height(48.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(bg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = if (active) palette.primary else palette.inkSecondary,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+            ),
+            color = if (active) palette.primary else palette.inkSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
