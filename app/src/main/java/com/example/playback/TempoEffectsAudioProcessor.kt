@@ -78,7 +78,7 @@ class TempoEffectsAudioProcessor(
     }
 
     override fun isActive(): Boolean {
-        return inputAudioFormat.encoding == C.ENCODING_PCM_16BIT
+        return super.isActive() && inputAudioFormat.encoding == C.ENCODING_PCM_16BIT
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {

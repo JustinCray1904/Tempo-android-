@@ -15,7 +15,7 @@ import androidx.room.RoomDatabase
         ImportedAudioEntity::class
     ],
     version = 1,
-    exportSchema = false
+    exportSchema = true
 )
 abstract class TempoDatabase : RoomDatabase() {
     abstract fun tempoDao(): TempoDao

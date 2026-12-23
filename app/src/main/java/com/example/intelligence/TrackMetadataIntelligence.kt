@@ -2,6 +2,7 @@ package com.example.intelligence
 
 import androidx.compose.runtime.Immutable
 import com.example.data.model.Track
+import java.text.Normalizer
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
@@ -72,7 +73,7 @@ object TrackMetadataIntelligence {
         RegexOption.IGNORE_CASE
     )
     private val MULTI_SPACE_REGEX = Regex("\\s{2,}")
-    private val NON_ALNUM_REGEX = Regex("[^a-z0-9\\s]")
+    private val NON_ALNUM_REGEX = Regex("[^\\p{L}\\p{N}\\s]")
     private val KEY_HINT_REGEX = Regex("\\b[a-g][#b]?\\s*(min|maj)\\b", RegexOption.IGNORE_CASE)
     private val BPM_HINT_REGEX = Regex("\\b([6-9]\\d|1\\d\\d|200)\\s*(bpm|[a-g][#b]?\\s*(min|maj|m))\\b", RegexOption.IGNORE_CASE)
 
@@ -195,8 +196,7 @@ object TrackMetadataIntelligence {
     fun remixRootKey(title: String): String {
         val clean = cleanDisplayTitle(title)
         val stripped = EDITION_MODIFIER_REGEX.replace(clean, " ")
-        val alnum = NON_ALNUM_REGEX.replace(stripped.lowercase(Locale.ROOT), " ")
-        return MULTI_SPACE_REGEX.replace(alnum, " ").trim()
+        return normalizeKey(stripped)
     }
 
     /**
@@ -316,8 +316,12 @@ object TrackMetadataIntelligence {
                 mood = mood,
                 quality = qualityScore(raw)
             )
-            // Group by exact artist::title key in O(1); split only if duration differs > 4.5s
-            val mapKey = "$artistKey::$titleKey"
+            // Group by exact artist::title key in O(1); NEVER collapse empty keys together!
+            val mapKey = if (titleKey.isBlank()) {
+                "__unique__::${raw.uri}"
+            } else {
+                "$artistKey::$titleKey"
+            }
             dupMap.getOrPut(mapKey) { mutableListOf() }.add(entry)
         }
 
@@ -464,7 +468,8 @@ object TrackMetadataIntelligence {
     }
 
     private fun normalizeKey(raw: String): String {
-        val alnum = NON_ALNUM_REGEX.replace(raw.lowercase(Locale.ROOT), " ")
+        val normalized = Normalizer.normalize(raw, Normalizer.Form.NFKC).lowercase(Locale.ROOT)
+        val alnum = NON_ALNUM_REGEX.replace(normalized, " ")
         return MULTI_SPACE_REGEX.replace(alnum, " ").trim()
     }
 }

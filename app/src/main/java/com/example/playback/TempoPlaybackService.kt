@@ -3,13 +3,20 @@ package com.example.playback
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioAttributes as PlatformAudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import androidx.annotation.OptIn
+import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
@@ -22,19 +29,16 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
-import androidx.media3.session.MediaNotification
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
-import com.google.common.collect.ImmutableList
 import com.example.MainActivity
 import com.example.R
 import com.example.data.local.PreferencesRepository
 import com.example.data.model.AudioModParams
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeoutOrNull
 import com.example.data.model.RepeatMode
 import com.example.data.model.Track
 import com.example.data.model.VideoItem
+import com.google.common.collect.ImmutableList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -42,56 +46,145 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Foreground MediaSessionService managing Dual-Deck ExoPlayer instances:
- * - Crossfade OFF (0s): Single active deck delivers native Media3 gapless playback.
- * - Crossfade ON (2..12s): Standby deck preloads next track and blends via equal-power curve.
- * - Music Audio Mod: Real-time PlaybackParameters + in-sink TempoEffectsAudioProcessor.
- * - Video Mode: Automatically bypasses Audio Mod and suppresses crossfade.
+ * - Single source-of-truth queue via [PlaybackQueueCoordinator] (shuffle/unshuffle always match UI).
+ * - Single centralized [AudioFocusRequest] + becoming-noisy handling shared across both decks.
+ * - [ForwardingPlayer] wrapper backing [MediaSession] so notification, lock-screen, Bluetooth,
+ *   and in-app controls behave identically in every mode (gapless, crossfade, shuffle, video).
+ * - Crossfade timer freezes cleanly on pause and cancels cleanly on seek/skip/queue edits.
+ * - Saves music position before video playback and restores it cleanly when leaving video mode.
  */
 @OptIn(UnstableApi::class)
 class TempoPlaybackService : MediaSessionService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val queueCoordinator = PlaybackQueueCoordinator()
 
     private lateinit var deckA: ExoPlayer
     private lateinit var deckB: ExoPlayer
     private lateinit var processorA: TempoEffectsAudioProcessor
     private lateinit var processorB: TempoEffectsAudioProcessor
+    private lateinit var sessionPlayer: SessionRoutingPlayer
+    private lateinit var audioManager: AudioManager
 
     private var activeDeckIsA = true
     private var mediaSession: MediaSession? = null
 
-    private var currentQueue: MutableList<Track> = mutableListOf()
-    private var currentIndex: Int = -1
     private var currentVideo: VideoItem? = null
+    private var videoRepeatOne: Boolean = false
+    private var savedMusicPositionMs: Long = 0L
+    private var savedMusicTrackUri: String? = null
+    private var lastVideoSavedAtMs: Long = 0L
+
     private var audioModParams: AudioModParams = AudioModParams.Neutral
     private var crossfadeSeconds: Int = 0
-    private var shuffleEnabled: Boolean = false
-    private var repeatMode: RepeatMode = RepeatMode.OFF
     private var videoSpeed: Float = 1f
 
+    // Crossfade state (accumulates active elapsed time so pause freezes the fade!)
     private var isCrossfading = false
+    private var crossfadePaused = false
+    private var crossfadeTargetIdx: Int = -1
+    private var crossfadeDurationMs: Long = 0L
+    private var crossfadeElapsedMs: Long = 0L
     private var crossfadeJob: Job? = null
+
     private var positionTickerJob: Job? = null
     private var sleepTimerJob: Job? = null
     private var sleepEndOfTrack = false
     private var sleepGainMultiplier = 1f
-    private var lastReportedTrackUri: String? = null
+    private var duckGainMultiplier = 1f
+
+    // Audio focus state shared across both decks
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var hasAudioFocus = false
+    private var resumeOnFocusGain = false
+    private var noisyReceiverRegistered = false
+
+    // Per-play-instance guard ensuring each skip/end emits exactly one listen outcome & transition
+    private var playInstanceToken: Long = 0L
+    private var lastOutcomeReportedToken: Long = -1L
 
     private val activePlayer: ExoPlayer get() = if (activeDeckIsA) deckA else deckB
     private val standbyPlayer: ExoPlayer get() = if (activeDeckIsA) deckB else deckA
-    private val activeProcessor: TempoEffectsAudioProcessor get() = if (activeDeckIsA) processorA else processorB
     private val standbyProcessor: TempoEffectsAudioProcessor get() = if (activeDeckIsA) processorB else processorA
 
-    private fun trackGainMultiplier(track: Track? = currentQueue.getOrNull(currentIndex)): Float {
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                resumeOnFocusGain = false
+                pausePlaybackInternal()
+            }
+        }
+    }
+
+    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        when (change) {
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                hasAudioFocus = true
+                duckGainMultiplier = 1f
+                refreshActiveVolume()
+                if (resumeOnFocusGain) {
+                    resumeOnFocusGain = false
+                    resumePlaybackInternal()
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                duckGainMultiplier = 0.28f
+                refreshActiveVolume()
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                hasAudioFocus = false
+                val wasPlaying = activePlayer.isPlaying || (isCrossfading && !crossfadePaused)
+                if (wasPlaying) {
+                    resumeOnFocusGain = true
+                    pausePlaybackInternal()
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                hasAudioFocus = false
+                resumeOnFocusGain = false
+                duckGainMultiplier = 1f
+                pausePlaybackInternal()
+            }
+        }
+    }
+
+    private fun requestAudioFocusForPlayback(): Boolean {
+        if (hasAudioFocus) return true
+        val req = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(
+                PlatformAudioAttributes.Builder()
+                    .setUsage(PlatformAudioAttributes.USAGE_MEDIA)
+                    .setContentType(PlatformAudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+            )
+            .setAcceptsDelayedFocusGain(true)
+            .setWillPauseWhenDucked(false)
+            .setOnAudioFocusChangeListener(audioFocusListener)
+            .build()
+            .also { audioFocusRequest = it }
+
+        val res = audioManager.requestAudioFocus(req)
+        hasAudioFocus = res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        return hasAudioFocus
+    }
+
+    private fun abandonAudioFocus() {
+        audioFocusRequest?.let { runCatching { audioManager.abandonAudioFocusRequest(it) } }
+        hasAudioFocus = false
+    }
+
+    private fun trackGainMultiplier(track: Track? = queueCoordinator.currentTrack): Float {
         if (currentVideo != null || track == null || !PlaybackEngineBridge.loudnessNormalizationEnabled) return 1f
         return PlaybackEngineBridge.trackNormalizationGainProvider?.invoke(track.uri)?.coerceIn(0.5f, 1.0f) ?: 1f
     }
 
-    private fun effectiveVolume(track: Track? = currentQueue.getOrNull(currentIndex)): Float {
-        return (sleepGainMultiplier * trackGainMultiplier(track)).coerceIn(0f, 1f)
+    private fun effectiveVolume(track: Track? = queueCoordinator.currentTrack): Float {
+        return (sleepGainMultiplier * duckGainMultiplier * trackGainMultiplier(track)).coerceIn(0f, 1f)
     }
 
     fun refreshActiveVolume() {
@@ -100,14 +193,15 @@ class TempoPlaybackService : MediaSessionService() {
         }
     }
 
-    private fun reportListenOutcome(isManualSkip: Boolean) {
+    private fun reportListenOutcomeOnce(isManualSkip: Boolean, forceFullDuration: Boolean = false) {
         if (currentVideo != null) return
-        val outgoing = currentQueue.getOrNull(currentIndex) ?: return
-        val pos = activePlayer.currentPosition.coerceAtLeast(0L)
+        if (lastOutcomeReportedToken == playInstanceToken) return
+        val outgoing = queueCoordinator.currentTrack ?: return
         val dur = activePlayer.duration.coerceAtLeast(outgoing.durationMs).coerceAtLeast(0L)
-        if (dur > 0L) {
-            PlaybackEngineBridge.onTrackListenOutcome?.invoke(outgoing.uri, pos, dur, isManualSkip)
-        }
+        if (dur <= 0L) return
+        val pos = if (forceFullDuration) dur else activePlayer.currentPosition.coerceAtLeast(0L)
+        lastOutcomeReportedToken = playInstanceToken
+        PlaybackEngineBridge.onTrackListenOutcome?.invoke(outgoing.uri, pos, dur, isManualSkip)
     }
 
     private fun reportTransition(fromTrack: Track?, toTrack: Track?) {
@@ -115,11 +209,16 @@ class TempoPlaybackService : MediaSessionService() {
         PlaybackEngineBridge.onTrackTransition?.invoke(fromTrack.uri, toTrack.uri)
     }
 
+    private fun bumpPlayToken() {
+        playInstanceToken++
+    }
+
     private val deckAListener = createPlayerListener(isDeckA = true)
     private val deckBListener = createPlayerListener(isDeckA = false)
 
     override fun onCreate() {
         super.onCreate()
+        audioManager = getSystemService(AudioManager::class.java)
         ensureNotificationChannel()
 
         processorA = TempoEffectsAudioProcessor { energy ->
@@ -132,6 +231,12 @@ class TempoPlaybackService : MediaSessionService() {
         deckA = buildDeckPlayer(processorA).also { it.addListener(deckAListener) }
         deckB = buildDeckPlayer(processorB).also { it.addListener(deckBListener) }
 
+        val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+        ContextCompat.registerReceiver(this, noisyReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        noisyReceiverRegistered = true
+
+        sessionPlayer = SessionRoutingPlayer(deckA)
+
         val sessionActivityIntent = PendingIntent.getActivity(
             this,
             0,
@@ -139,7 +244,7 @@ class TempoPlaybackService : MediaSessionService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        mediaSession = MediaSession.Builder(this, deckA)
+        mediaSession = MediaSession.Builder(this, sessionPlayer)
             .setSessionActivity(sessionActivityIntent)
             .build()
 
@@ -185,8 +290,8 @@ class TempoPlaybackService : MediaSessionService() {
         notifProvider.setSmallIcon(R.drawable.ic_tempo_notif_small)
         setMediaNotificationProvider(notifProvider)
 
-        PlaybackEngineBridge.serviceInstance = this
         PlaybackEngineBridge.activePlayerRef = deckA
+        PlaybackEngineBridge.serviceInstance = this
         startPositionTicker()
     }
 
@@ -195,8 +300,7 @@ class TempoPlaybackService : MediaSessionService() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // Always remember last played track & position, then stop playback completely when swiped from Recents
-        val lastTrack = currentQueue.getOrNull(currentIndex)
+        val lastTrack = queueCoordinator.currentTrack
         val lastPos = runCatching { activePlayer.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
         if (currentVideo == null && lastTrack != null) {
             runCatching {
@@ -206,10 +310,14 @@ class TempoPlaybackService : MediaSessionService() {
                     }
                 }
             }
+        } else {
+            currentVideo?.let { vid ->
+                PlaybackEngineBridge.onSaveVideoPosition?.invoke(vid.id, lastPos)
+            }
         }
-        crossfadeJob?.cancel()
+        cancelCrossfade()
         sleepTimerJob?.cancel()
-        isCrossfading = false
+        abandonAudioFocus()
         runCatching {
             deckA.playWhenReady = false
             deckA.pause()
@@ -220,8 +328,7 @@ class TempoPlaybackService : MediaSessionService() {
         }
         runCatching {
             stopForeground(STOP_FOREGROUND_REMOVE)
-            val nm = getSystemService(NotificationManager::class.java)
-            nm?.cancelAll()
+            getSystemService(NotificationManager::class.java)?.cancelAll()
         }
         stopSelf()
     }
@@ -231,6 +338,11 @@ class TempoPlaybackService : MediaSessionService() {
         positionTickerJob?.cancel()
         sleepTimerJob?.cancel()
         serviceScope.cancel()
+        if (noisyReceiverRegistered) {
+            runCatching { unregisterReceiver(noisyReceiver) }
+            noisyReceiverRegistered = false
+        }
+        abandonAudioFocus()
         mediaSession?.run {
             release()
             mediaSession = null
@@ -256,8 +368,6 @@ class TempoPlaybackService : MediaSessionService() {
                 enableFloatOutput: Boolean,
                 enableAudioOutputPlaybackParams: Boolean
             ): AudioSink {
-                // Disable AudioTrack playback params so Sonic consistently handles speed+pitch
-                // and bypasses time-stretching cleanly in Tape mode (speed == pitch).
                 return DefaultAudioSink.Builder(context)
                     .setAudioProcessors(arrayOf(processor))
                     .setEnableFloatOutput(enableFloatOutput)
@@ -266,9 +376,10 @@ class TempoPlaybackService : MediaSessionService() {
             }
         }
 
+        // Centralized audio focus & noisy handling are managed ONCE by the service across both decks!
         return ExoPlayer.Builder(this, renderersFactory)
-            .setAudioAttributes(audioAttributes, true)
-            .setHandleAudioBecomingNoisy(true)
+            .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ false)
+            .setHandleAudioBecomingNoisy(false)
             .build()
     }
 
@@ -281,14 +392,29 @@ class TempoPlaybackService : MediaSessionService() {
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (isDeckA != activeDeckIsA) return
-            if (playbackState == Player.STATE_ENDED && sleepEndOfTrack) {
-                reportListenOutcome(isManualSkip = false)
-                sleepEndOfTrack = false
-                cancelSleepTimer()
-                activePlayer.pause()
-            } else if (playbackState == Player.STATE_ENDED && currentVideo == null && crossfadeSeconds == 0) {
-                reportListenOutcome(isManualSkip = false)
-                handleNaturalTrackEnd()
+            if (playbackState == Player.STATE_ENDED) {
+                if (currentVideo != null) {
+                    if (videoRepeatOne) {
+                        activePlayer.seekTo(0L)
+                        activePlayer.play()
+                    }
+                    syncPlaybackSnapshot()
+                    return
+                }
+                if (sleepEndOfTrack) {
+                    reportListenOutcomeOnce(isManualSkip = false, forceFullDuration = true)
+                    sleepEndOfTrack = false
+                    cancelSleepTimer()
+                    pausePlaybackInternal()
+                    syncPlaybackSnapshot()
+                    return
+                }
+                // Always advance when a track ends and NO active crossfade is currently driving the swap!
+                // Covers crossfade ON with quiet tail, short track, unknown duration, or 1-track repeat-all.
+                if (!isCrossfading) {
+                    reportListenOutcomeOnce(isManualSkip = false, forceFullDuration = true)
+                    handleNaturalTrackEnd()
+                }
             }
             syncPlaybackSnapshot()
         }
@@ -299,34 +425,35 @@ class TempoPlaybackService : MediaSessionService() {
                 syncPlaybackSnapshot()
                 return
             }
-            val prevTrack = currentQueue.getOrNull(currentIndex)
-            if (sleepEndOfTrack && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
-                sleepEndOfTrack = false
-                activePlayer.pause()
-                PlaybackEngineBridge.updateState {
-                    it.copy(sleepTimerEndOfTrack = false, sleepTimerRemainingMs = null)
+            if (crossfadeSeconds == 0 && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                val prevTrack = queueCoordinator.currentTrack
+                if (sleepEndOfTrack) {
+                    reportListenOutcomeOnce(isManualSkip = false, forceFullDuration = true)
+                    sleepEndOfTrack = false
+                    pausePlaybackInternal()
+                    PlaybackEngineBridge.updateState {
+                        it.copy(sleepTimerEndOfTrack = false, sleepTimerRemainingMs = null)
+                    }
+                    syncPlaybackSnapshot()
+                    return
                 }
-            }
-            val playerIdx = activePlayer.currentMediaItemIndex
-            if (playerIdx in currentQueue.indices && crossfadeSeconds == 0) {
-                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && prevTrack != null) {
-                    PlaybackEngineBridge.onTrackListenOutcome?.invoke(
-                        prevTrack.uri, prevTrack.durationMs, prevTrack.durationMs, false
-                    )
-                }
-                currentIndex = playerIdx
-                val nextTrack = currentQueue.getOrNull(currentIndex)
-                if (prevTrack != null && nextTrack != null && prevTrack.uri != nextTrack.uri) {
+                val playerIdx = activePlayer.currentMediaItemIndex
+                if (playerIdx in 0 until queueCoordinator.size && playerIdx != queueCoordinator.currentIndex) {
+                    reportListenOutcomeOnce(isManualSkip = false, forceFullDuration = true)
+                    queueCoordinator.jumpTo(playerIdx)
+                    bumpPlayToken()
+                    val nextTrack = queueCoordinator.currentTrack
                     reportTransition(prevTrack, nextTrack)
+                    activePlayer.volume = effectiveVolume(nextTrack)
                 }
-                activePlayer.volume = effectiveVolume(nextTrack)
             }
             syncPlaybackSnapshot()
         }
 
         override fun onPlayerError(error: PlaybackException) {
             if (isDeckA != activeDeckIsA) return
-            val label = currentVideo?.title ?: currentQueue.getOrNull(currentIndex)?.title ?: "media"
+            cancelCrossfade()
+            val label = currentVideo?.title ?: queueCoordinator.currentTrack?.title ?: "media"
             PlaybackEngineBridge.updateState {
                 it.copy(
                     isPlaying = false,
@@ -337,67 +464,116 @@ class TempoPlaybackService : MediaSessionService() {
         }
     }
 
-    fun playTracks(tracks: List<Track>, startIndex: Int, autoPlay: Boolean = true) {
+    fun playTracks(tracks: List<Track>, startIndex: Int, autoPlay: Boolean = true, initialPositionMs: Long = 0L) {
         if (tracks.isEmpty()) return
-        val prevTrack = currentQueue.getOrNull(currentIndex)
+        val prevTrack = queueCoordinator.currentTrack
         cancelCrossfade()
         currentVideo = null
-        currentQueue = tracks.toMutableList()
-        currentIndex = startIndex.coerceIn(0, tracks.lastIndex)
-        val newTrack = currentQueue[currentIndex]
-        if (prevTrack != null && prevTrack.uri != newTrack.uri && lastReportedTrackUri != newTrack.uri) {
+        savedMusicTrackUri = null
+        savedMusicPositionMs = 0L
+
+        queueCoordinator.setQueue(
+            tracks = tracks,
+            startIndex = startIndex,
+            shuffle = queueCoordinator.shuffleEnabled,
+            repeat = queueCoordinator.repeatMode
+        )
+        val newTrack = queueCoordinator.currentTrack ?: return
+        if (prevTrack != null && prevTrack.uri != newTrack.uri) {
             reportTransition(prevTrack, newTrack)
         }
-        lastReportedTrackUri = newTrack.uri
+        bumpPlayToken()
 
         processorA.setVideoBypass(false)
         processorB.setVideoBypass(false)
         applyAudioModToDecks()
 
+        val startPos = initialPositionMs.coerceAtLeast(0L)
         val player = activePlayer
         standbyPlayer.stop()
         standbyPlayer.clearMediaItems()
 
         if (crossfadeSeconds > 0) {
-            // Single-item queue on active deck so dual-deck crossfade drives transitions cleanly
-            player.setMediaItem(newTrack.toMediaItem())
-            player.repeatMode = if (repeatMode == RepeatMode.ONE) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+            player.setMediaItem(newTrack.toMediaItem(), startPos)
+            player.repeatMode = if (queueCoordinator.repeatMode == RepeatMode.ONE) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         } else {
-            // Full playlist on active deck for native Media3 gapless playback
-            player.setMediaItems(currentQueue.map { it.toMediaItem() }, currentIndex, 0L)
-            player.shuffleModeEnabled = shuffleEnabled
-            player.repeatMode = repeatMode.toPlayerRepeatMode()
+            player.setMediaItems(
+                queueCoordinator.activeQueue.map { it.toMediaItem() },
+                queueCoordinator.currentIndex,
+                startPos
+            )
+            // Coordinator owns shuffle order; ExoPlayer always plays sequentially!
+            player.shuffleModeEnabled = false
+            player.repeatMode = queueCoordinator.repeatMode.toPlayerRepeatMode()
         }
         player.volume = effectiveVolume(newTrack)
         player.prepare()
-        player.playWhenReady = autoPlay
+        if (autoPlay && requestAudioFocusForPlayback()) {
+            player.playWhenReady = true
+        } else {
+            player.playWhenReady = false
+        }
         rebindSession(player)
-        syncPlaybackSnapshot()
+        PlaybackEngineBridge.updatePosition(startPos)
+        syncPlaybackSnapshot(posMs = startPos)
     }
 
     fun playVideo(video: VideoItem, resumeFromLast: Boolean) {
+        // Save current music track & exact position before switching into video mode
+        if (currentVideo == null) {
+            queueCoordinator.currentTrack?.let { cur ->
+                savedMusicTrackUri = cur.uri
+                savedMusicPositionMs = activePlayer.currentPosition.coerceAtLeast(0L)
+            }
+        } else {
+            currentVideo?.let { prevVid ->
+                PlaybackEngineBridge.onSaveVideoPosition?.invoke(
+                    prevVid.id,
+                    activePlayer.currentPosition.coerceAtLeast(0L)
+                )
+            }
+        }
+
         cancelCrossfade()
         standbyPlayer.stop()
         standbyPlayer.clearMediaItems()
 
         currentVideo = video
+        lastVideoSavedAtMs = System.currentTimeMillis()
         processorA.setVideoBypass(true)
         processorB.setVideoBypass(true)
 
         val player = activePlayer
         player.playbackParameters = PlaybackParameters(videoSpeed, 1f)
         player.setMediaItem(video.toMediaItem())
-        player.repeatMode = Player.REPEAT_MODE_OFF
+        player.repeatMode = if (videoRepeatOne) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         player.shuffleModeEnabled = false
-        player.volume = sleepGainMultiplier
+        player.volume = (sleepGainMultiplier * duckGainMultiplier).coerceIn(0f, 1f)
         val seekStart = if (resumeFromLast && video.lastPositionMs > 2_000L &&
             (video.durationMs == 0L || video.lastPositionMs < video.durationMs - 3_000L)
         ) video.lastPositionMs else 0L
         player.seekTo(seekStart)
         player.prepare()
-        player.playWhenReady = true
+        player.playWhenReady = requestAudioFocusForPlayback()
         rebindSession(player)
-        syncPlaybackSnapshot()
+        PlaybackEngineBridge.updatePosition(seekStart)
+        syncPlaybackSnapshot(posMs = seekStart)
+    }
+
+    fun pauseVideoIfPlaying() {
+        if (currentVideo != null && activePlayer.isPlaying) {
+            val vid = currentVideo!!
+            PlaybackEngineBridge.onSaveVideoPosition?.invoke(vid.id, activePlayer.currentPosition.coerceAtLeast(0L))
+            activePlayer.pause()
+            syncPlaybackSnapshot()
+        }
+    }
+
+    fun setVideoRepeatOne(enabled: Boolean) {
+        videoRepeatOne = enabled
+        if (currentVideo != null) {
+            activePlayer.repeatMode = if (enabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        }
     }
 
     fun exitVideoMode(savePosition: (String, Long) -> Unit) {
@@ -405,28 +581,58 @@ class TempoPlaybackService : MediaSessionService() {
         savePosition(video.id, activePlayer.currentPosition.coerceAtLeast(0L))
         activePlayer.pause()
         currentVideo = null
+        videoRepeatOne = false
         processorA.setVideoBypass(false)
         processorB.setVideoBypass(false)
         applyAudioModToDecks()
-        if (currentQueue.isNotEmpty() && currentIndex in currentQueue.indices) {
-            playTracks(currentQueue.toList(), currentIndex, autoPlay = false)
+
+        val savedUri = savedMusicTrackUri
+        val savedPos = savedMusicPositionMs
+        savedMusicTrackUri = null
+        savedMusicPositionMs = 0L
+
+        if (!queueCoordinator.isEmpty) {
+            val restoreIdx = if (savedUri != null) {
+                queueCoordinator.activeQueue.indexOfFirst { it.uri == savedUri }
+                    .takeIf { it >= 0 } ?: queueCoordinator.currentIndex
+            } else {
+                queueCoordinator.currentIndex
+            }.coerceIn(0, queueCoordinator.size - 1)
+            playTracks(queueCoordinator.activeQueue, restoreIdx, autoPlay = false, initialPositionMs = savedPos)
         } else {
             activePlayer.clearMediaItems()
-            syncPlaybackSnapshot()
+            PlaybackEngineBridge.updatePosition(0L)
+            syncPlaybackSnapshot(posMs = 0L)
         }
     }
 
     fun togglePlayPause() {
-        val player = activePlayer
-        if (player.isPlaying) {
-            player.pause()
+        if (activePlayer.isPlaying || (isCrossfading && !crossfadePaused)) {
+            pausePlaybackInternal()
         } else {
-            if (player.playbackState == Player.STATE_ENDED) {
-                player.seekTo(0L)
-            }
-            player.play()
+            resumePlaybackInternal()
         }
         syncPlaybackSnapshot()
+    }
+
+    private fun pausePlaybackInternal() {
+        activePlayer.pause()
+        if (isCrossfading) {
+            crossfadePaused = true
+            standbyPlayer.pause()
+        }
+    }
+
+    private fun resumePlaybackInternal() {
+        if (!requestAudioFocusForPlayback()) return
+        if (activePlayer.playbackState == Player.STATE_ENDED) {
+            activePlayer.seekTo(0L)
+        }
+        activePlayer.play()
+        if (isCrossfading && crossfadePaused) {
+            crossfadePaused = false
+            standbyPlayer.play()
+        }
     }
 
     fun seekTo(positionMs: Long) {
@@ -435,7 +641,8 @@ class TempoPlaybackService : MediaSessionService() {
         val target = if (duration > 0L) positionMs.coerceIn(0L, duration) else positionMs.coerceAtLeast(0L)
         activePlayer.seekTo(target)
         activePlayer.volume = effectiveVolume()
-        syncPlaybackSnapshot()
+        PlaybackEngineBridge.updatePosition(target)
+        syncPlaybackSnapshot(posMs = target)
     }
 
     fun seekRelative(deltaMs: Long) {
@@ -443,131 +650,164 @@ class TempoPlaybackService : MediaSessionService() {
     }
 
     fun skipNext() {
-        if (currentVideo != null || currentQueue.isEmpty()) return
-        val outgoing = currentQueue.getOrNull(currentIndex)
-        reportListenOutcome(isManualSkip = true)
+        if (currentVideo != null || queueCoordinator.isEmpty) return
+        val outgoing = queueCoordinator.currentTrack
+        reportListenOutcomeOnce(isManualSkip = true)
         cancelCrossfade()
-        if (crossfadeSeconds == 0 && activePlayer.hasNextMediaItem()) {
-            activePlayer.seekToNextMediaItem()
-            activePlayer.play()
-            currentIndex = activePlayer.currentMediaItemIndex.coerceIn(0, currentQueue.lastIndex)
-            val incoming = currentQueue.getOrNull(currentIndex)
-            reportTransition(outgoing, incoming)
+
+        val nextIdx = queueCoordinator.resolveSkipNextIndex() ?: return
+        val incoming = queueCoordinator.activeQueue.getOrNull(nextIdx)
+        reportTransition(outgoing, incoming)
+        queueCoordinator.jumpTo(nextIdx)
+        bumpPlayToken()
+
+        if (crossfadeSeconds == 0 && activePlayer.mediaItemCount == queueCoordinator.size) {
+            activePlayer.seekTo(nextIdx, 0L)
+            if (requestAudioFocusForPlayback()) activePlayer.play()
             activePlayer.volume = effectiveVolume(incoming)
-            syncPlaybackSnapshot()
-            return
+            PlaybackEngineBridge.updatePosition(0L)
+            syncPlaybackSnapshot(posMs = 0L)
+        } else {
+            loadSingleTrackOnActiveDeck(nextIdx, autoPlay = true)
         }
-        val nextIdx = computeNextIndex() ?: return
-        reportTransition(outgoing, currentQueue.getOrNull(nextIdx))
-        loadSingleTrackOnActiveDeck(nextIdx, autoPlay = true)
     }
 
     fun skipPrevious() {
-        if (currentVideo != null || currentQueue.isEmpty()) return
+        if (currentVideo != null || queueCoordinator.isEmpty) return
         if (activePlayer.currentPosition > 3_500L) {
             seekTo(0L)
             return
         }
         cancelCrossfade()
-        if (crossfadeSeconds == 0 && activePlayer.hasPreviousMediaItem()) {
-            activePlayer.seekToPreviousMediaItem()
-            activePlayer.play()
-            currentIndex = activePlayer.currentMediaItemIndex.coerceIn(0, currentQueue.lastIndex)
-            activePlayer.volume = effectiveVolume()
-            syncPlaybackSnapshot()
-            return
+        val prevIdx = queueCoordinator.resolveSkipPreviousIndex() ?: return
+        queueCoordinator.jumpTo(prevIdx)
+        bumpPlayToken()
+
+        if (crossfadeSeconds == 0 && activePlayer.mediaItemCount == queueCoordinator.size) {
+            activePlayer.seekTo(prevIdx, 0L)
+            if (requestAudioFocusForPlayback()) activePlayer.play()
+            activePlayer.volume = effectiveVolume(queueCoordinator.currentTrack)
+            PlaybackEngineBridge.updatePosition(0L)
+            syncPlaybackSnapshot(posMs = 0L)
+        } else {
+            loadSingleTrackOnActiveDeck(prevIdx, autoPlay = true)
         }
-        val prevIdx = if (currentIndex > 0) currentIndex - 1 else currentQueue.lastIndex
-        loadSingleTrackOnActiveDeck(prevIdx, autoPlay = true)
     }
 
     fun jumpToQueueIndex(index: Int) {
-        if (currentVideo != null || index !in currentQueue.indices) return
-        val outgoing = currentQueue.getOrNull(currentIndex)
+        if (currentVideo != null || index !in 0 until queueCoordinator.size) return
+        val outgoing = queueCoordinator.currentTrack
+        reportListenOutcomeOnce(isManualSkip = true)
         cancelCrossfade()
-        currentIndex = index
-        val incoming = currentQueue.getOrNull(currentIndex)
+        val incoming = queueCoordinator.jumpTo(index) ?: return
+        bumpPlayToken()
         reportTransition(outgoing, incoming)
-        if (crossfadeSeconds == 0 && activePlayer.mediaItemCount == currentQueue.size) {
+
+        if (crossfadeSeconds == 0 && activePlayer.mediaItemCount == queueCoordinator.size) {
             activePlayer.seekTo(index, 0L)
-            activePlayer.play()
+            if (requestAudioFocusForPlayback()) activePlayer.play()
             activePlayer.volume = effectiveVolume(incoming)
-            syncPlaybackSnapshot()
+            PlaybackEngineBridge.updatePosition(0L)
+            syncPlaybackSnapshot(posMs = 0L)
         } else {
             loadSingleTrackOnActiveDeck(index, autoPlay = true)
         }
     }
 
     fun removeFromQueue(index: Int) {
-        if (index !in currentQueue.indices) return
-        currentQueue.removeAt(index)
-        if (crossfadeSeconds == 0 && currentVideo == null && index < activePlayer.mediaItemCount) {
-            activePlayer.removeMediaItem(index)
+        if (index !in 0 until queueCoordinator.size) return
+        val wasCrossfading = isCrossfading
+        val res = queueCoordinator.removeAt(index)
+        if (wasCrossfading) cancelCrossfade()
+
+        if (res.queueNowEmpty) {
+            activePlayer.stop()
+            activePlayer.clearMediaItems()
+            standbyPlayer.stop()
+            standbyPlayer.clearMediaItems()
+            PlaybackEngineBridge.updatePosition(0L)
+            syncPlaybackSnapshot(posMs = 0L)
+            return
         }
-        when {
-            currentQueue.isEmpty() -> {
-                currentIndex = -1
-                activePlayer.stop()
-                activePlayer.clearMediaItems()
+
+        if (currentVideo == null) {
+            if (res.removedCurrent) {
+                // Removing the currently playing track MUST switch BOTH audio and metadata cleanly!
+                bumpPlayToken()
+                if (crossfadeSeconds == 0 && index < activePlayer.mediaItemCount) {
+                    activePlayer.removeMediaItem(index)
+                    activePlayer.seekTo(queueCoordinator.currentIndex, 0L)
+                    activePlayer.volume = effectiveVolume(res.newCurrentTrack)
+                    PlaybackEngineBridge.updatePosition(0L)
+                } else {
+                    loadSingleTrackOnActiveDeck(queueCoordinator.currentIndex, autoPlay = activePlayer.playWhenReady)
+                }
+            } else if (crossfadeSeconds == 0 && index < activePlayer.mediaItemCount) {
+                activePlayer.removeMediaItem(index)
             }
-            index < currentIndex -> currentIndex--
-            index == currentIndex -> currentIndex = currentIndex.coerceAtMost(currentQueue.lastIndex)
         }
         syncPlaybackSnapshot()
     }
 
     fun moveQueueItem(from: Int, to: Int) {
-        if (from !in currentQueue.indices || to !in currentQueue.indices || from == to) return
-        val item = currentQueue.removeAt(from)
-        currentQueue.add(to, item)
+        if (!queueCoordinator.moveItem(from, to)) return
+        cancelCrossfade()
         if (crossfadeSeconds == 0 && currentVideo == null &&
             from < activePlayer.mediaItemCount && to < activePlayer.mediaItemCount
         ) {
             activePlayer.moveMediaItem(from, to)
-        }
-        currentIndex = when {
-            currentIndex == from -> to
-            from < currentIndex && to >= currentIndex -> currentIndex - 1
-            from > currentIndex && to <= currentIndex -> currentIndex + 1
-            else -> currentIndex
         }
         syncPlaybackSnapshot()
     }
 
     fun clearQueue() {
         cancelCrossfade()
-        currentQueue.clear()
-        currentIndex = -1
+        queueCoordinator.clear()
         activePlayer.stop()
         activePlayer.clearMediaItems()
         standbyPlayer.stop()
         standbyPlayer.clearMediaItems()
-        syncPlaybackSnapshot()
+        PlaybackEngineBridge.updatePosition(0L)
+        syncPlaybackSnapshot(posMs = 0L)
     }
 
     fun enqueueNext(track: Track) {
-        if (currentQueue.isEmpty()) {
+        if (queueCoordinator.isEmpty) {
             playTracks(listOf(track), 0, autoPlay = true)
             return
         }
-        val insertPos = (currentIndex + 1).coerceIn(0, currentQueue.size)
-        currentQueue.add(insertPos, track)
+        cancelCrossfade()
+        val insertIdx = (queueCoordinator.currentIndex + 1).coerceIn(0, queueCoordinator.size)
+        queueCoordinator.enqueueNext(track)
         if (crossfadeSeconds == 0 && currentVideo == null) {
-            activePlayer.addMediaItem(insertPos, track.toMediaItem())
+            activePlayer.addMediaItem(insertIdx, track.toMediaItem())
         }
         syncPlaybackSnapshot()
     }
 
     fun setShuffleEnabled(enabled: Boolean) {
-        shuffleEnabled = enabled
-        if (crossfadeSeconds == 0 && currentVideo == null) {
-            activePlayer.shuffleModeEnabled = enabled
+        if (queueCoordinator.shuffleEnabled == enabled) return
+        cancelCrossfade()
+        queueCoordinator.setShuffleEnabled(enabled)
+        if (currentVideo == null && !queueCoordinator.isEmpty && crossfadeSeconds == 0) {
+            // Re-sync ExoPlayer sequentially to the coordinator's new materialized order without interrupting audio
+            val pos = activePlayer.currentPosition.coerceAtLeast(0L)
+            val playing = activePlayer.playWhenReady
+            activePlayer.setMediaItems(
+                queueCoordinator.activeQueue.map { it.toMediaItem() },
+                queueCoordinator.currentIndex,
+                pos
+            )
+            activePlayer.shuffleModeEnabled = false
+            activePlayer.repeatMode = queueCoordinator.repeatMode.toPlayerRepeatMode()
+            activePlayer.prepare()
+            activePlayer.playWhenReady = playing
         }
         syncPlaybackSnapshot()
     }
 
     fun setRepeatMode(mode: RepeatMode) {
-        repeatMode = mode
+        queueCoordinator.setRepeatMode(mode)
         if (currentVideo == null) {
             activePlayer.repeatMode = if (crossfadeSeconds > 0) {
                 if (mode == RepeatMode.ONE) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
@@ -583,21 +823,24 @@ class TempoPlaybackService : MediaSessionService() {
         if (clamped == crossfadeSeconds) return
         val wasZero = crossfadeSeconds == 0
         crossfadeSeconds = clamped
-        if (currentVideo != null || currentQueue.isEmpty() || currentIndex !in currentQueue.indices) return
+        if (currentVideo != null || queueCoordinator.isEmpty) return
 
-        // Re-sync queue mode smoothly without losing current track playback position
         val pos = activePlayer.currentPosition.coerceAtLeast(0L)
         val playing = activePlayer.playWhenReady
+        cancelCrossfade()
         if (clamped > 0 && wasZero) {
-            activePlayer.setMediaItem(currentQueue[currentIndex].toMediaItem(), pos)
-            activePlayer.repeatMode = if (repeatMode == RepeatMode.ONE) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+            activePlayer.setMediaItem(queueCoordinator.currentTrack!!.toMediaItem(), pos)
+            activePlayer.repeatMode = if (queueCoordinator.repeatMode == RepeatMode.ONE) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
             activePlayer.prepare()
             activePlayer.playWhenReady = playing
         } else if (clamped == 0) {
-            cancelCrossfade()
-            activePlayer.setMediaItems(currentQueue.map { it.toMediaItem() }, currentIndex, pos)
-            activePlayer.shuffleModeEnabled = shuffleEnabled
-            activePlayer.repeatMode = repeatMode.toPlayerRepeatMode()
+            activePlayer.setMediaItems(
+                queueCoordinator.activeQueue.map { it.toMediaItem() },
+                queueCoordinator.currentIndex,
+                pos
+            )
+            activePlayer.shuffleModeEnabled = false
+            activePlayer.repeatMode = queueCoordinator.repeatMode.toPlayerRepeatMode()
             activePlayer.prepare()
             activePlayer.playWhenReady = playing
         }
@@ -631,39 +874,30 @@ class TempoPlaybackService : MediaSessionService() {
     }
 
     private fun loadSingleTrackOnActiveDeck(index: Int, autoPlay: Boolean) {
-        currentIndex = index.coerceIn(0, currentQueue.lastIndex)
-        val track = currentQueue[currentIndex]
-        lastReportedTrackUri = track.uri
+        val track = queueCoordinator.jumpTo(index) ?: return
+        bumpPlayToken()
         val player = activePlayer
         player.setMediaItem(track.toMediaItem())
+        player.repeatMode = if (crossfadeSeconds > 0) {
+            if (queueCoordinator.repeatMode == RepeatMode.ONE) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        } else {
+            queueCoordinator.repeatMode.toPlayerRepeatMode()
+        }
         player.volume = effectiveVolume(track)
         player.prepare()
-        player.playWhenReady = autoPlay
+        player.playWhenReady = autoPlay && requestAudioFocusForPlayback()
         applyAudioModToDecks()
-        syncPlaybackSnapshot()
+        PlaybackEngineBridge.updatePosition(0L)
+        syncPlaybackSnapshot(posMs = 0L)
     }
 
     private fun handleNaturalTrackEnd() {
-        val prev = currentQueue.getOrNull(currentIndex)
-        val next = computeNextIndex()
-        if (next != null) {
-            reportTransition(prev, currentQueue.getOrNull(next))
-            loadSingleTrackOnActiveDeck(next, autoPlay = true)
-        }
-    }
-
-    private fun computeNextIndex(): Int? {
-        if (currentQueue.isEmpty()) return null
-        if (repeatMode == RepeatMode.ONE) return currentIndex.coerceIn(0, currentQueue.lastIndex)
-        if (shuffleEnabled && currentQueue.size > 1) {
-            val candidates = currentQueue.indices.filter { it != currentIndex }
-            return candidates.random()
-        }
-        val next = currentIndex + 1
-        return when {
-            next < currentQueue.size -> next
-            repeatMode == RepeatMode.ALL -> 0
-            else -> null
+        val prev = queueCoordinator.currentTrack
+        val nextIdx = queueCoordinator.resolveNaturalEndIndex(sleepEndOfTrack = sleepEndOfTrack)
+        if (nextIdx != null) {
+            val incoming = queueCoordinator.activeQueue.getOrNull(nextIdx)
+            reportTransition(prev, incoming)
+            loadSingleTrackOnActiveDeck(nextIdx, autoPlay = true)
         }
     }
 
@@ -675,33 +909,52 @@ class TempoPlaybackService : MediaSessionService() {
                 val pos = player.currentPosition.coerceAtLeast(0L)
                 val dur = player.duration.coerceAtLeast(0L)
 
-                if (player.isPlaying && currentVideo == null && crossfadeSeconds > 0 &&
-                    !isCrossfading && repeatMode != RepeatMode.ONE && !sleepEndOfTrack
-                ) {
-                    val outgoing = currentQueue.getOrNull(currentIndex)
-                    val tailQuiet = if (PlaybackEngineBridge.smartCrossfadeEnabled && outgoing != null) {
-                        PlaybackEngineBridge.trackTailQuietProvider?.invoke(outgoing.uri) ?: false
-                    } else false
-                    val xfMs = if (tailQuiet) 0L else crossfadeSeconds * 1000L
-                    if (xfMs > 0L && dur > xfMs + 2_000L && pos >= dur - xfMs) {
-                        val nextIdx = computeNextIndex()
-                        if (nextIdx != null && nextIdx != currentIndex) {
-                            beginCrossfade(nextIdx, xfMs)
-                        }
+                PlaybackEngineBridge.updatePosition(pos)
+
+                // Periodically save video resume position while watching (~every 5s)
+                if (currentVideo != null && player.isPlaying) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastVideoSavedAtMs >= 5_000L) {
+                        lastVideoSavedAtMs = now
+                        PlaybackEngineBridge.onSaveVideoPosition?.invoke(currentVideo!!.id, pos)
                     }
                 }
 
-                syncPlaybackSnapshot(pos, dur)
+                // Trigger equal-power dual-deck crossfade when eligible
+                if (player.isPlaying && currentVideo == null) {
+                    val outgoing = queueCoordinator.currentTrack
+                    val tailQuiet = if (PlaybackEngineBridge.smartCrossfadeEnabled && outgoing != null) {
+                        PlaybackEngineBridge.trackTailQuietProvider?.invoke(outgoing.uri) ?: false
+                    } else false
+                    val xf = queueCoordinator.crossfadeTarget(
+                        crossfadeSeconds = crossfadeSeconds,
+                        durationMs = dur,
+                        positionMs = pos,
+                        isCrossfading = isCrossfading,
+                        sleepEndOfTrack = sleepEndOfTrack,
+                        tailIsQuiet = tailQuiet
+                    )
+                    if (xf != null) {
+                        beginCrossfade(xf.first, xf.second)
+                    }
+                }
+
                 delay(if (player.isPlaying) 120L else 400L)
             }
         }
     }
 
     private fun beginCrossfade(nextIdx: Int, durationMs: Long) {
-        isCrossfading = true
+        val nextTrack = queueCoordinator.activeQueue.getOrNull(nextIdx) ?: return
         val outgoing = activePlayer
         val incoming = standbyPlayer
-        val nextTrack = currentQueue[nextIdx]
+        val outgoingTrack = queueCoordinator.currentTrack
+
+        isCrossfading = true
+        crossfadePaused = false
+        crossfadeTargetIdx = nextIdx
+        crossfadeDurationMs = durationMs.coerceAtLeast(1L)
+        crossfadeElapsedMs = 0L
 
         incoming.setMediaItem(nextTrack.toMediaItem())
         standbyProcessor.setVideoBypass(false)
@@ -709,51 +962,49 @@ class TempoPlaybackService : MediaSessionService() {
         incoming.playbackParameters = outgoing.playbackParameters
         incoming.volume = 0f
         incoming.prepare()
-        incoming.playWhenReady = true
+        incoming.playWhenReady = outgoing.isPlaying
 
         crossfadeJob?.cancel()
         crossfadeJob = serviceScope.launch {
-            val outgoingTrack = currentQueue.getOrNull(currentIndex)
-            val startTime = System.currentTimeMillis()
             val outGainBase = trackGainMultiplier(outgoingTrack)
             val inGainBase = trackGainMultiplier(nextTrack)
+            var lastTickMs = System.currentTimeMillis()
             while (true) {
-                val elapsed = System.currentTimeMillis() - startTime
-                val progress = (elapsed.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-                val (outGain, inGain) = TempoDspMath.equalPowerGains(progress)
-                outgoing.volume = outGain * sleepGainMultiplier * outGainBase
-                incoming.volume = inGain * sleepGainMultiplier * inGainBase
+                val now = System.currentTimeMillis()
+                val delta = (now - lastTickMs).coerceIn(0L, 250L)
+                lastTickMs = now
 
-                PlaybackEngineBridge.updateState {
-                    it.copy(isCrossfading = true, crossfadeProgress = progress)
+                if (!crossfadePaused) {
+                    crossfadeElapsedMs += delta
+                    val progress = (crossfadeElapsedMs.toFloat() / crossfadeDurationMs.toFloat()).coerceIn(0f, 1f)
+                    val (outGain, inGain) = TempoDspMath.equalPowerGains(progress)
+                    outgoing.volume = outGain * sleepGainMultiplier * duckGainMultiplier * outGainBase
+                    incoming.volume = inGain * sleepGainMultiplier * duckGainMultiplier * inGainBase
+                    PlaybackEngineBridge.updateCrossfadeProgress(progress)
+                    if (progress >= 1f) break
                 }
-
-                if (progress >= 1f) break
                 delay(40L)
             }
 
-            // Record natural completion & Vibe Graph transition
-            if (outgoingTrack != null) {
-                PlaybackEngineBridge.onTrackListenOutcome?.invoke(
-                    outgoingTrack.uri, outgoingTrack.durationMs, outgoingTrack.durationMs, false
-                )
-                reportTransition(outgoingTrack, nextTrack)
-            }
+            // Record natural completion & Vibe Graph transition once
+            reportListenOutcomeOnce(isManualSkip = false, forceFullDuration = true)
+            reportTransition(outgoingTrack, nextTrack)
 
-            // Swap decks cleanly
             outgoing.stop()
             outgoing.clearMediaItems()
-            outgoing.volume = sleepGainMultiplier
+            outgoing.volume = effectiveVolume()
 
             activeDeckIsA = !activeDeckIsA
-            currentIndex = nextIdx
-            lastReportedTrackUri = nextTrack.uri
+            queueCoordinator.jumpTo(crossfadeTargetIdx)
+            bumpPlayToken()
+
             isCrossfading = false
+            crossfadePaused = false
+            crossfadeTargetIdx = -1
             incoming.volume = effectiveVolume(nextTrack)
             rebindSession(activePlayer)
-            PlaybackEngineBridge.updateState {
-                it.copy(isCrossfading = false, crossfadeProgress = 0f)
-            }
+            PlaybackEngineBridge.updateCrossfadeProgress(0f)
+            PlaybackEngineBridge.updateState { it.copy(isCrossfading = false) }
             syncPlaybackSnapshot()
         }
     }
@@ -763,12 +1014,14 @@ class TempoPlaybackService : MediaSessionService() {
         crossfadeJob?.cancel()
         crossfadeJob = null
         isCrossfading = false
+        crossfadePaused = false
+        crossfadeTargetIdx = -1
+        crossfadeElapsedMs = 0L
         standbyPlayer.stop()
         standbyPlayer.clearMediaItems()
-        activePlayer.volume = sleepGainMultiplier
-        PlaybackEngineBridge.updateState {
-            it.copy(isCrossfading = false, crossfadeProgress = 0f)
-        }
+        activePlayer.volume = effectiveVolume()
+        PlaybackEngineBridge.updateCrossfadeProgress(0f)
+        PlaybackEngineBridge.updateState { it.copy(isCrossfading = false) }
     }
 
     fun startSleepTimerMinutes(minutes: Int) {
@@ -780,7 +1033,7 @@ class TempoPlaybackService : MediaSessionService() {
             while (remaining > 0L) {
                 sleepGainMultiplier = TempoDspMath.sleepFadeGain(remaining)
                 if (!isCrossfading) {
-                    activePlayer.volume = sleepGainMultiplier
+                    activePlayer.volume = effectiveVolume()
                 }
                 PlaybackEngineBridge.updateState {
                     it.copy(sleepTimerRemainingMs = remaining, sleepTimerEndOfTrack = false)
@@ -788,9 +1041,9 @@ class TempoPlaybackService : MediaSessionService() {
                 delay(250L)
                 remaining -= 250L
             }
-            activePlayer.pause()
+            pausePlaybackInternal()
             sleepGainMultiplier = 1f
-            activePlayer.volume = 1f
+            refreshActiveVolume()
             PlaybackEngineBridge.updateState {
                 it.copy(sleepTimerRemainingMs = null, sleepTimerEndOfTrack = false)
             }
@@ -801,7 +1054,7 @@ class TempoPlaybackService : MediaSessionService() {
         sleepTimerJob?.cancel()
         sleepEndOfTrack = true
         sleepGainMultiplier = 1f
-        activePlayer.volume = 1f
+        refreshActiveVolume()
         PlaybackEngineBridge.updateState {
             it.copy(sleepTimerRemainingMs = null, sleepTimerEndOfTrack = true)
         }
@@ -812,7 +1065,7 @@ class TempoPlaybackService : MediaSessionService() {
         sleepTimerJob = null
         sleepEndOfTrack = false
         sleepGainMultiplier = 1f
-        activePlayer.volume = 1f
+        refreshActiveVolume()
         PlaybackEngineBridge.updateState {
             it.copy(sleepTimerRemainingMs = null, sleepTimerEndOfTrack = false)
         }
@@ -820,7 +1073,7 @@ class TempoPlaybackService : MediaSessionService() {
 
     private fun rebindSession(player: ExoPlayer) {
         PlaybackEngineBridge.activePlayerRef = player
-        mediaSession?.player = player
+        sessionPlayer.swapWrappedPlayer(player)
     }
 
     private fun syncPlaybackSnapshot(
@@ -828,23 +1081,64 @@ class TempoPlaybackService : MediaSessionService() {
         durMs: Long = activePlayer.duration.coerceAtLeast(0L)
     ) {
         val player = activePlayer
-        val track = if (currentVideo == null) currentQueue.getOrNull(currentIndex) else null
+        val track = if (currentVideo == null) queueCoordinator.currentTrack else null
+        PlaybackEngineBridge.updatePosition(posMs)
         PlaybackEngineBridge.updateState {
             it.copy(
                 currentTrack = track,
                 currentVideo = currentVideo,
-                queue = currentQueue.toList(),
-                currentIndex = currentIndex,
+                queue = queueCoordinator.activeQueue,
+                currentIndex = queueCoordinator.currentIndex,
                 isPlaying = player.isPlaying,
                 isBuffering = player.playbackState == Player.STATE_BUFFERING,
-                positionMs = posMs,
                 durationMs = if (durMs > 0L) durMs else (track?.durationMs ?: currentVideo?.durationMs ?: 0L),
-                shuffleEnabled = shuffleEnabled,
-                repeatMode = repeatMode,
+                shuffleEnabled = queueCoordinator.shuffleEnabled,
+                repeatMode = queueCoordinator.repeatMode,
+                isCrossfading = isCrossfading,
                 videoSpeed = videoSpeed,
                 sleepTimerEndOfTrack = sleepEndOfTrack
             )
         }
+    }
+
+    /**
+     * Single MediaSession Player wrapper routing notification, lock-screen, Bluetooth, and
+     * external MediaController commands through Tempo's dual-deck queue & crossfade engine.
+     */
+    private inner class SessionRoutingPlayer(initialPlayer: Player) : ForwardingPlayer(initialPlayer) {
+        fun swapWrappedPlayer(newPlayer: ExoPlayer) {
+            if (wrappedPlayer !== newPlayer) {
+                mediaSession?.player = SessionRoutingPlayer(newPlayer).also { sessionPlayer = it }
+            }
+        }
+
+        override fun getAvailableCommands(): Player.Commands {
+            return super.getAvailableCommands().buildUpon()
+                .add(Player.COMMAND_PLAY_PAUSE)
+                .add(Player.COMMAND_SEEK_TO_NEXT)
+                .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+                .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                .add(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
+                .build()
+        }
+
+        override fun play() = resumePlaybackInternal().also { syncPlaybackSnapshot() }
+        override fun pause() = pausePlaybackInternal().also { syncPlaybackSnapshot() }
+        override fun setPlayWhenReady(playWhenReady: Boolean) {
+            if (playWhenReady) resumePlaybackInternal() else pausePlaybackInternal()
+            syncPlaybackSnapshot()
+        }
+
+        override fun seekTo(positionMs: Long) = this@TempoPlaybackService.seekTo(positionMs)
+        override fun seekToNext() = skipNext()
+        override fun seekToNextMediaItem() = skipNext()
+        override fun seekToPrevious() = skipPrevious()
+        override fun seekToPreviousMediaItem() = skipPrevious()
+        override fun hasNextMediaItem(): Boolean =
+            currentVideo == null && queueCoordinator.resolveSkipNextIndex() != null
+        override fun hasPreviousMediaItem(): Boolean =
+            currentVideo == null && !queueCoordinator.isEmpty
     }
 
     private fun Track.toMediaItem(): MediaItem {

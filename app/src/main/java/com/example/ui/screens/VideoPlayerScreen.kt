@@ -64,6 +64,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.VideoItem
 import com.example.playback.PlaybackEngineBridge
 import com.example.playback.PlaybackSnapshot
@@ -71,12 +72,14 @@ import com.example.ui.components.TempoLiquidScrubber
 import com.example.ui.theme.LocalTempoPalette
 import com.example.ui.theme.MonoBadgeStyle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 
 @OptIn(UnstableApi::class)
 @Composable
 fun VideoPlayerScreen(
     video: VideoItem,
     playback: PlaybackSnapshot,
+    positionMsFlow: StateFlow<Long>,
     hasPrevious: Boolean = false,
     hasNext: Boolean = false,
     onPreviousVideo: () -> Unit = {},
@@ -101,16 +104,15 @@ fun VideoPlayerScreen(
 
     val speeds = listOf(0.75f, 1f, 1.25f, 1.5f, 2f)
 
-    // Sync loop mode directly with active video player
+    // Sync loop mode directly with active video player through service bridge
     LaunchedEffect(loopVideo, video.id) {
-        PlaybackEngineBridge.activePlayerRef?.repeatMode =
-            if (loopVideo) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        PlaybackEngineBridge.setVideoRepeatOne(loopVideo)
     }
 
     // Cleanly restore orientation & repeat mode when leaving video player
     DisposableEffect(Unit) {
         onDispose {
-            PlaybackEngineBridge.activePlayerRef?.repeatMode = Player.REPEAT_MODE_OFF
+            PlaybackEngineBridge.setVideoRepeatOne(false)
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
@@ -371,8 +373,9 @@ fun VideoPlayerScreen(
                         .align(Alignment.BottomCenter)
                         .padding(horizontal = 20.dp, vertical = 14.dp)
                 ) {
+                    val positionMs by positionMsFlow.collectAsStateWithLifecycle()
                     TempoLiquidScrubber(
-                        positionMs = playback.positionMs,
+                        positionMs = positionMs,
                         durationMs = playback.durationMs,
                         onSeek = onSeek,
                         activeColor = accent

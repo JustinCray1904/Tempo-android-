@@ -23,10 +23,12 @@ import com.example.data.model.PlaylistSummary
 import com.example.data.model.RepeatMode
 import com.example.data.model.TempoAccentColor
 import com.example.data.model.TempoThemeMode
+import com.example.data.media.AudioImportReport
 import com.example.data.media.TrackDetailsInfo
 import com.example.data.model.Track
 import com.example.data.model.VideoItem
 import com.example.data.repository.TempModCodec
+import com.example.data.repository.TempModParseResult
 import com.example.data.repository.TempoRepository
 import com.example.intelligence.AudioContextHint
 import com.example.intelligence.AudioContextIntelligence
@@ -63,6 +65,8 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -72,6 +76,11 @@ data class AudioModUiState(
     val activePresetId: String? = BuiltInPresets.ID_NORMAL,
     val activePresetName: String = "Normal",
     val isDirtyUnsaved: Boolean = false
+)
+
+data class PendingModOverwrite(
+    val name: String,
+    val rawJson: String
 )
 
 class TempoViewModel(application: Application) : AndroidViewModel(application) {
@@ -96,6 +105,12 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _hasAudioPermission = MutableStateFlow(false)
     val hasAudioPermission: StateFlow<Boolean> = _hasAudioPermission.asStateFlow()
+
+    private val _hasVideoPermission = MutableStateFlow(false)
+    val hasVideoPermission: StateFlow<Boolean> = _hasVideoPermission.asStateFlow()
+
+    private val _partialVideoPermission = MutableStateFlow(false)
+    val partialVideoPermission: StateFlow<Boolean> = _partialVideoPermission.asStateFlow()
 
     private val _nowPlayingExpanded = MutableStateFlow(false)
     val nowPlayingExpanded: StateFlow<Boolean> = _nowPlayingExpanded.asStateFlow()
@@ -138,6 +153,13 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     )
     val audioContextHint: StateFlow<AudioContextHint> = _audioContextHint.asStateFlow()
 
+    private val _dismissedContextPresetId = MutableStateFlow<String?>(null)
+    val dismissedContextPresetId: StateFlow<String?> = _dismissedContextPresetId.asStateFlow()
+
+    private val _pendingImportOverwrite = MutableStateFlow<PendingModOverwrite?>(null)
+    val pendingImportOverwrite: StateFlow<PendingModOverwrite?> = _pendingImportOverwrite.asStateFlow()
+
+    private val smartStatsMutex = Mutex()
     private val uriToContentHash = ConcurrentHashMap<String, String>()
     private var backgroundScanJob: Job? = null
     private var lastScannedLibrarySignature: Int = 0
@@ -148,6 +170,9 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     val toastMessage: SharedFlow<String> = _toastMessage.asSharedFlow()
 
     val playback: StateFlow<PlaybackSnapshot> = PlaybackEngineBridge.state
+    val positionMs: StateFlow<Long> = PlaybackEngineBridge.positionMs
+    val audioEnergy: StateFlow<Float> = PlaybackEngineBridge.audioEnergy
+    val crossfadeProgress: StateFlow<Float> = PlaybackEngineBridge.crossfadeProgress
 
     val preferences: StateFlow<AppPreferences> = repository.preferences.stateIn(
         scope = viewModelScope,
@@ -181,10 +206,7 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         repository.importedAudioTracks
     ) { scanned, imported ->
         val seenUris = HashSet<String>()
-        val merged = ArrayList<Track>(scanned.size + imported.size + 4)
-        for (t in repository.builtInTestTracks()) {
-            if (seenUris.add(t.uri)) merged.add(t)
-        }
+        val merged = ArrayList<Track>(scanned.size + imported.size)
         for (t in scanned) {
             if (seenUris.add(t.uri)) merged.add(t)
         }
@@ -339,7 +361,6 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
             val savedMod = repository.resolveSavedModOnStartup()
             if (savedMod != null) {
                 val applied = savedMod.params.copy(
-                    tapeMode = true,
                     peakLimiterEnabled = prefs.peakLimiterEnabled
                 )
                 _audioModState.value = AudioModUiState(
@@ -354,7 +375,7 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                 _audioModState.value = AudioModUiState(
                     params = AudioModParams(
                         enabled = false,
-                        tapeMode = true,
+                        tapeMode = prefs.defaultTapeMode,
                         peakLimiterEnabled = prefs.peakLimiterEnabled
                     ),
                     activePresetId = BuiltInPresets.ID_NORMAL,
@@ -415,6 +436,9 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         PlaybackEngineBridge.onTrackTransition = { fromUri, toUri ->
             recordVibeEdgeForUris(fromUri, toUri)
         }
+        PlaybackEngineBridge.onSaveVideoPosition = { videoId, pos ->
+            viewModelScope.launch { repository.updateVideoPosition(videoId, pos) }
+        }
 
         // Refresh audio output context hint when track changes & persist last playback snapshot
         viewModelScope.launch {
@@ -425,7 +449,11 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                 if (track != null) {
                     if (track.uri != lastSavedUri) {
                         val mood = TrackMetadataIntelligence.classifyMood(track)
-                        _audioContextHint.value = AudioContextIntelligence.inspectAudioContext(context, mood)
+                        val newHint = AudioContextIntelligence.inspectAudioContext(context, mood)
+                        if (newHint.suggestedPresetId != _audioContextHint.value.suggestedPresetId) {
+                            _dismissedContextPresetId.value = null
+                        }
+                        _audioContextHint.value = newHint
                         if (recentArtistsPlayed.lastOrNull() != track.artist) {
                             recentArtistsPlayed.addLast(track.artist)
                             while (recentArtistsPlayed.size > 6) recentArtistsPlayed.removeFirst()
@@ -433,11 +461,11 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                         lastSavedUri = track.uri
                         lastSavedAtMs = System.currentTimeMillis()
                         if (!snap.isVideoMode) {
-                            repository.preferencesRepository.saveLastPlayback(track.uri, snap.positionMs)
+                            repository.preferencesRepository.saveLastPlayback(track.uri, positionMs.value)
                         }
                     } else if (!snap.isVideoMode && System.currentTimeMillis() - lastSavedAtMs >= 5000L) {
                         lastSavedAtMs = System.currentTimeMillis()
-                        repository.preferencesRepository.saveLastPlayback(track.uri, snap.positionMs)
+                        repository.preferencesRepository.saveLastPlayback(track.uri, positionMs.value)
                     }
                 } else {
                     _audioContextHint.value = AudioContextIntelligence.inspectAudioContext(context, null)
@@ -456,11 +484,12 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                         val idx = tracks.indexOfFirst { it.uri == savedUri }
                         if (idx >= 0) {
                             lastPlaybackRestored = true
-                            PlaybackEngineBridge.playTracks(tracks, idx, autoPlay = false)
-                            if (prefs.lastPositionMs > 0L) {
-                                delay(250L)
-                                PlaybackEngineBridge.seekTo(prefs.lastPositionMs)
-                            }
+                            PlaybackEngineBridge.playTracks(
+                                tracks = tracks,
+                                startIndex = idx,
+                                autoPlay = false,
+                                initialPositionMs = prefs.lastPositionMs.coerceAtLeast(0L)
+                            )
                         }
                     } else {
                         lastPlaybackRestored = true
@@ -503,8 +532,7 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                     analyzedCount++
                     continue
                 }
-                val isSmallBuiltin = track.id.startsWith("builtin_test_")
-                if (!isSmallBuiltin && !AudioContextIntelligence.canRunHeavyBackgroundScan(context)) {
+                if (!AudioContextIntelligence.canRunHeavyBackgroundScan(context)) {
                     _scannerStatusText.value = AudioContextIntelligence.scannerStatusLabel(context, analyzedCount, library.size)
                     break
                 }
@@ -515,25 +543,36 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
 
                 // Batch-commit every 20 tracks so we never spam DataStore or trigger 483 recompositions
                 if (pending.size >= 20) {
-                    val mergedSnap = _smartStats.value.let { snap ->
-                        snap.copy(analysisByHash = snap.analysisByHash + pending)
-                    }
+                    val batch = HashMap(pending)
                     pending.clear()
-                    _smartStats.value = mergedSnap
+                    mutateSmartStats { snap ->
+                        snap.copy(analysisByHash = snap.analysisByHash + batch)
+                    }
                     _scannerStatusText.value = AudioContextIntelligence.scannerStatusLabel(context, analyzedCount, library.size)
-                    repository.preferencesRepository.saveSmartStatsJson(SmartStatsCodec.encode(mergedSnap))
                 }
                 delay(60L)
             }
 
             if (pending.isNotEmpty()) {
-                val mergedSnap = _smartStats.value.let { snap ->
-                    snap.copy(analysisByHash = snap.analysisByHash + pending)
+                val batch = HashMap(pending)
+                mutateSmartStats { snap ->
+                    snap.copy(analysisByHash = snap.analysisByHash + batch)
                 }
-                _smartStats.value = mergedSnap
-                repository.preferencesRepository.saveSmartStatsJson(SmartStatsCodec.encode(mergedSnap))
             }
             _scannerStatusText.value = AudioContextIntelligence.scannerStatusLabel(context, analyzedCount, library.size)
+        }
+    }
+
+    private suspend fun mutateSmartStats(
+        persist: Boolean = true,
+        transform: (SmartStatsSnapshot) -> SmartStatsSnapshot
+    ) {
+        smartStatsMutex.withLock {
+            val updated = transform(_smartStats.value)
+            _smartStats.value = updated
+            if (persist) {
+                repository.preferencesRepository.saveSmartStatsJson(SmartStatsCodec.encode(updated))
+            }
         }
     }
 
@@ -546,29 +585,31 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         if (durationMs <= 0L) return
         val ratio = (listenedMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
         val hash = hashForTrack(track)
-        val updated = SmartStatsEngine.recordListenOutcome(
-            snapshot = _smartStats.value,
-            contentHash = hash,
-            listenRatio = ratio,
-            manualOutroSkip = isManualSkip
-        )
-        _smartStats.value = updated
         viewModelScope.launch(Dispatchers.IO) {
-            repository.preferencesRepository.saveSmartStatsJson(SmartStatsCodec.encode(updated))
+            mutateSmartStats { snapshot ->
+                SmartStatsEngine.recordListenOutcome(
+                    snapshot = snapshot,
+                    contentHash = hash,
+                    listenRatio = ratio,
+                    manualOutroSkip = isManualSkip
+                )
+            }
         }
     }
 
     private fun recordVibeEdgeForUris(fromUri: String, toUri: String) {
         val fromTrack = allTracks.value.firstOrNull { it.uri == fromUri } ?: return
         val toTrack = allTracks.value.firstOrNull { it.uri == toUri } ?: return
-        val updated = SmartStatsEngine.recordVibeTransition(
-            snapshot = _smartStats.value,
-            fromHash = hashForTrack(fromTrack),
-            toHash = hashForTrack(toTrack)
-        )
-        _smartStats.value = updated
+        val fromHash = hashForTrack(fromTrack)
+        val toHash = hashForTrack(toTrack)
         viewModelScope.launch(Dispatchers.IO) {
-            repository.preferencesRepository.saveSmartStatsJson(SmartStatsCodec.encode(updated))
+            mutateSmartStats { snapshot ->
+                SmartStatsEngine.recordVibeTransition(
+                    snapshot = snapshot,
+                    fromHash = fromHash,
+                    toHash = toHash
+                )
+            }
         }
     }
 
@@ -625,13 +666,29 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         val start = seed ?: playback.value.currentTrack ?: tracks.first()
         val analysis = _smartStats.value.analysisByHash
         viewModelScope.launch {
-            val flowQueue = withContext(Dispatchers.Default) {
+            val result = withContext(Dispatchers.Default) {
                 val profiles = analysis.mapValues { (_, a) -> HarmonicProfile(a.bpm, a.camelotKey) }
-                SmartQueueEngine.buildDjFlowQueue(start, tracks, profiles, ::hashForTrack)
+                SmartQueueEngine.buildDjFlowResult(start, tracks, profiles, ::hashForTrack)
             }
-            playTrackList(flowQueue, 0)
-            emitToast("DJ Flow active • Harmonic BPM mix")
+            playTrackList(result.queue, 0)
+            if (result.hasEnoughData) {
+                emitToast("DJ Flow active • ${result.tracksWithHarmonicData}/${result.totalTracks} tracks matched")
+            } else {
+                emitToast("DJ Flow needs BPM/key tags (${result.tracksWithHarmonicData}/${result.totalTracks} found). Playing in order.")
+            }
         }
+    }
+
+    fun applyContextSuggestion() {
+        val presetId = _audioContextHint.value.suggestedPresetId ?: return
+        val preset = BuiltInPresets.findById(presetId) ?: return
+        applyPreset(preset)
+        _dismissedContextPresetId.value = presetId
+        emitToast("Applied ${preset.name} (${_audioContextHint.value.outputLabel})")
+    }
+
+    fun dismissContextSuggestion() {
+        _dismissedContextPresetId.value = _audioContextHint.value.suggestedPresetId
     }
 
     // Navigation & Sheets
@@ -672,26 +729,45 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
             _isScanning.value = true
-            val count = repository.importAudioUris(uris)
+            val report = repository.importAudioUris(uris)
             _isScanning.value = false
-            emitToast("Added $count audio ${if (count == 1) "file" else "files"}.")
+            emitToast(formatImportReportMessage(report, emptyLabel = "No supported audio files could be imported."))
         }
     }
 
     fun importAudioFolder(treeUri: Uri) {
         viewModelScope.launch {
             _isScanning.value = true
-            val count = repository.importAudioFolder(treeUri)
+            val report = repository.importAudioFolder(treeUri)
             _isScanning.value = false
-            emitToast(
-                if (count == 0) "No supported audio files found in that folder."
-                else "Imported $count ${if (count == 1) "track" else "tracks"}."
-            )
+            emitToast(formatImportReportMessage(report, emptyLabel = "No supported audio files found in that folder."))
         }
     }
 
-    fun onVideoPermissionResult(granted: Boolean) {
-        if (granted) rescanDeviceVideos()
+    private fun formatImportReportMessage(report: AudioImportReport, emptyLabel: String): String {
+        val parts = mutableListOf<String>()
+        if (report.importedCount > 0) {
+            parts.add("Imported ${report.importedCount} ${if (report.importedCount == 1) "track" else "tracks"}")
+        } else {
+            parts.add(emptyLabel)
+        }
+        if (report.failedCount > 0) {
+            val reason = report.failureSampleReason?.let { " ($it)" }.orEmpty()
+            parts.add("${report.failedCount} failed$reason")
+        }
+        if (report.hitFileLimit) {
+            parts.add("stopped at 500-file limit")
+        }
+        if (report.hitDepthLimit) {
+            parts.add("some subfolders deeper than 4 levels skipped")
+        }
+        return parts.joinToString(" • ")
+    }
+
+    fun onVideoPermissionResult(granted: Boolean, isPartial: Boolean = false) {
+        _hasVideoPermission.value = granted
+        _partialVideoPermission.value = isPartial
+        if (granted || isPartial) rescanDeviceVideos()
     }
 
     fun rescanDeviceVideos() {
@@ -724,10 +800,6 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteTrack(track: Track) {
         viewModelScope.launch {
-            if (track.id.startsWith("builtin_test_")) {
-                emitToast("Built-in test track can't be deleted.")
-                return@launch
-            }
             if (track.isImportedSaf) {
                 repository.removeImportedAudio(track.uri)
                 emitToast("Removed \"${track.title}\" from library.")
@@ -991,10 +1063,34 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                 emitToast("Could not read selected .tempmod file.")
                 return@launch
             }
-            repository.importTempModJson(raw)
-                .onSuccess { emitToast("Imported custom .tempmod preset.") }
-                .onFailure { emitToast(it.message ?: "Invalid .tempmod file.") }
+            when (val decoded = TempModCodec.decode(raw)) {
+                is TempModParseResult.Error -> emitToast(decoded.message)
+                is TempModParseResult.Success -> {
+                    val exists = repository.hasCustomModNamed(decoded.mod.name)
+                    if (exists) {
+                        _pendingImportOverwrite.value = PendingModOverwrite(decoded.mod.name, raw)
+                    } else {
+                        repository.importTempModJson(raw)
+                            .onSuccess { emitToast("Imported \"${decoded.mod.name}\".") }
+                            .onFailure { emitToast(it.message ?: "Invalid .tempmod file.") }
+                    }
+                }
+            }
         }
+    }
+
+    fun confirmOverwriteImport() {
+        val pending = _pendingImportOverwrite.value ?: return
+        _pendingImportOverwrite.value = null
+        viewModelScope.launch {
+            repository.importTempModJson(pending.rawJson)
+                .onSuccess { emitToast("Overwrote \"${pending.name}\".") }
+                .onFailure { emitToast(it.message ?: "Could not overwrite preset.") }
+        }
+    }
+
+    fun cancelOverwriteImport() {
+        _pendingImportOverwrite.value = null
     }
 
     fun resetAudioMod() {
@@ -1189,6 +1285,7 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         PlaybackEngineBridge.trackTailQuietProvider = null
         PlaybackEngineBridge.onTrackListenOutcome = null
         PlaybackEngineBridge.onTrackTransition = null
+        PlaybackEngineBridge.onSaveVideoPosition = null
         controllerFuture?.let { MediaController.releaseFuture(it) }
         super.onCleared()
     }

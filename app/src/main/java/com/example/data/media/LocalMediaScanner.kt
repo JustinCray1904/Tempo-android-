@@ -28,17 +28,40 @@ data class TrackDetailsInfo(
     val sourceLabel: String = "Local Library"
 )
 
+data class FolderScanResult(
+    val uris: List<Uri>,
+    val hitFileLimit: Boolean = false,
+    val hitDepthLimit: Boolean = false
+)
+
+data class AudioImportReport(
+    val importedCount: Int,
+    val failedCount: Int = 0,
+    val failureSampleReason: String? = null,
+    val hitFileLimit: Boolean = false,
+    val hitDepthLimit: Boolean = false
+)
+
 class LocalMediaScanner(private val context: Context) {
 
+    // Stored in filesDir (outside cacheDir) so Android never evicts imported cover artwork.
     private val artworkDir: File
-        get() = File(context.cacheDir, "artwork").apply { if (!exists()) mkdirs() }
+        get() = File(context.filesDir, "artwork").apply { if (!exists()) mkdirs() }
 
     /**
-     * Checks whether embedded artwork was previously cached for [trackUri].
+     * Checks whether embedded artwork was previously stored for [trackUri].
      */
     fun cachedArtworkUri(trackUri: String): String? {
         val file = artworkFileFor(trackUri)
         return if (file.exists() && file.length() > 0L) file.toURI().toString() else null
+    }
+
+    /**
+     * Returns stored artwork URI or regenerates it from embedded tags if missing.
+     */
+    fun ensureArtworkUri(trackUri: String): String? {
+        cachedArtworkUri(trackUri)?.let { return it }
+        return extractEmbeddedArtworkUri(Uri.parse(trackUri))
     }
 
     private fun artworkFileFor(trackUri: String): File {
@@ -215,7 +238,6 @@ class LocalMediaScanner(private val context: Context) {
         }
 
         val sourceLabel = when {
-            track.id.startsWith("builtin_test_") -> "Built-in Test Track"
             track.isImportedSaf -> "Imported File"
             else -> "Device Storage"
         }
@@ -233,15 +255,23 @@ class LocalMediaScanner(private val context: Context) {
         )
     }
 
-    suspend fun scanDocumentTreeForAudio(treeUri: Uri): List<Uri> = withContext(Dispatchers.IO) {
+    suspend fun scanDocumentTreeForAudio(treeUri: Uri): FolderScanResult = withContext(Dispatchers.IO) {
         val results = mutableListOf<Uri>()
+        var hitFileLimit = false
+        var hitDepthLimit = false
         try {
             val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
-            collectAudioFromFolder(treeUri, rootDocId, results, depth = 0)
+            val flags = collectAudioFromFolder(treeUri, rootDocId, results, depth = 0)
+            hitFileLimit = flags.first
+            hitDepthLimit = flags.second
         } catch (_: Exception) {
             // Ignore inaccessible folders gracefully
         }
-        results
+        FolderScanResult(
+            uris = results,
+            hitFileLimit = hitFileLimit,
+            hitDepthLimit = hitDepthLimit
+        )
     }
 
     private fun collectAudioFromFolder(
@@ -249,8 +279,11 @@ class LocalMediaScanner(private val context: Context) {
         documentId: String,
         out: MutableList<Uri>,
         depth: Int
-    ) {
-        if (depth > 4 || out.size >= 500) return
+    ): Pair<Boolean, Boolean> {
+        if (out.size >= MAX_FOLDER_FILES) return true to false
+        if (depth > MAX_FOLDER_DEPTH) return false to true
+        var hitFile = false
+        var hitDepth = false
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, documentId)
         val projection = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -258,17 +291,24 @@ class LocalMediaScanner(private val context: Context) {
             DocumentsContract.Document.COLUMN_DISPLAY_NAME
         )
         context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
-            while (cursor.moveToNext() && out.size < 500) {
+            while (cursor.moveToNext()) {
+                if (out.size >= MAX_FOLDER_FILES) {
+                    hitFile = true
+                    break
+                }
                 val childId = cursor.getString(0) ?: continue
                 val mime = cursor.getString(1).orEmpty()
                 val name = cursor.getString(2).orEmpty().lowercase()
                 if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                    collectAudioFromFolder(treeUri, childId, out, depth + 1)
+                    val sub = collectAudioFromFolder(treeUri, childId, out, depth + 1)
+                    hitFile = hitFile || sub.first
+                    hitDepth = hitDepth || sub.second
                 } else if (mime.startsWith("audio/") || AUDIO_EXTENSIONS.any { name.endsWith(it) }) {
                     out.add(DocumentsContract.buildDocumentUriUsingTree(treeUri, childId))
                 }
             }
         }
+        return hitFile to hitDepth
     }
 
     private val videoThumbDir: File
@@ -433,6 +473,8 @@ class LocalMediaScanner(private val context: Context) {
     }
 
     companion object {
+        const val MAX_FOLDER_FILES = 500
+        const val MAX_FOLDER_DEPTH = 4
         private val AUDIO_EXTENSIONS = listOf(".mp3", ".m4a", ".aac", ".flac", ".wav", ".ogg", ".opus", ".wma")
     }
 }

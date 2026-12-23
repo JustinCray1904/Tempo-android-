@@ -38,10 +38,15 @@ data class AudioAnalysisEntry(
     val rmsLevel: Float = 0.18f,
     val gainDbOffset: Float = 0f,
     val tailIsQuiet: Boolean = false,
-    val bpm: Int = 110,
-    val camelotKey: String = "8A",
+    val bpm: Int? = null,
+    val camelotKey: String? = null,
+    val analysisVersion: Int = ANALYSIS_VERSION,
     val analyzedAtMs: Long = System.currentTimeMillis()
-)
+) {
+    companion object {
+        const val ANALYSIS_VERSION = 2
+    }
+}
 
 @Immutable
 @JsonClass(generateAdapter = true)
@@ -61,7 +66,13 @@ object SmartStatsCodec {
 
     fun decode(raw: String?): SmartStatsSnapshot {
         if (raw.isNullOrBlank()) return SmartStatsSnapshot()
-        return runCatching { adapter.fromJson(raw) }.getOrNull() ?: SmartStatsSnapshot()
+        val decoded = runCatching { adapter.fromJson(raw) }.getOrNull() ?: return SmartStatsSnapshot()
+        // Discard stale v1 entries produced before real PCM decoding / ReplayGain analysis
+        val validAnalysis = decoded.analysisByHash.filterValues {
+            it.analysisVersion >= AudioAnalysisEntry.ANALYSIS_VERSION
+        }
+        return if (validAnalysis.size == decoded.analysisByHash.size) decoded
+        else decoded.copy(analysisByHash = validAnalysis)
     }
 }
 

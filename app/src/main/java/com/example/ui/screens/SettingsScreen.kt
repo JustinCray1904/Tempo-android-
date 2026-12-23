@@ -101,7 +101,6 @@ fun SettingsScreen(
     onSetAmbientGlow: (Boolean) -> Unit,
     onSetLiveVisualizer: (Boolean) -> Unit,
     onSetHaptics: (Boolean) -> Unit,
-    onSetGapless: (Boolean) -> Unit,
     onSetCrossfadeSeconds: (Int) -> Unit,
     onSetPeakLimiter: (Boolean) -> Unit,
     onSetResumeLastPosition: (Boolean) -> Unit,
@@ -510,16 +509,6 @@ fun SettingsScreen(
                 Column(modifier = Modifier.fillMaxWidth()) {
                     TempoSectionHeader("Playback & Transitions")
                     SettingsCard {
-                        SettingsToggleRow(
-                            icon = TempoIcons.CrossfadeOverlap,
-                            iconTint = palette.primary,
-                            title = "Gapless Playback",
-                            subtitle = "Zero silence between back-to-back tracks",
-                            checked = prefs.crossfadeSeconds == 0 && prefs.gaplessEnabled,
-                            onCheckedChange = onSetGapless,
-                            testTag = "settings_gapless_switch"
-                        )
-                        SettingsDivider()
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -539,7 +528,7 @@ fun SettingsScreen(
                             }
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                "Dual-deck equal-power transition between songs (disabled for video).",
+                                "Set to 0s for native gapless playback. Dual-deck equal-power blend runs at 1–12s (music only).",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = palette.inkMuted
                             )

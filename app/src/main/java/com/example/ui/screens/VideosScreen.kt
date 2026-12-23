@@ -82,6 +82,7 @@ private enum class VideoSortMode(val label: String) {
 fun VideosScreen(
     videos: List<VideoItem>,
     bottomContentPadding: Dp,
+    isPartialVideoPermission: Boolean = false,
     onPickVideosPhotoPicker: () -> Unit,
     onPickVideosFiles: () -> Unit,
     onScanVideos: () -> Unit = {},
@@ -224,6 +225,39 @@ fun VideosScreen(
                             selectedBorderColor = palette.secondary.copy(alpha = 0.5f)
                         ),
                         modifier = Modifier.testTag("video_sort_${mode.name.lowercase()}")
+                    )
+                }
+            }
+        }
+
+        if (isPartialVideoPermission) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = palette.secondaryContainer.copy(alpha = 0.72f),
+                border = BorderStroke(1.dp, palette.secondary.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .clickable(onClick = onScanVideos)
+                    .testTag("partial_video_permission_banner")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Showing selected videos only. Tap to allow more videos.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.inkPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Manage",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = palette.secondary
                     )
                 }
             }

@@ -119,6 +119,13 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ImageBitmap
 import com.example.data.local.AppPreferences
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.playback.PlaybackEngineBridge
 import com.example.ui.screens.TempoOnboardingScreen
 import com.example.ui.screens.TempoSplashScreen
 import com.example.ui.theme.ArtworkColorExtractor
@@ -172,6 +179,21 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
     val forgottenGems by viewModel.forgottenGems.collectAsStateWithLifecycle()
     val scannerStatusText by viewModel.scannerStatusText.collectAsStateWithLifecycle()
     val audioContextHint by viewModel.audioContextHint.collectAsStateWithLifecycle()
+    val dismissedContextPresetId by viewModel.dismissedContextPresetId.collectAsStateWithLifecycle()
+    val pendingImportOverwrite by viewModel.pendingImportOverwrite.collectAsStateWithLifecycle()
+    val partialVideoPermission by viewModel.partialVideoPermission.collectAsStateWithLifecycle()
+
+    // Pause active video playback when app enters background
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                PlaybackEngineBridge.pauseVideoIfPlaying()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     var showSplash by remember { mutableStateOf(true) }
 
@@ -204,9 +226,15 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
     }
 
     val videoPermLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        viewModel.onVideoPermissionResult(granted)
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val fullGranted = results[videoPermission] == true
+        val partialGranted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            results[Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED] == true
+        viewModel.onVideoPermissionResult(
+            granted = fullGranted,
+            isPartial = !fullGranted && partialGranted
+        )
     }
 
     val notifPermLauncher = rememberLauncherForActivityResult(
@@ -219,9 +247,14 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
         if (granted) {
             viewModel.onAudioPermissionResult(true)
         }
-        val videoGranted = ContextCompat.checkSelfPermission(context, videoPermission) == PackageManager.PERMISSION_GRANTED
-        if (videoGranted) {
-            viewModel.onVideoPermissionResult(true)
+        val videoFullGranted = ContextCompat.checkSelfPermission(context, videoPermission) == PackageManager.PERMISSION_GRANTED
+        val videoPartialGranted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED
+        if (videoFullGranted || videoPartialGranted) {
+            viewModel.onVideoPermissionResult(
+                granted = videoFullGranted,
+                isPartial = !videoFullGranted && videoPartialGranted
+            )
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val notifOk = ContextCompat.checkSelfPermission(
@@ -303,11 +336,16 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
     }
 
     val requestVideoScan: () -> Unit = {
-        val granted = ContextCompat.checkSelfPermission(context, videoPermission) == PackageManager.PERMISSION_GRANTED
-        if (granted) {
-            viewModel.rescanDeviceVideos()
+        val fullGranted = ContextCompat.checkSelfPermission(context, videoPermission) == PackageManager.PERMISSION_GRANTED
+        if (fullGranted) {
+            viewModel.onVideoPermissionResult(granted = true, isPartial = false)
         } else {
-            videoPermLauncher.launch(videoPermission)
+            val req = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                arrayOf(videoPermission, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+            } else {
+                arrayOf(videoPermission)
+            }
+            videoPermLauncher.launch(req)
         }
     }
 
@@ -507,6 +545,7 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
                                 MainTab.VIDEOS -> VideosScreen(
                                     videos = videos,
                                     bottomContentPadding = listBottomPadding,
+                                    isPartialVideoPermission = partialVideoPermission,
                                     onPickVideosPhotoPicker = {
                                         photoPickerVideosLauncher.launch(
                                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
@@ -547,7 +586,6 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
                                     onSetAmbientGlow = viewModel::setAmbientGlow,
                                     onSetLiveVisualizer = viewModel::setLiveVisualizer,
                                     onSetHaptics = viewModel::setHaptics,
-                                    onSetGapless = viewModel::setGapless,
                                     onSetCrossfadeSeconds = viewModel::setCrossfadeSeconds,
                                     onSetPeakLimiter = viewModel::setPeakLimiter,
                                     onSetResumeLastPosition = viewModel::setResumeLastPosition,
@@ -620,6 +658,7 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
                                 MiniPlayerBar(
                                     track = track,
                                     playback = playback,
+                                    positionMsFlow = viewModel.positionMs,
                                     audioModName = activeModLabel,
                                     onExpand = { viewModel.setNowPlayingExpanded(true) },
                                     onTogglePlayPause = viewModel::togglePlayPause,
@@ -672,9 +711,17 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
                     NowPlayingScreen(
                         track = track,
                         playback = playback,
+                        positionMsFlow = viewModel.positionMs,
+                        audioEnergyFlow = viewModel.audioEnergy,
+                        crossfadeProgressFlow = viewModel.crossfadeProgress,
                         audioModEnabled = audioModState.params.enabled,
                         audioModLabel = audioModState.activePresetName,
                         crossfadeSeconds = prefs.crossfadeSeconds,
+                        contextHint = audioContextHint,
+                        contextSuggestionsEnabled = prefs.contextAwareAudioModEnabled,
+                        dismissedContextPresetId = dismissedContextPresetId,
+                        onApplyContextHint = viewModel::applyContextSuggestion,
+                        onDismissContextHint = viewModel::dismissContextSuggestion,
                         onCollapse = { viewModel.setNowPlayingExpanded(false) },
                         onTogglePlayPause = viewModel::togglePlayPause,
                         onSeek = viewModel::seekTo,
@@ -701,6 +748,7 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
                     VideoPlayerScreen(
                         video = video,
                         playback = playback,
+                        positionMsFlow = viewModel.positionMs,
                         hasPrevious = currentIdx > 0,
                         hasNext = currentIdx >= 0 && currentIdx < videos.lastIndex,
                         onPreviousVideo = {
@@ -724,7 +772,7 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
                     state = audioModState,
                     customMods = customMods,
                     stayOn = prefs.audioModStayOn,
-                    audioEnergy = playback.audioEnergy,
+                    audioEnergyFlow = viewModel.audioEnergy,
                     isPlaying = playback.isPlaying,
                     onDismiss = { viewModel.setShowAudioModSheet(false) },
                     onSetEnabled = viewModel::setAudioModEnabled,
@@ -771,6 +819,31 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
                     onSelectMinutes = viewModel::startSleepTimerMinutes,
                     onSelectEndOfTrack = viewModel::startSleepTimerEndOfTrack,
                     onCancel = viewModel::cancelSleepTimer
+                )
+            }
+
+            // .tempmod Import Overwrite Confirmation
+            pendingImportOverwrite?.let { pending ->
+                AlertDialog(
+                    onDismissRequest = viewModel::cancelOverwriteImport,
+                    containerColor = palette.sheetSurface,
+                    title = { Text("Overwrite Preset?", color = palette.inkPrimary) },
+                    text = {
+                        Text(
+                            "A custom mod named \"${pending.name}\" already exists. Replace it with the imported .tempmod file?",
+                            color = palette.inkSecondary
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = viewModel::confirmOverwriteImport) {
+                            Text("Overwrite", color = palette.error)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = viewModel::cancelOverwriteImport) {
+                            Text("Cancel", color = palette.inkSecondary)
+                        }
+                    }
                 )
             }
 

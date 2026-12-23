@@ -168,6 +168,7 @@ fun MusicScreen(
     var deleteConfirmTrack by remember { mutableStateOf<Track?>(null) }
     var detailsTrack by remember { mutableStateOf<Track?>(null) }
     var setAsTrack by remember { mutableStateOf<Track?>(null) }
+    var versionsSheetStacked by remember { mutableStateOf<StackedTrack?>(null) }
 
     Column(
         modifier = Modifier
@@ -345,7 +346,8 @@ fun MusicScreen(
                             onSelectSubTab(MusicSubTab.ARTISTS)
                             selectedArtist = artists.firstOrNull { a -> a.tracks.any { it.uri == track.uri } }
                         },
-                        onRequestSetAs = { setAsTrack = it }
+                        onRequestSetAs = { setAsTrack = it },
+                        onShowVersions = { versionsSheetStacked = it }
                         )
                     }
                     MusicSubTab.ALBUMS -> AlbumsGrid(
@@ -432,16 +434,11 @@ fun MusicScreen(
             onDismissRequest = { deleteConfirmTrack = null },
             containerColor = palette.sheetSurface,
             title = {
-                Text(
-                    if (track.id.startsWith("builtin_test_")) "Built-in Test Track" else "Remove Track?",
-                    color = palette.inkPrimary
-                )
+                Text("Remove Track?", color = palette.inkPrimary)
             },
             text = {
                 Text(
-                    text = if (track.id.startsWith("builtin_test_")) {
-                        "\"${track.title}\" is bundled with Tempo for instant playback testing and can't be deleted."
-                    } else if (track.isImportedSaf) {
+                    text = if (track.isImportedSaf) {
                         "Remove \"${track.title}\" from your Tempo library? The original file on your device stays untouched."
                     } else {
                         "Hide \"${track.title}\" from Tempo? You can rescan your device anytime to bring it back."
@@ -450,28 +447,97 @@ fun MusicScreen(
                 )
             },
             confirmButton = {
-                if (track.id.startsWith("builtin_test_")) {
-                    TextButton(onClick = { deleteConfirmTrack = null }) {
-                        Text("OK", color = palette.primary)
+                TextButton(
+                    onClick = {
+                        onDeleteTrack(track)
+                        deleteConfirmTrack = null
                     }
-                } else {
-                    TextButton(
-                        onClick = {
-                            onDeleteTrack(track)
-                            deleteConfirmTrack = null
+                ) {
+                    Text("Delete", color = palette.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteConfirmTrack = null }) {
+                    Text("Cancel", color = palette.inkSecondary)
+                }
+            }
+        )
+    }
+
+    // View & play hidden duplicate/remix versions
+    versionsSheetStacked?.let { stacked ->
+        val allVersions = buildList {
+            add(stacked.primary)
+            addAll(stacked.duplicateVersions)
+            addAll(stacked.relatedRemixes)
+        }
+        AlertDialog(
+            onDismissRequest = { versionsSheetStacked = null },
+            containerColor = palette.sheetSurface,
+            title = {
+                Text("Versions of \"${stacked.primary.title}\"", color = palette.inkPrimary)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    allVersions.forEachIndexed { idx, versionTrack ->
+                        val isPrimary = idx == 0
+                        val isDup = versionTrack in stacked.duplicateVersions
+                        val badge = when {
+                            isPrimary -> "Primary (${stacked.qualityLabel})"
+                            isDup -> "Other Copy"
+                            else -> "Related Remix"
                         }
-                    ) {
-                        Text("Delete", color = palette.error)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isPrimary) palette.primaryContainer else palette.surfaceHigh.copy(alpha = 0.6f),
+                            border = BorderStroke(1.dp, palette.borderSubtle),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    onPlayTracks(allVersions, idx)
+                                    versionsSheetStacked = null
+                                }
+                                .testTag("version_option_${versionTrack.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = versionTrack.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = palette.inkPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "$badge • ${versionTrack.artist} • ${formatDuration(versionTrack.durationMs)}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.inkSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = "Play ${versionTrack.title}",
+                                    tint = palette.primary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
                     }
                 }
             },
-            dismissButton = if (!track.id.startsWith("builtin_test_")) {
-                {
-                    TextButton(onClick = { deleteConfirmTrack = null }) {
-                        Text("Cancel", color = palette.inkSecondary)
-                    }
+            confirmButton = {
+                TextButton(onClick = { versionsSheetStacked = null }) {
+                    Text("Close", color = palette.primary)
                 }
-            } else null
+            }
         )
     }
 
@@ -621,7 +687,8 @@ private fun SongsList(
     onRequestDetails: (Track) -> Unit,
     onOpenAlbum: (Track) -> Unit,
     onOpenArtist: (Track) -> Unit,
-    onRequestSetAs: (Track) -> Unit
+    onRequestSetAs: (Track) -> Unit,
+    onShowVersions: (StackedTrack) -> Unit
 ) {
     val palette = LocalTempoPalette.current
     val heroTrack = mostPlayed?.first ?: tracks.firstOrNull()
@@ -830,6 +897,9 @@ private fun SongsList(
                 onOpenAlbum = { onOpenAlbum(track) },
                 onOpenArtist = { onOpenArtist(track) },
                 onSetAs = { onRequestSetAs(track) },
+                onShowVersions = stacked?.takeIf { it.totalRelatedCount > 0 }?.let { item ->
+                    { onShowVersions(item) }
+                },
                 modifier = Modifier.animateItem()
             )
         }
@@ -972,6 +1042,7 @@ fun TrackRowCard(
     onOpenAlbum: (() -> Unit)? = null,
     onOpenArtist: (() -> Unit)? = null,
     onSetAs: (() -> Unit)? = null,
+    onShowVersions: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalTempoPalette.current
@@ -1041,14 +1112,22 @@ fun TrackRowCard(
                         Spacer(Modifier.width(6.dp))
                         Surface(
                             shape = RoundedCornerShape(6.dp),
-                            color = palette.surfaceHigh.copy(alpha = 0.72f)
+                            color = palette.primaryContainer,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .then(
+                                    if (onShowVersions != null) {
+                                        Modifier.clickable(onClick = onShowVersions)
+                                    } else Modifier
+                                )
+                                .testTag("versions_badge_${track.id}")
                         ) {
                             Text(
                                 text = "$qualityLabel +$extraVersionsCount",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = palette.inkPrimary,
+                                color = palette.primary,
                                 maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
                     }

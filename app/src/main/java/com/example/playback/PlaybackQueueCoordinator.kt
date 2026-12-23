@@ -1,0 +1,241 @@
+package com.example.playback
+
+import com.example.data.model.RepeatMode
+import com.example.data.model.Track
+import kotlin.random.Random
+
+/**
+ * Pure, single-source-of-truth queue coordinator shared by TempoPlaybackService and unit tests.
+ *
+ * Guarantees:
+ * - [activeQueue] is always the exact order played, displayed in "Up next", and mutated by edits.
+ * - Under shuffle, [activeQueue] holds the materialized shuffled order (with current track kept
+ *   at the active index) while [originalQueue] preserves the unshuffled order for restoration.
+ * - Turning shuffle off restores [originalQueue] anchored on the currently playing track.
+ * - [enqueueNext] always inserts immediately after [currentIndex] so "Play next" truly plays next.
+ * - [shouldCrossfade] and [resolveNaturalEndIndex] cover quiet tails, short tracks, unknown
+ *   duration, repeat-all with a single track, repeat-one, and sleep-at-end-of-track.
+ */
+class PlaybackQueueCoordinator(
+    private val random: Random = Random.Default
+) {
+    private var originalQueue: MutableList<Track> = mutableListOf()
+    private val _activeQueue: MutableList<Track> = mutableListOf()
+
+    var currentIndex: Int = -1
+        private set
+
+    var shuffleEnabled: Boolean = false
+        private set
+
+    var repeatMode: RepeatMode = RepeatMode.OFF
+        private set
+
+    val activeQueue: List<Track> get() = _activeQueue.toList()
+    val size: Int get() = _activeQueue.size
+    val currentTrack: Track? get() = _activeQueue.getOrNull(currentIndex)
+    val isEmpty: Boolean get() = _activeQueue.isEmpty()
+
+    fun setQueue(
+        tracks: List<Track>,
+        startIndex: Int,
+        shuffle: Boolean = shuffleEnabled,
+        repeat: RepeatMode = repeatMode
+    ) {
+        originalQueue = tracks.toMutableList()
+        shuffleEnabled = shuffle
+        repeatMode = repeat
+        _activeQueue.clear()
+        if (tracks.isEmpty()) {
+            currentIndex = -1
+            return
+        }
+        val clampedStart = startIndex.coerceIn(0, tracks.lastIndex)
+        if (shuffle && tracks.size > 1) {
+            val anchor = tracks[clampedStart]
+            val rest = tracks.filterIndexed { idx, _ -> idx != clampedStart }.shuffled(random)
+            _activeQueue.add(anchor)
+            _activeQueue.addAll(rest)
+            currentIndex = 0
+        } else {
+            _activeQueue.addAll(tracks)
+            currentIndex = clampedStart
+        }
+    }
+
+    fun setShuffleEnabled(enabled: Boolean) {
+        if (shuffleEnabled == enabled) return
+        shuffleEnabled = enabled
+        if (_activeQueue.isEmpty()) return
+
+        val playing = currentTrack
+        if (enabled) {
+            if (_activeQueue.size <= 1) return
+            val anchor = playing ?: _activeQueue.first()
+            val rest = _activeQueue.filterIndexed { idx, _ -> idx != currentIndex }.shuffled(random)
+            _activeQueue.clear()
+            _activeQueue.add(anchor)
+            _activeQueue.addAll(rest)
+            currentIndex = 0
+        } else {
+            if (originalQueue.isEmpty()) return
+            _activeQueue.clear()
+            _activeQueue.addAll(originalQueue)
+            currentIndex = if (playing != null) {
+                val restoredIdx = _activeQueue.indexOfFirst { it.uri == playing.uri }
+                if (restoredIdx >= 0) restoredIdx else 0
+            } else {
+                0
+            }
+        }
+    }
+
+    fun setRepeatMode(mode: RepeatMode) {
+        repeatMode = mode
+    }
+
+    fun enqueueNext(track: Track) {
+        if (_activeQueue.isEmpty()) {
+            setQueue(listOf(track), 0, shuffle = shuffleEnabled, repeat = repeatMode)
+            return
+        }
+        val insertIdx = (currentIndex + 1).coerceIn(0, _activeQueue.size)
+        _activeQueue.add(insertIdx, track)
+        val origAnchor = currentTrack?.let { cur -> originalQueue.indexOfFirst { it.uri == cur.uri } } ?: -1
+        if (origAnchor >= 0) {
+            originalQueue.add((origAnchor + 1).coerceIn(0, originalQueue.size), track)
+        } else {
+            originalQueue.add(track)
+        }
+    }
+
+    fun moveItem(from: Int, to: Int): Boolean {
+        if (from !in _activeQueue.indices || to !in _activeQueue.indices || from == to) return false
+        val item = _activeQueue.removeAt(from)
+        _activeQueue.add(to, item)
+        if (!shuffleEnabled && from in originalQueue.indices && to in originalQueue.indices) {
+            val origItem = originalQueue.removeAt(from)
+            originalQueue.add(to, origItem)
+        }
+        currentIndex = when {
+            currentIndex == from -> to
+            from < currentIndex && to >= currentIndex -> currentIndex - 1
+            from > currentIndex && to <= currentIndex -> currentIndex + 1
+            else -> currentIndex
+        }
+        return true
+    }
+
+    data class RemoveResult(
+        val removedCurrent: Boolean,
+        val queueNowEmpty: Boolean,
+        val newCurrentTrack: Track?
+    )
+
+    fun removeAt(index: Int): RemoveResult {
+        if (index !in _activeQueue.indices) {
+            return RemoveResult(removedCurrent = false, queueNowEmpty = _activeQueue.isEmpty(), newCurrentTrack = currentTrack)
+        }
+        val removed = _activeQueue.removeAt(index)
+        val origIdx = originalQueue.indexOfFirst { it.uri == removed.uri }
+        if (origIdx >= 0) originalQueue.removeAt(origIdx)
+
+        val wasCurrent = index == currentIndex
+        when {
+            _activeQueue.isEmpty() -> currentIndex = -1
+            index < currentIndex -> currentIndex--
+            wasCurrent -> currentIndex = currentIndex.coerceAtMost(_activeQueue.lastIndex)
+        }
+        return RemoveResult(
+            removedCurrent = wasCurrent,
+            queueNowEmpty = _activeQueue.isEmpty(),
+            newCurrentTrack = currentTrack
+        )
+    }
+
+    fun jumpTo(index: Int): Track? {
+        if (index !in _activeQueue.indices) return null
+        currentIndex = index
+        return currentTrack
+    }
+
+    fun clear() {
+        originalQueue.clear()
+        _activeQueue.clear()
+        currentIndex = -1
+    }
+
+    /**
+     * Resolves the next index when a track ends naturally (STATE_ENDED).
+     * Always deterministic and strictly follows [activeQueue].
+     * Returns null only when playback should stop (empty queue, sleepEndOfTrack, or end of queue with RepeatMode.OFF).
+     */
+    fun resolveNaturalEndIndex(sleepEndOfTrack: Boolean): Int? {
+        if (_activeQueue.isEmpty() || sleepEndOfTrack) return null
+        return when (repeatMode) {
+            RepeatMode.ONE -> currentIndex.coerceIn(0, _activeQueue.lastIndex)
+            RepeatMode.ALL -> {
+                if (_activeQueue.size == 1) 0
+                else (currentIndex + 1) % _activeQueue.size
+            }
+            RepeatMode.OFF -> {
+                val next = currentIndex + 1
+                if (next < _activeQueue.size) next else null
+            }
+        }
+    }
+
+    /**
+     * Resolves manual Next button / Bluetooth skip target.
+     */
+    fun resolveSkipNextIndex(): Int? {
+        if (_activeQueue.isEmpty()) return null
+        return if (currentIndex + 1 < _activeQueue.size) {
+            currentIndex + 1
+        } else if (repeatMode == RepeatMode.ALL || repeatMode == RepeatMode.ONE) {
+            0
+        } else {
+            null
+        }
+    }
+
+    /**
+     * Resolves manual Previous button target (caller handles > 3.5s restart-current check).
+     */
+    fun resolveSkipPreviousIndex(): Int? {
+        if (_activeQueue.isEmpty()) return null
+        return if (currentIndex > 0) {
+            currentIndex - 1
+        } else if (repeatMode == RepeatMode.ALL) {
+            _activeQueue.lastIndex
+        } else {
+            0
+        }
+    }
+
+    /**
+     * Determines whether a crossfade should start now and returns the target next index + fade duration ms.
+     * Ensures:
+     * - RepeatMode.ONE, sleepEndOfTrack, quiet tails, unknown durations, and tracks too short for a blend
+     *   do NOT start a crossfade — instead they fall through cleanly to STATE_ENDED advancing.
+     */
+    fun crossfadeTarget(
+        crossfadeSeconds: Int,
+        durationMs: Long,
+        positionMs: Long,
+        isCrossfading: Boolean,
+        sleepEndOfTrack: Boolean,
+        tailIsQuiet: Boolean
+    ): Pair<Int, Long>? {
+        if (isCrossfading || sleepEndOfTrack || crossfadeSeconds <= 0 || tailIsQuiet) return null
+        if (repeatMode == RepeatMode.ONE) return null
+        if (_activeQueue.size <= 1) return null
+        val fadeMs = crossfadeSeconds.coerceIn(1, 12) * 1000L
+        // Unknown duration or track too short to meaningfully blend -> let STATE_ENDED handle it
+        if (durationMs <= fadeMs + 2_000L) return null
+        if (positionMs < durationMs - fadeMs) return null
+        val nextIdx = resolveNaturalEndIndex(sleepEndOfTrack = false) ?: return null
+        if (nextIdx == currentIndex) return null
+        return nextIdx to fadeMs
+    }
+}

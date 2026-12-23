@@ -6,16 +6,22 @@ import kotlin.math.abs
 import kotlin.math.min
 import kotlin.random.Random
 
+/**
+ * Real harmonic metadata parsed from explicit filename/tag hints.
+ * Values are null when unknown — NEVER invented from hashes.
+ */
 @Immutable
 data class HarmonicProfile(
-    val bpm: Int,
-    val camelotKey: String
-)
+    val bpm: Int? = null,
+    val camelotKey: String? = null
+) {
+    val hasKnownData: Boolean get() = bpm != null || camelotKey != null
+}
 
 /**
  * Pillar 2: Queue, Flow & Recommendations Intelligence
  * - Local "Vibe Graph" (Offline Radio based on learned A -> B transitions & audio affinity)
- * - Camelot / Harmonic Transition Queue ("DJ Flow")
+ * - Camelot / Harmonic Transition Queue ("DJ Flow") using REAL tag/filename BPM & key only
  * - True Shuffle (Anti-Clump artist/folder cooldown)
  */
 object SmartQueueEngine {
@@ -47,13 +53,14 @@ object SmartQueueEngine {
     )
 
     /**
-     * Estimates or reads explicit BPM, musical key (e.g. "136 bmin"), and Camelot harmonic key (1A..12B).
+     * Parses explicit BPM and Camelot / musical key tags from title or metadata.
+     * Returns null fields when not present — never synthesizes fake values.
      */
     fun estimateHarmonicProfile(
-        contentHash: String,
+        @Suppress("UNUSED_PARAMETER") contentHash: String,
         title: String,
-        durationMs: Long,
-        mood: SmartMoodCategory
+        @Suppress("UNUSED_PARAMETER") durationMs: Long,
+        @Suppress("UNUSED_PARAMETER") mood: SmartMoodCategory
     ): HarmonicProfile {
         val taggedCamelot = CAMELOT_TAG_REGEX.find(title)?.value?.uppercase()
         val taggedMusicalKey = MUSICAL_KEY_REGEX.find(title)?.let { m ->
@@ -64,29 +71,10 @@ object SmartQueueEngine {
         val taggedBpm = BPM_TAG_REGEX.find(title)?.groupValues?.getOrNull(1)?.toIntOrNull()
             ?: BPM_BEFORE_KEY_REGEX.find(title)?.groupValues?.getOrNull(1)?.toIntOrNull()
 
-        val hashSeed = contentHash.take(8).toLongOrNull(16) ?: title.hashCode().toLong()
-        val positiveSeed = abs(hashSeed)
-
-        val bpm = taggedBpm ?: when (mood) {
-            SmartMoodCategory.CHILL -> 76 + (positiveSeed % 22).toInt()
-            SmartMoodCategory.LATE_NIGHT -> 84 + (positiveSeed % 26).toInt()
-            SmartMoodCategory.ENERGY -> 124 + (positiveSeed % 28).toInt()
-            SmartMoodCategory.BEATS -> 118 + (positiveSeed % 30).toInt()
-            SmartMoodCategory.LOOPS_DEMOS -> 95 + (positiveSeed % 35).toInt()
-            SmartMoodCategory.ACAPELLA -> 92 + (positiveSeed % 26).toInt()
-            SmartMoodCategory.MUSIC, SmartMoodCategory.ALL -> {
-                val base = if (durationMs in 1..160_000L) 118 else 96
-                base + (positiveSeed % 34).toInt()
-            }
-        }.coerceIn(68, 174)
-
-        val camelot = taggedCamelot ?: taggedMusicalKey ?: run {
-            val number = (positiveSeed % 12).toInt() + 1
-            val letter = if ((positiveSeed / 12) % 2L == 0L) "A" else "B"
-            "$number$letter"
-        }
-
-        return HarmonicProfile(bpm = bpm, camelotKey = camelot)
+        return HarmonicProfile(
+            bpm = taggedBpm?.takeIf { it in 60..200 },
+            camelotKey = taggedCamelot ?: taggedMusicalKey
+        )
     }
 
     /**
@@ -103,56 +91,92 @@ object SmartQueueEngine {
     }
 
     /**
-     * Scores DJ transition compatibility (0.0..1.0) combining Camelot key closeness
-     * and BPM tempo proximity (ideal within ±8%).
+     * Scores DJ transition compatibility (0.0..1.0) using ONLY known BPM / Camelot values.
+     * Tracks with missing metadata score neutrally (0.35f) so real harmonic matches always win.
      */
     fun djCompatibilityScore(a: HarmonicProfile, b: HarmonicProfile): Float {
-        val keyDist = camelotDistance(a.camelotKey, b.camelotKey)
-        val keyScore = when (keyDist) {
-            0 -> 1.0f
-            1 -> 0.88f
-            2 -> 0.56f
-            3 -> 0.30f
-            else -> 0.12f
+        if (!a.hasKnownData || !b.hasKnownData) return 0.35f
+
+        var weightSum = 0f
+        var scoreSum = 0f
+
+        if (a.camelotKey != null && b.camelotKey != null) {
+            val keyDist = camelotDistance(a.camelotKey, b.camelotKey)
+            val keyScore = when (keyDist) {
+                0 -> 1.0f
+                1 -> 0.88f
+                2 -> 0.56f
+                3 -> 0.30f
+                else -> 0.12f
+            }
+            scoreSum += keyScore * 0.60f
+            weightSum += 0.60f
         }
-        val maxBpm = maxOf(a.bpm, b.bpm).coerceAtLeast(1)
-        val bpmPctDiff = abs(a.bpm - b.bpm).toFloat() / maxBpm.toFloat()
-        val bpmScore = when {
-            bpmPctDiff <= 0.04f -> 1.0f
-            bpmPctDiff <= 0.08f -> 0.85f
-            bpmPctDiff <= 0.14f -> 0.55f
-            else -> 0.20f
+
+        if (a.bpm != null && b.bpm != null) {
+            val maxBpm = maxOf(a.bpm, b.bpm).coerceAtLeast(1)
+            val bpmPctDiff = abs(a.bpm - b.bpm).toFloat() / maxBpm.toFloat()
+            val bpmScore = when {
+                bpmPctDiff <= 0.04f -> 1.0f
+                bpmPctDiff <= 0.08f -> 0.85f
+                bpmPctDiff <= 0.14f -> 0.55f
+                else -> 0.20f
+            }
+            scoreSum += bpmScore * 0.40f
+            weightSum += 0.40f
         }
-        return (keyScore * 0.60f + bpmScore * 0.40f).coerceIn(0f, 1f)
+
+        return if (weightSum > 0f) (scoreSum / weightSum).coerceIn(0f, 1f) else 0.35f
+    }
+
+    data class DjFlowResult(
+        val queue: List<Track>,
+        val tracksWithHarmonicData: Int,
+        val totalTracks: Int
+    ) {
+        val hasEnoughData: Boolean get() = tracksWithHarmonicData >= 2
     }
 
     /**
-     * Orders tracks into a smooth harmonic DJ Flow starting from [seed].
-     * Precomputes all profiles once so even 500+ track libraries sort in a few milliseconds.
+     * Orders tracks into a smooth harmonic DJ Flow starting from [seed] and reports how many
+     * tracks actually carried real BPM or musical key tags.
      */
-    fun buildDjFlowQueue(
+    fun buildDjFlowResult(
         seed: Track,
         pool: List<Track>,
         profiles: Map<String, HarmonicProfile>,
         hashFor: (Track) -> String
-    ): List<Track> {
-        if (pool.size <= 1) return listOf(seed)
-        val seedProfile = profiles[hashFor(seed)]
-            ?: estimateHarmonicProfile(hashFor(seed), seed.title, seed.durationMs, SmartMoodCategory.MUSIC)
+    ): DjFlowResult {
+        if (pool.size <= 1) return DjFlowResult(listOf(seed), 0, pool.size)
 
-        // Precompute track + profile pairs once (avoids O(N^2) regex & hash calls)
+        val seedHash = hashFor(seed)
+        val seedProfile = profiles[seedHash]
+            ?: estimateHarmonicProfile(seedHash, seed.title, seed.durationMs, SmartMoodCategory.MUSIC)
+
+        var knownCount = if (seedProfile.hasKnownData) 1 else 0
         val others = pool.filterNot { it.uri == seed.uri }
         val scoredTail = others.map { t ->
             val h = hashFor(t)
             val p = profiles[h] ?: estimateHarmonicProfile(h, t.title, t.durationMs, SmartMoodCategory.MUSIC)
+            if (p.hasKnownData) knownCount++
             Triple(t, p, djCompatibilityScore(seedProfile, p))
         }
 
-        // Greedy harmonic walk on top 90 compatible candidates; append remainder sorted by BPM proximity
-        val workingSize = min(scoredTail.size, 90)
-        val sortedBySeed = scoredTail.sortedByDescending { it.third }
-        val remaining = sortedBySeed.take(workingSize).toMutableList()
-        val overflow = sortedBySeed.drop(workingSize).map { it.first }
+        if (knownCount < 2) {
+            return DjFlowResult(
+                queue = listOf(seed) + others,
+                tracksWithHarmonicData = knownCount,
+                totalTracks = pool.size
+            )
+        }
+
+        // Prioritize tracks with known harmonic data for the greedy walk, then append unknown tracks
+        val knownOthers = scoredTail.filter { it.second.hasKnownData }.sortedByDescending { it.third }
+        val unknownOthers = scoredTail.filterNot { it.second.hasKnownData }.map { it.first }
+
+        val workingSize = min(knownOthers.size, 90)
+        val remaining = knownOthers.take(workingSize).toMutableList()
+        val overflow = knownOthers.drop(workingSize).map { it.first }
 
         val result = ArrayList<Track>(pool.size)
         result.add(seed)
@@ -173,12 +197,20 @@ object SmartQueueEngine {
             curProfile = chosen.second
         }
         result.addAll(overflow)
-        return result
+        result.addAll(unknownOthers)
+        return DjFlowResult(result, knownCount, pool.size)
     }
+
+    fun buildDjFlowQueue(
+        seed: Track,
+        pool: List<Track>,
+        profiles: Map<String, HarmonicProfile>,
+        hashFor: (Track) -> String
+    ): List<Track> = buildDjFlowResult(seed, pool, profiles, hashFor).queue
 
     /**
      * Local "Vibe Graph" offline radio builder using learned A -> B transitions,
-     * shared mood/artist affinity, and harmonic compatibility.
+     * shared mood/artist affinity, and real harmonic compatibility (when available).
      */
     fun buildVibeRadioQueue(
         seed: Track,
@@ -206,7 +238,6 @@ object SmartQueueEngine {
                 ?: estimateHarmonicProfile(candHash, cand.title, cand.durationMs, candMood)
 
             var score = 0f
-            // Learned local listening habits weigh heavily
             score += directEdge * 3.2f + reverseEdge * 1.4f
             if (candMood == seedMood) score += 2.0f
             if (cand.artist.equals(seed.artist, ignoreCase = true) && cand.artist != "Unknown Artist") {
@@ -215,11 +246,12 @@ object SmartQueueEngine {
             if (cand.album.equals(seed.album, ignoreCase = true) && cand.album != "Unknown Album") {
                 score += 0.6f
             }
-            score += djCompatibilityScore(seedProfile, candProfile) * 2.2f
+            if (seedProfile.hasKnownData && candProfile.hasKnownData) {
+                score += djCompatibilityScore(seedProfile, candProfile) * 2.2f
+            }
             score
         }
 
-        // Apply light anti-clump pass over ranked radio tail so one artist never dominates
         return listOf(seed) + applyArtistCooldown(ranked, artistCooldown = 2)
     }
 

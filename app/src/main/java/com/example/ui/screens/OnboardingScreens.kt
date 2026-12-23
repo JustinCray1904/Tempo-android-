@@ -249,9 +249,9 @@ fun TempoOnboardingScreen(
             OnboardingSlide(
                 badge = "OFFLINE FIRST",
                 title = "Your Music, Ready Now",
-                description = "A built-in test track (\"Gone\" by Juice WRLD) is already loaded so you can press Play immediately. Scan your device or import any folder with zero ads.",
+                description = "Scan your phone's local music library or import any folder with zero ads. Your tracks, covers, and playlists stay 100% offline on your device.",
                 icon = Icons.Rounded.LibraryMusic,
-                highlight = "Test track included"
+                highlight = "100% offline library"
             ),
             OnboardingSlide(
                 badge = "DUAL-DECK ENGINE",

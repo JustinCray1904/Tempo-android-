@@ -81,6 +81,11 @@ import com.example.ui.motion.tempoPressScale
 import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Close
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.StateFlow
+import com.example.intelligence.AudioContextHint
 import com.example.ui.theme.LocalTempoPalette
 import com.example.ui.theme.MonoBadgeStyle
 import kotlin.math.roundToInt
@@ -92,6 +97,7 @@ import kotlin.math.roundToInt
 fun MiniPlayerBar(
     track: Track,
     playback: PlaybackSnapshot,
+    positionMsFlow: StateFlow<Long>,
     audioModName: String?,
     onExpand: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -101,8 +107,9 @@ fun MiniPlayerBar(
     val palette = LocalTempoPalette.current
     val motion = LocalMotionConfig.current
     val haptics = LocalHapticFeedback.current
+    val positionMs by positionMsFlow.collectAsStateWithLifecycle()
     val progress = if (playback.durationMs > 0L) {
-        (playback.positionMs.toFloat() / playback.durationMs.toFloat()).coerceIn(0f, 1f)
+        (positionMs.toFloat() / playback.durationMs.toFloat()).coerceIn(0f, 1f)
     } else 0f
 
     val accentBorder = when {
@@ -240,9 +247,17 @@ fun MiniPlayerBar(
 fun NowPlayingScreen(
     track: Track,
     playback: PlaybackSnapshot,
+    positionMsFlow: StateFlow<Long>,
+    audioEnergyFlow: StateFlow<Float>,
+    crossfadeProgressFlow: StateFlow<Float>,
     audioModEnabled: Boolean,
     audioModLabel: String,
     crossfadeSeconds: Int,
+    contextHint: AudioContextHint? = null,
+    contextSuggestionsEnabled: Boolean = false,
+    dismissedContextPresetId: String? = null,
+    onApplyContextHint: () -> Unit = {},
+    onDismissContextHint: () -> Unit = {},
     onCollapse: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSeek: (Long) -> Unit,
@@ -259,6 +274,9 @@ fun NowPlayingScreen(
     val palette = LocalTempoPalette.current
     val motion = LocalMotionConfig.current
     val haptics = LocalHapticFeedback.current
+    val positionMs by positionMsFlow.collectAsStateWithLifecycle()
+    val audioEnergy by audioEnergyFlow.collectAsStateWithLifecycle()
+    val crossfadeProgress by crossfadeProgressFlow.collectAsStateWithLifecycle()
 
     var artPalette by androidx.compose.runtime.remember(track.id) {
         androidx.compose.runtime.mutableStateOf(
@@ -501,7 +519,7 @@ fun NowPlayingScreen(
                     artUri = track.albumArtUri,
                     contentDescription = "${track.title} cover art",
                     isPlaying = playback.isPlaying,
-                    audioEnergy = playback.audioEnergy,
+                    audioEnergy = audioEnergy,
                     audioModEnabled = audioModEnabled,
                     isCrossfading = playback.isCrossfading,
                     artworkPrimary = smoothArtPrimary,
@@ -520,11 +538,81 @@ fun NowPlayingScreen(
                 exit = fadeOut()
             ) {
                 TempoStatusBadge(
-                    label = "Equal-Power Crossfade ${(playback.crossfadeProgress * 100).roundToInt()}%",
+                    label = "Equal-Power Crossfade ${(crossfadeProgress * 100).roundToInt()}%",
                     accentColor = palette.secondary,
                     containerColor = palette.secondaryContainer,
                     modifier = Modifier.padding(bottom = 10.dp)
                 )
+            }
+
+            // Dismissible context-aware Audio Mod suggestion (never auto-applied)
+            val suggestedId = contextHint?.suggestedPresetId
+            val suggestionReason = contextHint?.suggestionReason
+            val showContextBanner = contextSuggestionsEnabled &&
+                !playback.isCrossfading &&
+                !suggestedId.isNullOrBlank() &&
+                !suggestionReason.isNullOrBlank() &&
+                suggestedId != dismissedContextPresetId
+            AnimatedVisibility(
+                visible = showContextBanner,
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                if (suggestionReason != null) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = palette.primaryContainer.copy(alpha = 0.85f),
+                        border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 10.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable(onClick = onApplyContextHint)
+                            .testTag("np_context_suggestion_card")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = palette.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = suggestionReason,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = palette.inkPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "Tap to apply Audio Mod • ${contextHint.outputLabel}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.inkSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = onDismissContextHint,
+                                modifier = Modifier.testTag("np_dismiss_context_hint")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Dismiss suggestion",
+                                    tint = palette.inkMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             // Track Info
@@ -553,7 +641,7 @@ fun NowPlayingScreen(
 
             // Liquid scrub bar
             TempoLiquidScrubber(
-                positionMs = playback.positionMs,
+                positionMs = positionMs,
                 durationMs = playback.durationMs,
                 onSeek = onSeek,
                 activeColor = if (palette.isLiquidGlass) Color.White else smoothArtPrimary

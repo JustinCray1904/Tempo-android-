@@ -17,6 +17,9 @@ interface TempoDao {
     @Query("SELECT * FROM playlist_tracks ORDER BY playlistId, position ASC")
     fun observeAllPlaylistTracks(): Flow<List<PlaylistTrackEntity>>
 
+    @Query("SELECT * FROM playlists WHERE id = :playlistId LIMIT 1")
+    suspend fun getPlaylistById(playlistId: Long): PlaylistEntity?
+
     @Query("SELECT * FROM playlist_tracks WHERE playlistId = :playlistId ORDER BY position ASC")
     suspend fun getPlaylistTracks(playlistId: Long): List<PlaylistTrackEntity>
 
@@ -80,6 +83,9 @@ interface TempoDao {
 
     @Query("DELETE FROM videos WHERE id = :videoId")
     suspend fun deleteVideo(videoId: String)
+
+    @Query("DELETE FROM videos WHERE id IN (:videoIds)")
+    suspend fun deleteVideosByIds(videoIds: List<String>)
 
     // Favorites
     @Query("SELECT * FROM favorite_tracks")

@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.util.concurrent.ConcurrentLinkedQueue
 
 @Immutable
 data class PlaybackSnapshot(
@@ -19,16 +20,13 @@ data class PlaybackSnapshot(
     val currentIndex: Int = -1,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
-    val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val shuffleEnabled: Boolean = false,
     val repeatMode: RepeatMode = RepeatMode.OFF,
     val isCrossfading: Boolean = false,
-    val crossfadeProgress: Float = 0f,
     val sleepTimerRemainingMs: Long? = null,
     val sleepTimerEndOfTrack: Boolean = false,
     val videoSpeed: Float = 1f,
-    val audioEnergy: Float = 0f,
     val errorMessage: String? = null
 ) {
     val isVideoMode: Boolean get() = currentVideo != null
@@ -37,12 +35,33 @@ data class PlaybackSnapshot(
 
 /**
  * Shared in-process bridge between [TempoPlaybackService] and the Compose UI layer.
- * Keeps UI reactivity instant without extra IPC serialization overhead for audio energy
- * or crossfade progress frames.
+ *
+ * Performance architecture:
+ * - [state] contains low-frequency structural playback changes (track, queue, playing, repeat, etc.).
+ * - [positionMs], [audioEnergy], and [crossfadeProgress] are dedicated hot flows so root
+ *   composables never recompose multiple times per second while playing.
+ *
+ * Reliability:
+ * - Commands issued before [TempoPlaybackService] finishes [onCreate] are queued and
+ *   automatically flushed in order once the service attaches.
  */
 object PlaybackEngineBridge {
     private val _state = MutableStateFlow(PlaybackSnapshot())
     val state: StateFlow<PlaybackSnapshot> = _state.asStateFlow()
+
+    private val _positionMs = MutableStateFlow(0L)
+    val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
+
+    private val _audioEnergy = MutableStateFlow(0f)
+    val audioEnergy: StateFlow<Float> = _audioEnergy.asStateFlow()
+
+    private val _crossfadeProgress = MutableStateFlow(0f)
+    val crossfadeProgress: StateFlow<Float> = _crossfadeProgress.asStateFlow()
+
+    private val _serviceReady = MutableStateFlow(false)
+    val serviceReady: StateFlow<Boolean> = _serviceReady.asStateFlow()
+
+    private val pendingCommands = ConcurrentLinkedQueue<(TempoPlaybackService) -> Unit>()
 
     @Volatile
     var activePlayerRef: Player? = null
@@ -50,106 +69,142 @@ object PlaybackEngineBridge {
 
     @Volatile
     var serviceInstance: TempoPlaybackService? = null
-        internal set
+        internal set(value) {
+            field = value
+            _serviceReady.value = value != null
+            if (value != null) {
+                while (true) {
+                    val cmd = pendingCommands.poll() ?: break
+                    cmd(value)
+                }
+            }
+        }
+
+    private fun runOrQueue(action: (TempoPlaybackService) -> Unit) {
+        val svc = serviceInstance
+        if (svc != null) {
+            action(svc)
+        } else {
+            // Cap buffer defensively so commands can't grow unbounded if service fails to start
+            while (pendingCommands.size >= 32) {
+                pendingCommands.poll()
+            }
+            pendingCommands.add(action)
+        }
+    }
 
     internal fun updateState(transform: (PlaybackSnapshot) -> PlaybackSnapshot) {
         _state.update(transform)
     }
 
+    internal fun updatePosition(posMs: Long) {
+        _positionMs.value = posMs.coerceAtLeast(0L)
+    }
+
     internal fun updateEnergy(energy: Float) {
-        // Fast non-blocking update smoothed slightly for visual serenity
-        _state.update { current ->
-            val smoothed = current.audioEnergy * 0.65f + energy * 0.35f
-            current.copy(audioEnergy = smoothed)
-        }
+        val prev = _audioEnergy.value
+        val smoothed = prev * 0.65f + energy * 0.35f
+        _audioEnergy.value = smoothed
+    }
+
+    internal fun updateCrossfadeProgress(progress: Float) {
+        _crossfadeProgress.value = progress.coerceIn(0f, 1f)
     }
 
     fun clearError() {
         _state.update { it.copy(errorMessage = null) }
     }
 
-    fun playTracks(tracks: List<Track>, startIndex: Int, autoPlay: Boolean = true) {
-        serviceInstance?.playTracks(tracks, startIndex, autoPlay)
+    fun playTracks(tracks: List<Track>, startIndex: Int, autoPlay: Boolean = true, initialPositionMs: Long = 0L) {
+        runOrQueue { it.playTracks(tracks, startIndex, autoPlay, initialPositionMs) }
     }
 
     fun playVideo(video: VideoItem, resumeFromLast: Boolean = true) {
-        serviceInstance?.playVideo(video, resumeFromLast)
+        runOrQueue { it.playVideo(video, resumeFromLast) }
     }
 
     fun exitVideoMode(savePosition: (String, Long) -> Unit) {
-        serviceInstance?.exitVideoMode(savePosition)
+        runOrQueue { it.exitVideoMode(savePosition) }
+    }
+
+    fun pauseVideoIfPlaying() {
+        serviceInstance?.pauseVideoIfPlaying()
     }
 
     fun togglePlayPause() {
-        serviceInstance?.togglePlayPause()
+        runOrQueue { it.togglePlayPause() }
     }
 
     fun seekTo(positionMs: Long) {
-        serviceInstance?.seekTo(positionMs)
+        runOrQueue { it.seekTo(positionMs) }
     }
 
     fun seekRelative(deltaMs: Long) {
-        serviceInstance?.seekRelative(deltaMs)
+        runOrQueue { it.seekRelative(deltaMs) }
     }
 
     fun skipNext() {
-        serviceInstance?.skipNext()
+        runOrQueue { it.skipNext() }
     }
 
     fun skipPrevious() {
-        serviceInstance?.skipPrevious()
+        runOrQueue { it.skipPrevious() }
     }
 
     fun jumpToQueueIndex(index: Int) {
-        serviceInstance?.jumpToQueueIndex(index)
+        runOrQueue { it.jumpToQueueIndex(index) }
     }
 
     fun removeFromQueue(index: Int) {
-        serviceInstance?.removeFromQueue(index)
+        runOrQueue { it.removeFromQueue(index) }
     }
 
     fun moveQueueItem(from: Int, to: Int) {
-        serviceInstance?.moveQueueItem(from, to)
+        runOrQueue { it.moveQueueItem(from, to) }
     }
 
     fun clearQueue() {
-        serviceInstance?.clearQueue()
+        runOrQueue { it.clearQueue() }
     }
 
     fun enqueueNext(track: Track) {
-        serviceInstance?.enqueueNext(track)
+        runOrQueue { it.enqueueNext(track) }
     }
 
     fun setShuffleEnabled(enabled: Boolean) {
-        serviceInstance?.setShuffleEnabled(enabled)
+        runOrQueue { it.setShuffleEnabled(enabled) }
     }
 
     fun setRepeatMode(mode: RepeatMode) {
-        serviceInstance?.setRepeatMode(mode)
+        runOrQueue { it.setRepeatMode(mode) }
     }
 
     fun applyAudioMod(params: AudioModParams) {
-        serviceInstance?.applyAudioMod(params)
+        runOrQueue { it.applyAudioMod(params) }
     }
 
     fun setCrossfadeSeconds(seconds: Int) {
-        serviceInstance?.setCrossfadeSeconds(seconds)
+        runOrQueue { it.setCrossfadeSeconds(seconds) }
     }
 
     fun setVideoSpeed(speed: Float) {
-        serviceInstance?.setVideoSpeed(speed)
+        runOrQueue { it.setVideoSpeed(speed) }
+    }
+
+    fun setVideoRepeatOne(enabled: Boolean) {
+        runOrQueue { it.setVideoRepeatOne(enabled) }
     }
 
     fun startSleepTimerMinutes(minutes: Int) {
-        serviceInstance?.startSleepTimerMinutes(minutes)
+        runOrQueue { it.startSleepTimerMinutes(minutes) }
     }
 
     fun startSleepTimerEndOfTrack() {
-        serviceInstance?.startSleepTimerEndOfTrack()
+        runOrQueue { it.startSleepTimerEndOfTrack() }
     }
 
     fun cancelSleepTimer() {
-        serviceInstance?.cancelSleepTimer()
+        runOrQueue { it.cancelSleepTimer() }
     }
 
     @Volatile
@@ -163,6 +218,9 @@ object PlaybackEngineBridge {
 
     @Volatile
     var onTrackTransition: ((fromUri: String, toUri: String) -> Unit)? = null
+
+    @Volatile
+    var onSaveVideoPosition: ((videoId: String, positionMs: Long) -> Unit)? = null
 
     @Volatile
     var smartCrossfadeEnabled: Boolean = true

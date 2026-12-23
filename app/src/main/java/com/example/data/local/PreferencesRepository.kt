@@ -127,7 +127,7 @@ class PreferencesRepository(private val context: Context) {
                 ?.let { runCatching { RepeatMode.valueOf(it) }.getOrNull() }
                 ?: RepeatMode.OFF,
             audioModStayOn = prefs[Keys.AUDIO_MOD_STAY_ON] ?: true,
-            defaultTapeMode = true,
+            defaultTapeMode = prefs[Keys.DEFAULT_TAPE_MODE] ?: true,
             activeSavedModId = prefs[Keys.ACTIVE_SAVED_MOD_ID]?.takeIf { it.isNotBlank() },
             loudnessNormalizationEnabled = prefs[Keys.LOUDNESS_NORM] ?: true,
             contextAwareAudioModEnabled = prefs[Keys.CONTEXT_AUDIO_MOD] ?: true,

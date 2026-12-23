@@ -456,4 +456,68 @@ class TempoCoreUnitTest {
                 com.example.data.local.AppPreferences.MIN_CUSTOM_BG_BLUR
         )
     }
+
+    @Test
+    fun unicodeTitlesNormalizeAndPunctuationOnlyTitlesNeverCollapse() {
+        val ti = com.example.intelligence.TrackMetadataIntelligence
+        val jp = com.example.data.model.Track(id = "jp", uri = "u://jp", title = "東京の夜", artist = "A", album = "X", durationMs = 180_000L)
+        val ar = com.example.data.model.Track(id = "ar", uri = "u://ar", title = "أغنية الليل", artist = "B", album = "X", durationMs = 180_000L)
+        val ru = com.example.data.model.Track(id = "ru", uri = "u://ru", title = "Ночь в городе", artist = "C", album = "X", durationMs = 180_000L)
+        val ko = com.example.data.model.Track(id = "ko", uri = "u://ko", title = "서울의 밤", artist = "D", album = "X", durationMs = 180_000L)
+        val punct1 = com.example.data.model.Track(id = "p1", uri = "u://p1", title = "...", artist = "E", album = "X", durationMs = 180_000L)
+        val punct2 = com.example.data.model.Track(id = "p2", uri = "u://p2", title = "!!!", artist = "E", album = "X", durationMs = 180_000L)
+
+        val stacked = ti.organizeLibrary(listOf(jp, ar, ru, ko, punct1, punct2))
+        assertEquals("All distinct Unicode and punctuation-only tracks must stay separate", 6, stacked.size)
+    }
+
+    @Test
+    fun pcmRmsTailSilenceAndReplayGainHeaderParsingWork() {
+        val ai = com.example.intelligence.AudioContextIntelligence
+        val quiet = ShortArray(2048) { 10 }
+        val loud = ShortArray(2048) { 18_000 }
+        val quietRms = ai.computePcm16Rms(quiet)
+        val loudRms = ai.computePcm16Rms(loud)
+        assertTrue("Loud RMS ($loudRms) must exceed quiet RMS ($quietRms)", loudRms > quietRms * 100f)
+        assertTrue(ai.detectTailSilencePcm16(quiet))
+        assertFalse(ai.detectTailSilencePcm16(loud))
+
+        val header = "ID3\u0003TXXX\u0000REPLAYGAIN_TRACK_GAIN\u0000-4.25 dB\u0000".toByteArray(Charsets.ISO_8859_1)
+        assertEquals(-4.25f, ai.parseReplayGainDbFromHeader(header) ?: 0f, 0.01f)
+    }
+
+    @Test
+    fun staleVersionOneAnalysisEntriesAreDiscardedByCodec() {
+        val codec = com.example.intelligence.SmartStatsCodec
+        val snap = com.example.intelligence.SmartStatsSnapshot(
+            analysisByHash = mapOf(
+                "old" to com.example.intelligence.AudioAnalysisEntry(contentHash = "old", analysisVersion = 1),
+                "new" to com.example.intelligence.AudioAnalysisEntry(contentHash = "new", analysisVersion = 2, bpm = 128, camelotKey = "8A")
+            )
+        )
+        val decoded = codec.decode(codec.encode(snap))
+        assertFalse("Stale v1 entry must be discarded", decoded.analysisByHash.containsKey("old"))
+        assertTrue("Current v2 entry must be kept", decoded.analysisByHash.containsKey("new"))
+    }
+
+    @Test
+    fun unknownTracksDoNotInventFakeBpmOrKeyAndDjFlowReportsInsufficientData() {
+        val qe = com.example.intelligence.SmartQueueEngine
+        val unknownProfile = qe.estimateHarmonicProfile(
+            contentHash = "abc123",
+            title = "Untitled Song",
+            durationMs = 200_000L,
+            mood = com.example.intelligence.SmartMoodCategory.ALL
+        )
+        assertEquals(null, unknownProfile.bpm)
+        assertEquals(null, unknownProfile.camelotKey)
+
+        val tracks = (1..3).map {
+            com.example.data.model.Track(id = "u$it", uri = "u://$it", title = "Song $it", artist = "A", album = "X", durationMs = 180_000L)
+        }
+        val res = qe.buildDjFlowResult(tracks.first(), tracks, emptyMap()) { it.id }
+        assertFalse("DJ Flow must report insufficient data when BPM/key tags are absent", res.hasEnoughData)
+        assertEquals(0, res.tracksWithHarmonicData)
+        assertEquals(3, res.queue.size)
+    }
 }

@@ -11,7 +11,9 @@ import com.example.data.local.PlaylistEntity
 import com.example.data.local.PreferencesRepository
 import com.example.data.local.TempoDao
 import com.example.data.local.TempoDatabase
+import android.graphics.BitmapFactory
 import androidx.core.content.FileProvider
+import com.example.data.media.AudioImportReport
 import com.example.data.media.LocalMediaScanner
 import com.example.data.media.TrackDetailsInfo
 import com.example.data.model.AudioModParams
@@ -50,7 +52,7 @@ class TempoRepository(private val context: Context) {
                     title = entity.title,
                     artist = entity.artist,
                     album = entity.album,
-                    albumArtUri = scanner.cachedArtworkUri(entity.uri),
+                    albumArtUri = scanner.cachedArtworkUri(entity.uri) ?: scanner.ensureArtworkUri(entity.uri),
                     durationMs = entity.durationMs,
                     dateAdded = entity.addedAt / 1000L,
                     mimeType = entity.mimeType,
@@ -128,21 +130,6 @@ class TempoRepository(private val context: Context) {
             }
         }
 
-    fun builtInTestTracks(): List<Track> = listOf(
-        Track(
-            id = "builtin_test_gone",
-            uri = "android.resource://${context.packageName}/${R.raw.test_track_gone}",
-            title = "Gone",
-            artist = "Juice WRLD",
-            album = "Tempo Test Track",
-            albumArtUri = "android.resource://${context.packageName}/${R.drawable.cover_test_gone}",
-            durationMs = 240_240L,
-            dateAdded = System.currentTimeMillis() / 1000L,
-            mimeType = "audio/mpeg",
-            isImportedSaf = false
-        )
-    )
-
     suspend fun removeImportedAudio(uri: String) {
         dao.deleteImportedAudio(uri)
         dao.removeFavorite(uri)
@@ -171,31 +158,60 @@ class TempoRepository(private val context: Context) {
 
     suspend fun scanDeviceAudio(): List<Track> = scanner.scanDeviceAudio()
 
-    suspend fun importAudioUris(uris: List<Uri>): Int {
-        val entities = uris.mapNotNull { uri ->
+    suspend fun importAudioUris(uris: List<Uri>): AudioImportReport = withContext(Dispatchers.IO) {
+        val entities = mutableListOf<com.example.data.local.ImportedAudioEntity>()
+        var failed = 0
+        var firstReason: String? = null
+        for (uri in uris) {
             takePersistableRead(uri)
-            scanner.extractAudioMetadata(uri)
+            try {
+                val meta = scanner.extractAudioMetadata(uri)
+                if (meta != null) {
+                    entities.add(meta)
+                } else {
+                    failed++
+                    if (firstReason == null) firstReason = "Unreadable audio metadata"
+                }
+            } catch (e: Exception) {
+                failed++
+                if (firstReason == null) firstReason = e.message ?: "Access denied"
+            }
         }
         if (entities.isNotEmpty()) {
             dao.upsertImportedAudio(entities)
         }
-        return entities.size
+        AudioImportReport(
+            importedCount = entities.size,
+            failedCount = failed,
+            failureSampleReason = firstReason
+        )
     }
 
-    suspend fun importAudioFolder(treeUri: Uri): Int {
+    suspend fun importAudioFolder(treeUri: Uri): AudioImportReport = withContext(Dispatchers.IO) {
         takePersistableRead(treeUri)
-        val audioUris = scanner.scanDocumentTreeForAudio(treeUri)
-        val entities = audioUris.mapNotNull { scanner.extractAudioMetadata(it) }
-        if (entities.isNotEmpty()) {
-            dao.upsertImportedAudio(entities)
-        }
-        return entities.size
+        val scan = scanner.scanDocumentTreeForAudio(treeUri)
+        val report = importAudioUris(scan.uris)
+        report.copy(
+            hitFileLimit = scan.hitFileLimit,
+            hitDepthLimit = scan.hitDepthLimit
+        )
     }
 
     suspend fun scanDeviceVideos(): List<VideoItem> {
         val entities = scanner.scanDeviceVideos()
+        val existing = dao.observeVideos().first()
+        val existingByUri = existing.associateBy { it.uri }
+        val scannedIds = entities.map { it.id }.toHashSet()
+
+        // Remove stale MediaStore video entries deleted from the device while keeping manually imported vid_* rows!
+        val staleMediaStoreIds = existing
+            .filter { it.id.startsWith("msvid_") && it.id !in scannedIds }
+            .map { it.id }
+        if (staleMediaStoreIds.isNotEmpty()) {
+            dao.deleteVideosByIds(staleMediaStoreIds)
+        }
+
         if (entities.isNotEmpty()) {
-            val existingByUri = dao.observeVideos().first().associateBy { it.uri }
             val merged = entities.map { entity ->
                 val prev = existingByUri[entity.uri]
                 if (prev != null && prev.lastPositionMs > 0L) {
@@ -225,17 +241,51 @@ class TempoRepository(private val context: Context) {
     suspend fun getVideoThumbnailUri(videoUri: String): String? =
         scanner.getOrCreateVideoThumbnail(videoUri)
 
-    suspend fun saveCustomBackgroundImage(sourceUri: Uri): String? = withContext(Dispatchers.IO) {
-        runCatching {
-            val dest = File(context.filesDir, "custom_app_bg_${System.currentTimeMillis()}.jpg")
-            // Clean previous background files
-            context.filesDir.listFiles { f -> f.name.startsWith("custom_app_bg_") }
-                ?.forEach { runCatching { it.delete() } }
+    /**
+     * Atomically copies a user-selected image to a temp file, validates its image bounds,
+     * swaps it into place, and deletes the previous file ONLY after the new one is valid.
+     */
+    private fun copyAndValidateImageAtomic(dir: File, prefix: String, sourceUri: Uri): String? {
+        if (!dir.exists()) dir.mkdirs()
+        val tmp = File(dir, "${prefix}_tmp_${System.currentTimeMillis()}.tmp")
+        val finalFile = File(dir, "${prefix}_${System.currentTimeMillis()}.jpg")
+        val copied = runCatching {
             context.contentResolver.openInputStream(sourceUri)?.use { input ->
-                dest.outputStream().use { output -> input.copyTo(output) }
-            } ?: return@runCatching null
-            dest.toURI().toString()
-        }.getOrNull()
+                tmp.outputStream().use { output -> input.copyTo(output) }
+            } ?: return@runCatching false
+            tmp.exists() && tmp.length() > 0L
+        }.getOrDefault(false)
+        if (!copied) {
+            runCatching { tmp.delete() }
+            return null
+        }
+        // Validate image header before replacing existing background/cover
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        val valid = runCatching {
+            BitmapFactory.decodeFile(tmp.absolutePath, bounds)
+            bounds.outWidth > 0 && bounds.outHeight > 0
+        }.getOrDefault(false)
+        if (!valid) {
+            runCatching { tmp.delete() }
+            return null
+        }
+        val moved = tmp.renameTo(finalFile) || runCatching {
+            tmp.copyTo(finalFile, overwrite = true)
+            tmp.delete()
+            true
+        }.getOrDefault(false)
+        if (!moved) {
+            runCatching { tmp.delete() }
+            return null
+        }
+        // Delete previous versions ONLY after new file succeeded
+        dir.listFiles { f -> f.name.startsWith("${prefix}_") && f.absolutePath != finalFile.absolutePath && !f.name.endsWith(".tmp") }
+            ?.forEach { runCatching { it.delete() } }
+        return finalFile.toURI().toString()
+    }
+
+    suspend fun saveCustomBackgroundImage(sourceUri: Uri): String? = withContext(Dispatchers.IO) {
+        copyAndValidateImageAtomic(context.filesDir, "custom_app_bg", sourceUri)
     }
 
     suspend fun clearCustomBackgroundImage() = withContext(Dispatchers.IO) {
@@ -244,16 +294,8 @@ class TempoRepository(private val context: Context) {
     }
 
     suspend fun updatePlaylistCover(playlistId: Long, sourceUri: Uri): String? = withContext(Dispatchers.IO) {
-        val savedUri = runCatching {
-            val dir = File(context.filesDir, "playlist_covers").apply { if (!exists()) mkdirs() }
-            val dest = File(dir, "pl_${playlistId}_${System.currentTimeMillis()}.jpg")
-            dir.listFiles { f -> f.name.startsWith("pl_${playlistId}_") }
-                ?.forEach { runCatching { it.delete() } }
-            context.contentResolver.openInputStream(sourceUri)?.use { input ->
-                dest.outputStream().use { output -> input.copyTo(output) }
-            } ?: return@runCatching null
-            dest.toURI().toString()
-        }.getOrNull()
+        val dir = File(context.filesDir, "playlist_covers")
+        val savedUri = copyAndValidateImageAtomic(dir, "pl_${playlistId}", sourceUri)
         if (savedUri != null) {
             dao.updatePlaylistCover(playlistId, savedUri)
         }
@@ -315,6 +357,7 @@ class TempoRepository(private val context: Context) {
     }
 
     suspend fun deletePlaylist(playlistId: Long) {
+        clearPlaylistCover(playlistId)
         dao.deletePlaylist(playlistId)
     }
 
@@ -355,6 +398,12 @@ class TempoRepository(private val context: Context) {
     suspend fun removeTrackFromPlaylist(playlistId: Long, trackUri: String) {
         val updated = dao.getPlaylistTracks(playlistId).map { it.trackUri }.filterNot { it == trackUri }
         dao.replacePlaylistTracks(playlistId, updated)
+    }
+
+    suspend fun hasCustomModNamed(name: String): Boolean {
+        val clean = name.trim()
+        if (clean.isEmpty()) return false
+        return dao.getCustomModByName(clean) != null
     }
 
     suspend fun saveCustomMod(name: String, params: AudioModParams): Result<String> {
