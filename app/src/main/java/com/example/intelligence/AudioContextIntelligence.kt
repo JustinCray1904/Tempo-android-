@@ -157,63 +157,73 @@ object AudioContextIntelligence {
         runCatching {
             val uri = Uri.parse(track.uri)
             val digest = MessageDigest.getInstance("SHA-256")
-            val headBuf = ByteArray(16 * 1024)
-            val tailBuf = ByteArray(8 * 1024)
             var bytesReadTotal = 0L
 
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                val headRead = stream.read(headBuf)
-                if (headRead > 0) {
-                    digest.update(headBuf, 0, headRead)
-                    bytesReadTotal += headRead
-                }
-                // Keep a rolling window of the last chunk read for lightweight tail entropy/energy
-                val rolling = ByteArrayOutputStream()
-                val chunk = ByteArray(8 * 1024)
-                var lastChunkLen = 0
-                var read = stream.read(chunk)
-                var sampleCount = 0
-                var sumSq = 0.0
-                while (read > 0 && bytesReadTotal < 5 * 1024 * 1024) {
-                    bytesReadTotal += read
-                    // Fold periodic chunks into hash for uniqueness across re-encodes/copies
-                    if ((bytesReadTotal / 16384) % 4L == 0L) {
-                        digest.update(chunk, 0, read)
+            context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                val fileSize = afd.length
+                afd.createInputStream().use { stream ->
+                    val headBuf = ByteArray(64 * 1024)
+                    val headRead = stream.read(headBuf)
+                    var sampleCount = 0
+                    var sumSq = 0.0
+                    var lastBuf = headBuf
+                    var lastLen = headRead.coerceAtLeast(0)
+
+                    if (headRead > 0) {
+                        digest.update(headBuf, 0, headRead)
+                        bytesReadTotal += headRead
+                        var i = 0
+                        while (i < headRead) {
+                            val centered = ((headBuf[i].toInt() and 0xFF) - 128) / 128.0
+                            sumSq += centered * centered
+                            sampleCount++
+                            i += 16
+                        }
                     }
-                    // Estimate byte-level energy variance for fast non-blocking loudness proxy
-                    var i = 0
-                    while (i < read) {
-                        val centered = ((chunk[i].toInt() and 0xFF) - 128) / 128.0
-                        sumSq += centered * centered
-                        sampleCount++
-                        i += 16
+
+                    // Skip directly to the tail if file length is known and larger than 128 KB
+                    if (fileSize > 128 * 1024L) {
+                        val toSkip = fileSize - 64 * 1024L - headRead.coerceAtLeast(0)
+                        if (toSkip > 0L) {
+                            runCatching { stream.skip(toSkip) }
+                        }
+                        val tailBuf = ByteArray(64 * 1024)
+                        val tailRead = stream.read(tailBuf)
+                        if (tailRead > 0) {
+                            digest.update(tailBuf, 0, tailRead)
+                            bytesReadTotal += tailRead
+                            lastBuf = tailBuf
+                            lastLen = tailRead
+                            var i = 0
+                            while (i < tailRead) {
+                                val centered = ((tailBuf[i].toInt() and 0xFF) - 128) / 128.0
+                                sumSq += centered * centered
+                                sampleCount++
+                                i += 16
+                            }
+                        }
                     }
-                    if (read <= tailBuf.size) {
-                        System.arraycopy(chunk, 0, tailBuf, 0, read)
-                        lastChunkLen = read
-                    } else {
-                        System.arraycopy(chunk, read - tailBuf.size, tailBuf, 0, tailBuf.size)
-                        lastChunkLen = tailBuf.size
+
+                    if (fileSize > 0L) {
+                        digest.update(fileSize.toString().toByteArray(Charsets.UTF_8))
                     }
-                    read = stream.read(chunk)
-                }
-                rolling.close()
-                if (sampleCount > 0) {
-                    val rawEnergy = sqrt(sumSq / sampleCount).toFloat()
-                    // Map encoded byte entropy proxy smoothly around studio RMS center (0.12..0.28)
-                    rmsEstimate = (0.10f + (rawEnergy - 0.35f).coerceIn(0f, 0.4f) * 0.45f).coerceIn(0.11f, 0.28f)
-                }
-                if (lastChunkLen > 128) {
-                    var tailZeroOrPad = 0
-                    for (i in 0 until lastChunkLen) {
-                        val v = tailBuf[i].toInt() and 0xFF
-                        if (v == 0 || v == 0xFF || v == 0x55) tailZeroOrPad++
+                    if (sampleCount > 0) {
+                        val rawEnergy = sqrt(sumSq / sampleCount).toFloat()
+                        rmsEstimate = (0.10f + (rawEnergy - 0.35f).coerceIn(0f, 0.4f) * 0.45f).coerceIn(0.11f, 0.28f)
                     }
-                    tailQuiet = (tailZeroOrPad.toFloat() / lastChunkLen.toFloat()) > 0.32f
+                    if (lastLen > 128) {
+                        val inspectStart = (lastLen - 4096).coerceAtLeast(0)
+                        var tailZeroOrPad = 0
+                        for (i in inspectStart until lastLen) {
+                            val v = lastBuf[i].toInt() and 0xFF
+                            if (v == 0 || v == 0xFF || v == 0x55) tailZeroOrPad++
+                        }
+                        val span = (lastLen - inspectStart).coerceAtLeast(1)
+                        tailQuiet = (tailZeroOrPad.toFloat() / span.toFloat()) > 0.32f
+                    }
                 }
             }
             if (bytesReadTotal > 0L) {
-                digest.update(bytesReadTotal.toString().toByteArray(Charsets.UTF_8))
                 val hex = digest.digest().joinToString("") { "%02x".format(it) }
                 contentHash = hex.take(24)
             }

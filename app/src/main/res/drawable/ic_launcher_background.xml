@@ -1,5 +1,38 @@
 <?xml version="1.0" encoding="utf-8"?>
-<shape xmlns:android="http://schemas.android.com/apk/res/android"
-    android:shape="rectangle">
-    <solid android:color="#000000" />
-</shape>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Full-bleed glossy obsidian base so One UI squircles & Pixel circles never show double borders -->
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="0"
+                android:startY="0"
+                android:endX="108"
+                android:endY="108">
+                <item android:offset="0.0" android:color="#1E1E24" />
+                <item android:offset="0.42" android:color="#08080A" />
+                <item android:offset="1.0" android:color="#000000" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Soft glass specular sheen across upper-left quadrant -->
+    <path android:pathData="M0,0 L108,0 L108,42 C72,30 34,42 0,68 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="12"
+                android:startY="0"
+                android:endX="68"
+                android:endY="64">
+                <item android:offset="0.0" android:color="#33FFFFFF" />
+                <item android:offset="0.55" android:color="#12FFFFFF" />
+                <item android:offset="1.0" android:color="#00FFFFFF" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

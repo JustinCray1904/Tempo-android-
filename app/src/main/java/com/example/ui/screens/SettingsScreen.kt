@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.LightMode
@@ -117,6 +118,9 @@ fun SettingsScreen(
     onSetSmartCrossfade: (Boolean) -> Unit,
     onSetTrueShuffle: (Boolean) -> Unit,
     onSetDjFlow: (Boolean) -> Unit,
+    onPickCustomBackground: () -> Unit = {},
+    onClearCustomBackground: () -> Unit = {},
+    onSetCustomBackgroundBlur: (Float) -> Unit = {},
     scannerStatusText: String = "",
     audioOutputLabel: String = "Speaker"
 ) {
@@ -172,7 +176,7 @@ fun SettingsScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             SunMoonSliderToggle(
-                                isLightActive = palette.isLight,
+                                selectedMode = prefs.themeMode,
                                 onSlideToDark = { onSetThemeMode(TempoThemeMode.DARK) },
                                 onSlideToLight = { onSetThemeMode(TempoThemeMode.LIGHT) },
                                 modifier = Modifier.testTag("settings_sun_moon_slider")
@@ -272,6 +276,121 @@ fun SettingsScreen(
                                         }
                                     }
                                 }
+                            }
+                        }
+                        SettingsDivider()
+                        // Custom Whole-App Background Image + Min-Blur Slider
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Image,
+                                    contentDescription = null,
+                                    tint = if (prefs.customBackgroundUri != null) palette.primary else palette.inkSecondary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(Modifier.width(14.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Custom Background",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = palette.inkPrimary
+                                    )
+                                    Text(
+                                        text = if (prefs.customBackgroundUri != null) {
+                                            "Active across app • Now Playing keeps song artwork"
+                                        } else {
+                                            "Uses playing song colors across the whole app"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.inkMuted
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Surface(
+                                    onClick = onPickCustomBackground,
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = palette.primaryContainer,
+                                    border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.4f)),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(44.dp)
+                                        .testTag("settings_pick_custom_bg_button")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = if (prefs.customBackgroundUri != null) "Change Image" else "Choose Image",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                            color = palette.primary
+                                        )
+                                    }
+                                }
+                                if (prefs.customBackgroundUri != null) {
+                                    Surface(
+                                        onClick = onClearCustomBackground,
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = palette.surfaceHigh,
+                                        border = BorderStroke(1.dp, palette.border),
+                                        modifier = Modifier
+                                            .height(44.dp)
+                                            .testTag("settings_clear_custom_bg_button")
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.padding(horizontal = 16.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = "Clear",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = palette.inkSecondary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (prefs.customBackgroundUri != null) {
+                                Spacer(Modifier.height(12.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Background Blur",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = palette.inkPrimary
+                                    )
+                                    Text(
+                                        text = "${prefs.customBackgroundBlur.toInt()}dp (min ${AppPreferences.MIN_CUSTOM_BG_BLUR.toInt()})",
+                                        style = MonoBadgeStyle,
+                                        color = palette.primary
+                                    )
+                                }
+                                Slider(
+                                    value = prefs.customBackgroundBlur.coerceIn(
+                                        AppPreferences.MIN_CUSTOM_BG_BLUR,
+                                        AppPreferences.MAX_CUSTOM_BG_BLUR
+                                    ),
+                                    onValueChange = { onSetCustomBackgroundBlur(it) },
+                                    valueRange = AppPreferences.MIN_CUSTOM_BG_BLUR..AppPreferences.MAX_CUSTOM_BG_BLUR,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = palette.inkPrimary,
+                                        activeTrackColor = palette.primary,
+                                        inactiveTrackColor = palette.surfaceHigh
+                                    ),
+                                    modifier = Modifier.testTag("settings_custom_bg_blur_slider")
+                                )
                             }
                         }
                     }

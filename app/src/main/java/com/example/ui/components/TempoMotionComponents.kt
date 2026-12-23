@@ -80,36 +80,110 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * Root themed backdrop.
- * - Dark / Light: crisp clean canvas.
- * - Apple Liquid Glass: luminous multi-orb frosted atmospheric canvas that
- *   drifts smoothly in Fluid mode so translucent glass cards refract subtle color.
+ * Root themed backdrop:
+ * - If [customBgBitmap] is provided (user custom background image): renders it full-bleed
+ *   with a crisp readability veil, completely ignoring the playing song's artwork colors.
+ * - Else if [artworkPalette] is active: smoothly tints the WHOLE app background using
+ *   colors extracted from the currently playing song's artwork.
+ * - Otherwise: crisp Dark / Light surface or luminous Apple Liquid Glass orbs.
  */
 @Composable
 fun TempoAppBackdrop(
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    artworkPalette: com.example.ui.theme.ArtworkPalette? = null,
+    customBgBitmap: androidx.compose.ui.graphics.ImageBitmap? = null
 ) {
     val palette = LocalTempoPalette.current
     val motion = LocalMotionConfig.current
 
-    if (!palette.isLiquidGlass) {
-        Box(modifier = modifier.background(palette.background))
+    // 1. User-selected custom background image takes precedence on whole-app background
+    if (customBgBitmap != null) {
+        Box(modifier = modifier.background(palette.background)) {
+            androidx.compose.foundation.Image(
+                bitmap = customBgBitmap,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            // Theme-matched readability veil so cards and text always stay crisp
+            val veilAlphaTop = if (palette.isLight) 0.56f else if (palette.isLiquidGlass) 0.34f else 0.52f
+            val veilAlphaBot = if (palette.isLight) 0.72f else if (palette.isLiquidGlass) 0.44f else 0.72f
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                palette.background.copy(alpha = veilAlphaTop),
+                                palette.background.copy(alpha = (veilAlphaTop + veilAlphaBot) * 0.5f),
+                                palette.background.copy(alpha = veilAlphaBot)
+                            )
+                        )
+                    )
+            )
+        }
         return
     }
 
+    // 2. Non-Liquid-Glass themes tinted dynamically by playing song artwork colors (if any)
+    if (!palette.isLiquidGlass) {
+        if (artworkPalette == null) {
+            Box(modifier = modifier.background(palette.background))
+            return
+        }
+        val tintStrength = if (palette.isLight) 0.24f else 0.42f
+        val topTint = androidx.compose.ui.graphics.lerp(palette.background, artworkPalette.primary, tintStrength * 0.65f)
+        val botTint = androidx.compose.ui.graphics.lerp(palette.background, artworkPalette.secondary, tintStrength * 0.55f)
+        Box(modifier = modifier.background(Brush.verticalGradient(listOf(topTint, palette.background, botTint)))) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        listOf(artworkPalette.primary.copy(alpha = tintStrength * 0.85f), Color.Transparent),
+                        center = Offset(w * 0.18f, h * 0.10f),
+                        radius = w * 0.90f
+                    ),
+                    center = Offset(w * 0.18f, h * 0.10f),
+                    radius = w * 0.90f
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        listOf(artworkPalette.secondary.copy(alpha = tintStrength * 0.65f), Color.Transparent),
+                        center = Offset(w * 0.86f, h * 0.78f),
+                        radius = w * 0.86f
+                    ),
+                    center = Offset(w * 0.86f, h * 0.78f),
+                    radius = w * 0.86f
+                )
+            }
+        }
+        return
+    }
+
+    // 3. Liquid Glass theme — harmonizes frosted orbs with playing track artwork palette when playing
+    val orbA = artworkPalette?.primary ?: Color(0xFFA7B8FF)
+    val orbB = artworkPalette?.secondary ?: Color(0xFFE7A2D9)
+    val orbC = artworkPalette?.glow ?: Color(0xFF9EA5FF)
+    val baseTop = if (artworkPalette != null) {
+        androidx.compose.ui.graphics.lerp(Color(0xFF45467A), artworkPalette.backdropTop, 0.58f)
+    } else Color(0xFF5C60A6)
+    val baseMid = if (artworkPalette != null) {
+        androidx.compose.ui.graphics.lerp(Color(0xFF5B5190), artworkPalette.primary, 0.34f)
+    } else Color(0xFF7D6FB8)
+    val baseBot = if (artworkPalette != null) {
+        androidx.compose.ui.graphics.lerp(Color(0xFF3E3B6E), artworkPalette.backdropBottom, 0.62f)
+    } else Color(0xFF5A5294)
+
     if (!motion.enableAmbientMesh) {
         Canvas(
-            modifier = modifier.background(
-                Brush.verticalGradient(
-                    listOf(Color(0xFF5D5E9E), Color(0xFF7B6FB2), Color(0xFF5B5592))
-                )
-            )
+            modifier = modifier.background(Brush.verticalGradient(listOf(baseTop, baseMid, baseBot)))
         ) {
             val w = size.width
             val h = size.height
             drawCircle(
                 brush = Brush.radialGradient(
-                    listOf(Color(0xFFA7B8FF).copy(alpha = 0.70f), Color.Transparent),
+                    listOf(orbA.copy(alpha = 0.64f), Color.Transparent),
                     center = Offset(w * 0.18f, h * 0.12f),
                     radius = w * 0.92f
                 ),
@@ -118,7 +192,7 @@ fun TempoAppBackdrop(
             )
             drawCircle(
                 brush = Brush.radialGradient(
-                    listOf(Color(0xFFE7A2D9).copy(alpha = 0.56f), Color.Transparent),
+                    listOf(orbB.copy(alpha = 0.54f), Color.Transparent),
                     center = Offset(w * 0.88f, h * 0.34f),
                     radius = w * 0.86f
                 ),
@@ -127,21 +201,12 @@ fun TempoAppBackdrop(
             )
             drawCircle(
                 brush = Brush.radialGradient(
-                    listOf(Color(0xFF9EA5FF).copy(alpha = 0.58f), Color.Transparent),
+                    listOf(orbC.copy(alpha = 0.50f), Color.Transparent),
                     center = Offset(w * 0.25f, h * 0.82f),
                     radius = w * 0.92f
                 ),
                 center = Offset(w * 0.25f, h * 0.82f),
                 radius = w * 0.92f
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    listOf(Color(0xFFC29BFF).copy(alpha = 0.54f), Color.Transparent),
-                    center = Offset(w * 0.84f, h * 0.86f),
-                    radius = w * 0.86f
-                ),
-                center = Offset(w * 0.84f, h * 0.86f),
-                radius = w * 0.86f
             )
         }
         return
@@ -159,19 +224,14 @@ fun TempoAppBackdrop(
     )
 
     Canvas(
-        modifier = modifier.background(
-            Brush.verticalGradient(
-                listOf(Color(0xFF5C60A6), Color(0xFF7D6FB8), Color(0xFF5A5294))
-            )
-        )
+        modifier = modifier.background(Brush.verticalGradient(listOf(baseTop, baseMid, baseBot)))
     ) {
         val w = size.width
         val h = size.height
 
-        // Luminous periwinkle-lavender top glow (subtle breathing, airy glass atmosphere)
         drawCircle(
             brush = Brush.radialGradient(
-                listOf(Color(0xFFB4C1FF).copy(alpha = 0.62f + 0.08f * breathe), Color.Transparent),
+                listOf(orbA.copy(alpha = 0.58f + 0.08f * breathe), Color.Transparent),
                 center = Offset(w * 0.16f, h * 0.12f),
                 radius = w * (0.94f + 0.04f * breathe)
             ),
@@ -179,10 +239,9 @@ fun TempoAppBackdrop(
             radius = w * (0.94f + 0.04f * breathe)
         )
 
-        // Iridescent rose-blush prism bloom
         drawCircle(
             brush = Brush.radialGradient(
-                listOf(Color(0xFFF0A6D6).copy(alpha = 0.48f + 0.10f * (1f - breathe)), Color.Transparent),
+                listOf(orbB.copy(alpha = 0.48f + 0.10f * (1f - breathe)), Color.Transparent),
                 center = Offset(w * 0.88f, h * 0.30f),
                 radius = w * 0.88f
             ),
@@ -190,10 +249,9 @@ fun TempoAppBackdrop(
             radius = w * 0.88f
         )
 
-        // Soft cornflower-indigo lower glass wash
         drawCircle(
             brush = Brush.radialGradient(
-                listOf(Color(0xFF8EA8FF).copy(alpha = 0.56f), Color.Transparent),
+                listOf(orbC.copy(alpha = 0.50f), Color.Transparent),
                 center = Offset(w * 0.24f, h * 0.82f),
                 radius = w * 0.96f
             ),
@@ -201,24 +259,13 @@ fun TempoAppBackdrop(
             radius = w * 0.96f
         )
 
-        // Gentle user-accent refraction tint
-        drawCircle(
-            brush = Brush.radialGradient(
-                listOf(palette.primary.copy(alpha = 0.22f), Color.Transparent),
-                center = Offset(w * 0.82f, h * 0.84f),
-                radius = w * 0.80f
-            ),
-            center = Offset(w * 0.82f, h * 0.84f),
-            radius = w * 0.80f
-        )
-
         // Frosted diagonal specular light veil across top-left rim
         drawRect(
             brush = Brush.linearGradient(
                 colors = listOf(
-                    Color.White.copy(alpha = 0.20f),
-                    Color.White.copy(alpha = 0.04f),
-                    Color.White.copy(alpha = 0.10f)
+                    Color.White.copy(alpha = 0.18f),
+                    Color.White.copy(alpha = 0.03f),
+                    Color.White.copy(alpha = 0.08f)
                 ),
                 start = Offset.Zero,
                 end = Offset(w, h)

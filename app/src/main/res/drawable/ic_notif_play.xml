@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="36dp"
+    android:height="36dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Bold chunky rounded filled play triangle -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M6.2,4.4 C6.2,3.1 7.7,2.3 8.8,3.0 L20.1,10.6 C21.1,11.3 21.1,12.7 20.1,13.4 L8.8,21.0 C7.7,21.7 6.2,20.9 6.2,19.6 Z" />
+</vector>

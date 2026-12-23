@@ -315,9 +315,11 @@ fun MusicScreen(
                 modifier = Modifier.weight(1f)
             ) { activeSubTab ->
                 when (activeSubTab) {
-                    MusicSubTab.SONGS -> SongsList(
+                    MusicSubTab.SONGS -> {
+                        val stackedByUri = remember(stackedTracks) { stackedTracks.associateBy { it.primary.uri } }
+                        SongsList(
                         tracks = tracks,
-                        stackedByUri = stackedTracks.associateBy { it.primary.uri },
+                        stackedByUri = stackedByUri,
                         selectedMood = selectedMood,
                         mostPlayed = if (searchQuery.isEmpty()) mostPlayed else null,
                         forgottenGems = if (searchQuery.isEmpty()) forgottenGems else emptyList(),
@@ -344,7 +346,8 @@ fun MusicScreen(
                             selectedArtist = artists.firstOrNull { a -> a.tracks.any { it.uri == track.uri } }
                         },
                         onRequestSetAs = { setAsTrack = it }
-                    )
+                        )
+                    }
                     MusicSubTab.ALBUMS -> AlbumsGrid(
                         albums = albums,
                         bottomContentPadding = bottomContentPadding,

@@ -10,7 +10,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -30,7 +32,11 @@ import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.ScreenRotation
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -54,6 +60,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -70,6 +77,10 @@ import kotlinx.coroutines.delay
 fun VideoPlayerScreen(
     video: VideoItem,
     playback: PlaybackSnapshot,
+    hasPrevious: Boolean = false,
+    hasNext: Boolean = false,
+    onPreviousVideo: () -> Unit = {},
+    onNextVideo: () -> Unit = {},
     onTogglePlayPause: () -> Unit,
     onSeek: (Long) -> Unit,
     onSeekRelative: (Long) -> Unit,
@@ -85,13 +96,21 @@ fun VideoPlayerScreen(
     var controlsVisible by remember { mutableStateOf(true) }
     var fillScreen by remember { mutableStateOf(false) }
     var landscape by remember { mutableStateOf(false) }
+    var loopVideo by remember { mutableStateOf(false) }
     var skipFeedback by remember { mutableStateOf<String?>(null) }
 
     val speeds = listOf(0.75f, 1f, 1.25f, 1.5f, 2f)
 
-    // Cleanly restore orientation when leaving video player
+    // Sync loop mode directly with active video player
+    LaunchedEffect(loopVideo, video.id) {
+        PlaybackEngineBridge.activePlayerRef?.repeatMode =
+            if (loopVideo) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+    }
+
+    // Cleanly restore orientation & repeat mode when leaving video player
     DisposableEffect(Unit) {
         onDispose {
+            PlaybackEngineBridge.activePlayerRef?.repeatMode = Player.REPEAT_MODE_OFF
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
@@ -246,6 +265,16 @@ fun VideoPlayerScreen(
                             color = accent
                         )
                     }
+                    IconButton(
+                        onClick = { loopVideo = !loopVideo },
+                        modifier = Modifier.testTag("video_loop_button")
+                    ) {
+                        Icon(
+                            imageVector = if (loopVideo) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                            contentDescription = if (loopVideo) "Looping video" else "Loop video",
+                            tint = if (loopVideo) accent else cinemaInk
+                        )
+                    }
                     IconButton(onClick = { fillScreen = !fillScreen }) {
                         Icon(
                             Icons.Rounded.AspectRatio,
@@ -273,13 +302,27 @@ fun VideoPlayerScreen(
                 Row(
                     modifier = Modifier.align(Alignment.Center),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(24.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     IconButton(
-                        onClick = { onSeekRelative(-10_000L) },
-                        modifier = Modifier.size(56.dp)
+                        onClick = onPreviousVideo,
+                        enabled = hasPrevious,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("video_prev_button")
                     ) {
-                        Icon(Icons.Rounded.Replay10, "Back 10 seconds", tint = cinemaInk, modifier = Modifier.size(34.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.SkipPrevious,
+                            contentDescription = "Previous video",
+                            tint = if (hasPrevious) cinemaInk else cinemaInk.copy(alpha = 0.35f),
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = { onSeekRelative(-10_000L) },
+                        modifier = Modifier.size(52.dp)
+                    ) {
+                        Icon(Icons.Rounded.Replay10, "Back 10 seconds", tint = cinemaInk, modifier = Modifier.size(32.dp))
                     }
                     Surface(
                         shape = CircleShape,
@@ -301,9 +344,23 @@ fun VideoPlayerScreen(
                     }
                     IconButton(
                         onClick = { onSeekRelative(10_000L) },
-                        modifier = Modifier.size(56.dp)
+                        modifier = Modifier.size(52.dp)
                     ) {
-                        Icon(Icons.Rounded.Forward10, "Forward 10 seconds", tint = cinemaInk, modifier = Modifier.size(34.dp))
+                        Icon(Icons.Rounded.Forward10, "Forward 10 seconds", tint = cinemaInk, modifier = Modifier.size(32.dp))
+                    }
+                    IconButton(
+                        onClick = onNextVideo,
+                        enabled = hasNext,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("video_next_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipNext,
+                            contentDescription = "Next video",
+                            tint = if (hasNext) cinemaInk else cinemaInk.copy(alpha = 0.35f),
+                            modifier = Modifier.size(30.dp)
+                        )
                     }
                 }
 
@@ -323,6 +380,7 @@ fun VideoPlayerScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
                             .padding(top = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically

@@ -194,11 +194,12 @@ fun AnimatedMoonIcon(
  * Tactile horizontal Sun / Moon theme slider:
  * - Slide LEFT  -> Moon (Dark theme)
  * - Slide RIGHT -> Sun  (Light theme)
- * Also supports direct tapping either side for instant spring glide.
+ * When Liquid Glass or System theme is active, NEITHER Dark nor Light is selected;
+ * the slider thumb fades away so only the active Glass/System tile is highlighted.
  */
 @Composable
 fun SunMoonSliderToggle(
-    isLightActive: Boolean,
+    selectedMode: com.example.data.model.TempoThemeMode,
     onSlideToDark: () -> Unit,
     onSlideToLight: () -> Unit,
     modifier: Modifier = Modifier
@@ -207,8 +208,16 @@ fun SunMoonSliderToggle(
     val motion = LocalMotionConfig.current
     val haptics = LocalHapticFeedback.current
 
+    val isDarkSelected = selectedMode == com.example.data.model.TempoThemeMode.DARK
+    val isLightSelected = selectedMode == com.example.data.model.TempoThemeMode.LIGHT
+    val hasSliderSelection = isDarkSelected || isLightSelected
+
     var dragProgress by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<Float?>(null) }
-    val targetFraction = if (isLightActive) 1f else 0f
+    val targetFraction = when {
+        isLightSelected -> 1f
+        isDarkSelected -> 0f
+        else -> 0.5f
+    }
     val animatedFraction by animateFloatAsState(
         targetValue = dragProgress ?: targetFraction,
         animationSpec = if (dragProgress != null) {
@@ -218,10 +227,15 @@ fun SunMoonSliderToggle(
         },
         label = "sun_moon_slider_pos"
     )
+    val thumbAlpha by animateFloatAsState(
+        targetValue = if (hasSliderSelection || dragProgress != null) 1f else 0f,
+        animationSpec = tween(220),
+        label = "sun_moon_thumb_alpha"
+    )
 
     val trackBg = if (palette.isLiquidGlass) {
         Brush.horizontalGradient(
-            listOf(Color(0x8824254E), Color(0x668274CE), Color(0x88F6CE88))
+            listOf(Color(0x5524254E), Color(0x448274CE), Color(0x55F6CE88))
         )
     } else {
         Brush.horizontalGradient(
@@ -238,8 +252,12 @@ fun SunMoonSliderToggle(
             .height(58.dp)
             .clip(CircleShape)
             .background(trackBg)
-            .border(1.dp, palette.cardBorderBrush(palette.primary.copy(alpha = 0.55f)), CircleShape)
-            .pointerInput(isLightActive) {
+            .border(
+                1.dp,
+                palette.cardBorderBrush(if (hasSliderSelection) palette.primary.copy(alpha = 0.55f) else null),
+                CircleShape
+            )
+            .pointerInput(selectedMode) {
                 detectHorizontalDragGestures(
                     onDragStart = { offset ->
                         dragProgress = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
@@ -251,10 +269,10 @@ fun SunMoonSliderToggle(
                     onDragEnd = {
                         val finalP = dragProgress ?: targetFraction
                         dragProgress = null
-                        if (finalP >= 0.5f && !isLightActive) {
+                        if (finalP >= 0.5f && !isLightSelected) {
                             motion.confirm(haptics)
                             onSlideToLight()
-                        } else if (finalP < 0.5f && isLightActive) {
+                        } else if (finalP < 0.5f && !isDarkSelected) {
                             motion.confirm(haptics)
                             onSlideToDark()
                         }
@@ -262,109 +280,122 @@ fun SunMoonSliderToggle(
                     onDragCancel = { dragProgress = null }
                 )
             }
-            .clickable {
-                motion.confirm(haptics)
-                if (isLightActive) onSlideToDark() else onSlideToLight()
-            }
             .padding(4.dp)
     ) {
         val pillWidth = maxWidth / 2f
         val maxOffset = maxWidth - pillWidth
 
-        // Inactive side hints
+        // Direct tap left/right zones so choosing Dark or Light works even from neutral Glass/System
         Row(modifier = Modifier.fillMaxSize()) {
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxSize(),
+                    .fillMaxSize()
+                    .clip(CircleShape)
+                    .clickable {
+                        motion.confirm(haptics)
+                        onSlideToDark()
+                    },
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 AnimatedMoonIcon(
                     isSelected = false,
-                    tint = if (palette.isLight) palette.inkSecondary else palette.inkMuted,
+                    tint = if (palette.isLiquidGlass) Color.White.copy(alpha = 0.72f)
+                    else if (palette.isLight) palette.inkSecondary else palette.inkMuted,
                     modifier = Modifier.size(20.dp)
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = "Dark",
                     style = MaterialTheme.typography.labelLarge,
-                    color = if (palette.isLight) palette.inkSecondary else palette.inkMuted
+                    color = if (palette.isLiquidGlass) Color.White.copy(alpha = 0.78f)
+                    else if (palette.isLight) palette.inkSecondary else palette.inkMuted
                 )
             }
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxSize(),
+                    .fillMaxSize()
+                    .clip(CircleShape)
+                    .clickable {
+                        motion.confirm(haptics)
+                        onSlideToLight()
+                    },
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 AnimatedSunIcon(
                     isSelected = false,
-                    tint = if (palette.isLight) palette.inkMuted else palette.inkSecondary,
+                    tint = if (palette.isLiquidGlass) Color.White.copy(alpha = 0.72f)
+                    else if (palette.isLight) palette.inkMuted else palette.inkSecondary,
                     modifier = Modifier.size(22.dp)
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = "Light",
                     style = MaterialTheme.typography.labelLarge,
-                    color = if (palette.isLight) palette.inkMuted else palette.inkSecondary
+                    color = if (palette.isLiquidGlass) Color.White.copy(alpha = 0.78f)
+                    else if (palette.isLight) palette.inkMuted else palette.inkSecondary
                 )
             }
         }
 
-        // Sliding luminous capsule thumb carrying the active Moon / Sun icon + label
-        val thumbTint = androidx.compose.ui.graphics.lerp(
-            Color(0xFF282B54),
-            Color(0xFFFFF8E6),
-            animatedFraction
-        )
-        val thumbInk = androidx.compose.ui.graphics.lerp(
-            Color(0xFFE0E7FF),
-            Color(0xFF92400E),
-            animatedFraction
-        )
-        Box(
-            modifier = Modifier
-                .offset(x = maxOffset * animatedFraction)
-                .width(pillWidth)
-                .height(50.dp)
-                .shadow(
-                    elevation = 10.dp,
-                    shape = CircleShape,
-                    ambientColor = if (animatedFraction > 0.5f) Color(0xFFF5A623) else Color(0xFF6B7CFF),
-                    spotColor = if (animatedFraction > 0.5f) Color(0xFFF5A623) else Color(0xFF6B7CFF)
-                )
-                .clip(CircleShape)
-                .background(thumbTint)
-                .border(1.dp, Color.White.copy(alpha = 0.65f), CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (animatedFraction >= 0.5f) {
-                    AnimatedSunIcon(
-                        isSelected = true,
-                        tint = Color(0xFFD98200),
-                        modifier = Modifier.size(24.dp)
+        // Sliding luminous capsule thumb — completely hidden when Glass or System is active
+        if (thumbAlpha > 0.02f) {
+            val thumbTint = androidx.compose.ui.graphics.lerp(
+                Color(0xFF282B54),
+                Color(0xFFFFF8E6),
+                animatedFraction
+            )
+            val thumbInk = androidx.compose.ui.graphics.lerp(
+                Color(0xFFE0E7FF),
+                Color(0xFF92400E),
+                animatedFraction
+            )
+            Box(
+                modifier = Modifier
+                    .offset(x = maxOffset * animatedFraction)
+                    .width(pillWidth)
+                    .height(50.dp)
+                    .graphicsLayer { alpha = thumbAlpha }
+                    .shadow(
+                        elevation = 10.dp * thumbAlpha,
+                        shape = CircleShape,
+                        ambientColor = if (animatedFraction > 0.5f) Color(0xFFF5A623) else Color(0xFF6B7CFF),
+                        spotColor = if (animatedFraction > 0.5f) Color(0xFFF5A623) else Color(0xFF6B7CFF)
                     )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "Light",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = thumbInk
-                    )
-                } else {
-                    AnimatedMoonIcon(
-                        isSelected = true,
-                        tint = Color(0xFFC7D2FE),
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "Dark",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = thumbInk
-                    )
+                    .clip(CircleShape)
+                    .background(thumbTint)
+                    .border(1.dp, Color.White.copy(alpha = 0.65f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (animatedFraction >= 0.5f) {
+                        AnimatedSunIcon(
+                            isSelected = true,
+                            tint = Color(0xFFD98200),
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Light",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = thumbInk
+                        )
+                    } else {
+                        AnimatedMoonIcon(
+                            isSelected = true,
+                            tint = Color(0xFFC7D2FE),
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Dark",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = thumbInk
+                        )
+                    }
                 }
             }
         }

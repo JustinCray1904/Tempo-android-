@@ -20,11 +20,18 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.session.CommandButton
+import androidx.media3.session.DefaultMediaNotificationProvider
+import androidx.media3.session.MediaNotification
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import com.google.common.collect.ImmutableList
 import com.example.MainActivity
 import com.example.R
+import com.example.data.local.PreferencesRepository
 import com.example.data.model.AudioModParams
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import com.example.data.model.RepeatMode
 import com.example.data.model.Track
 import com.example.data.model.VideoItem
@@ -136,6 +143,48 @@ class TempoPlaybackService : MediaSessionService() {
             .setSessionActivity(sessionActivityIntent)
             .build()
 
+        // Bold custom Tempo transport icons inside notification shade & lock-screen controls
+        val notifProvider = object : DefaultMediaNotificationProvider(this) {
+            override fun getMediaButtons(
+                session: MediaSession,
+                playerCommands: Player.Commands,
+                customLayout: ImmutableList<CommandButton>,
+                showPauseButton: Boolean
+            ): ImmutableList<CommandButton> {
+                val builder = ImmutableList.Builder<CommandButton>()
+                if (playerCommands.contains(Player.COMMAND_SEEK_TO_PREVIOUS)) {
+                    builder.add(
+                        CommandButton.Builder()
+                            .setPlayerCommand(Player.COMMAND_SEEK_TO_PREVIOUS)
+                            .setIconResId(R.drawable.ic_notif_prev)
+                            .setDisplayName("Previous")
+                            .build()
+                    )
+                }
+                if (playerCommands.contains(Player.COMMAND_PLAY_PAUSE)) {
+                    builder.add(
+                        CommandButton.Builder()
+                            .setPlayerCommand(Player.COMMAND_PLAY_PAUSE)
+                            .setIconResId(if (showPauseButton) R.drawable.ic_notif_pause else R.drawable.ic_notif_play)
+                            .setDisplayName(if (showPauseButton) "Pause" else "Play")
+                            .build()
+                    )
+                }
+                if (playerCommands.contains(Player.COMMAND_SEEK_TO_NEXT)) {
+                    builder.add(
+                        CommandButton.Builder()
+                            .setPlayerCommand(Player.COMMAND_SEEK_TO_NEXT)
+                            .setIconResId(R.drawable.ic_notif_next)
+                            .setDisplayName("Next")
+                            .build()
+                    )
+                }
+                return builder.build()
+            }
+        }
+        notifProvider.setSmallIcon(R.drawable.ic_tempo_notif_small)
+        setMediaNotificationProvider(notifProvider)
+
         PlaybackEngineBridge.serviceInstance = this
         PlaybackEngineBridge.activePlayerRef = deckA
         startPositionTicker()
@@ -146,10 +195,35 @@ class TempoPlaybackService : MediaSessionService() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        val player = activePlayer
-        if (!player.playWhenReady || player.mediaItemCount == 0) {
-            stopSelf()
+        // Always remember last played track & position, then stop playback completely when swiped from Recents
+        val lastTrack = currentQueue.getOrNull(currentIndex)
+        val lastPos = runCatching { activePlayer.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
+        if (currentVideo == null && lastTrack != null) {
+            runCatching {
+                runBlocking(Dispatchers.IO) {
+                    withTimeoutOrNull(450L) {
+                        PreferencesRepository(applicationContext).saveLastPlayback(lastTrack.uri, lastPos)
+                    }
+                }
+            }
         }
+        crossfadeJob?.cancel()
+        sleepTimerJob?.cancel()
+        isCrossfading = false
+        runCatching {
+            deckA.playWhenReady = false
+            deckA.pause()
+            deckA.stop()
+            deckB.playWhenReady = false
+            deckB.pause()
+            deckB.stop()
+        }
+        runCatching {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            val nm = getSystemService(NotificationManager::class.java)
+            nm?.cancelAll()
+        }
+        stopSelf()
     }
 
     override fun onDestroy() {

@@ -20,11 +20,34 @@ data class HarmonicProfile(
  */
 object SmartQueueEngine {
 
-    private val BPM_TAG_REGEX = Regex("\\b([6-9]\\d|1\\d\\d|200)\\s*bpm\\b", RegexOption.IGNORE_CASE)
+    private val BPM_TAG_REGEX = Regex(
+        "\\b([6-9]\\d|1\\d\\d|200)\\s*(?:bpm|(?=[a-g][#b]?\\s*(?:min|maj|m)\\b))",
+        RegexOption.IGNORE_CASE
+    )
+    private val BPM_BEFORE_KEY_REGEX = Regex(
+        "\\b([6-9]\\d|1\\d\\d|200)\\s+[a-g][#b]?\\s*(min|maj)\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val MUSICAL_KEY_REGEX = Regex("\\b([a-g][#b]?)\\s*(min|maj|m)\\b", RegexOption.IGNORE_CASE)
     private val CAMELOT_TAG_REGEX = Regex("\\b(1[0-2]|[1-9])([AB])\\b", RegexOption.IGNORE_CASE)
 
+    private val KEY_TO_CAMELOT = mapOf(
+        "abmin" to "1A", "g#min" to "1A", "abm" to "1A", "g#m" to "1A", "bmaj" to "1B",
+        "ebmin" to "2A", "d#min" to "2A", "ebm" to "2A", "d#m" to "2A", "f#maj" to "2B", "gbmaj" to "2B",
+        "bbmin" to "3A", "a#min" to "3A", "bbm" to "3A", "a#m" to "3A", "dbmaj" to "3B", "c#maj" to "3B",
+        "fmin" to "4A", "fm" to "4A", "abmaj" to "4B", "g#maj" to "4B",
+        "cmin" to "5A", "cm" to "5A", "ebmaj" to "5B", "d#maj" to "5B",
+        "gmin" to "6A", "gm" to "6A", "bbmaj" to "6B", "a#maj" to "6B",
+        "dmin" to "7A", "dm" to "7A", "fmaj" to "7B",
+        "amin" to "8A", "am" to "8A", "cmaj" to "8B",
+        "emin" to "9A", "em" to "9A", "gmaj" to "9B",
+        "bmin" to "10A", "bm" to "10A", "dmaj" to "10B",
+        "f#min" to "11A", "gbmin" to "11A", "f#m" to "11A", "gbm" to "11A", "amaj" to "11B",
+        "c#min" to "12A", "dbmin" to "12A", "c#m" to "12A", "dbm" to "12A", "emaj" to "12B"
+    )
+
     /**
-     * Estimates or reads explicit BPM and Camelot harmonic key (1A..12B).
+     * Estimates or reads explicit BPM, musical key (e.g. "136 bmin"), and Camelot harmonic key (1A..12B).
      */
     fun estimateHarmonicProfile(
         contentHash: String,
@@ -32,8 +55,14 @@ object SmartQueueEngine {
         durationMs: Long,
         mood: SmartMoodCategory
     ): HarmonicProfile {
-        val taggedKey = CAMELOT_TAG_REGEX.find(title)?.value?.uppercase()
+        val taggedCamelot = CAMELOT_TAG_REGEX.find(title)?.value?.uppercase()
+        val taggedMusicalKey = MUSICAL_KEY_REGEX.find(title)?.let { m ->
+            val root = m.groupValues[1].lowercase()
+            val mode = m.groupValues[2].lowercase()
+            KEY_TO_CAMELOT["$root$mode"]
+        }
         val taggedBpm = BPM_TAG_REGEX.find(title)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            ?: BPM_BEFORE_KEY_REGEX.find(title)?.groupValues?.getOrNull(1)?.toIntOrNull()
 
         val hashSeed = contentHash.take(8).toLongOrNull(16) ?: title.hashCode().toLong()
         val positiveSeed = abs(hashSeed)
@@ -51,7 +80,7 @@ object SmartQueueEngine {
             }
         }.coerceIn(68, 174)
 
-        val camelot = taggedKey ?: run {
+        val camelot = taggedCamelot ?: taggedMusicalKey ?: run {
             val number = (positiveSeed % 12).toInt() + 1
             val letter = if ((positiveSeed / 12) % 2L == 0L) "A" else "B"
             "$number$letter"
@@ -99,6 +128,7 @@ object SmartQueueEngine {
 
     /**
      * Orders tracks into a smooth harmonic DJ Flow starting from [seed].
+     * Precomputes all profiles once so even 500+ track libraries sort in a few milliseconds.
      */
     fun buildDjFlowQueue(
         seed: Track,
@@ -107,25 +137,42 @@ object SmartQueueEngine {
         hashFor: (Track) -> String
     ): List<Track> {
         if (pool.size <= 1) return listOf(seed)
-        val remaining = pool.filterNot { it.uri == seed.uri }.toMutableList()
-        val result = mutableListOf(seed)
-        var current = seed
+        val seedProfile = profiles[hashFor(seed)]
+            ?: estimateHarmonicProfile(hashFor(seed), seed.title, seed.durationMs, SmartMoodCategory.MUSIC)
+
+        // Precompute track + profile pairs once (avoids O(N^2) regex & hash calls)
+        val others = pool.filterNot { it.uri == seed.uri }
+        val scoredTail = others.map { t ->
+            val h = hashFor(t)
+            val p = profiles[h] ?: estimateHarmonicProfile(h, t.title, t.durationMs, SmartMoodCategory.MUSIC)
+            Triple(t, p, djCompatibilityScore(seedProfile, p))
+        }
+
+        // Greedy harmonic walk on top 90 compatible candidates; append remainder sorted by BPM proximity
+        val workingSize = min(scoredTail.size, 90)
+        val sortedBySeed = scoredTail.sortedByDescending { it.third }
+        val remaining = sortedBySeed.take(workingSize).toMutableList()
+        val overflow = sortedBySeed.drop(workingSize).map { it.first }
+
+        val result = ArrayList<Track>(pool.size)
+        result.add(seed)
+        var curProfile = seedProfile
 
         while (remaining.isNotEmpty()) {
-            val curProfile = profiles[hashFor(current)]
-                ?: estimateHarmonicProfile(hashFor(current), current.title, current.durationMs, SmartMoodCategory.MUSIC)
-
-            val bestIdx = remaining.indices.maxByOrNull { idx ->
-                val cand = remaining[idx]
-                val candProfile = profiles[hashFor(cand)]
-                    ?: estimateHarmonicProfile(hashFor(cand), cand.title, cand.durationMs, SmartMoodCategory.MUSIC)
-                djCompatibilityScore(curProfile, candProfile)
-            } ?: 0
-
-            val next = remaining.removeAt(bestIdx)
-            result.add(next)
-            current = next
+            var bestIdx = 0
+            var bestScore = -1f
+            for (i in remaining.indices) {
+                val s = djCompatibilityScore(curProfile, remaining[i].second)
+                if (s > bestScore) {
+                    bestScore = s
+                    bestIdx = i
+                }
+            }
+            val chosen = remaining.removeAt(bestIdx)
+            result.add(chosen.first)
+            curProfile = chosen.second
         }
+        result.addAll(overflow)
         return result
     }
 

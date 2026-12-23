@@ -389,5 +389,71 @@ class TempoCoreUnitTest {
         assertEquals(0L, ai.smartCrossfadeMs(configuredSeconds = 6, outgoingTailIsQuiet = true))
         assertEquals(6_000L, ai.smartCrossfadeMs(configuredSeconds = 6, outgoingTailIsQuiet = false))
     }
-}
 
+    @Test
+    fun calibratedFilenameCleanerHandlesProducerAndLeakPatterns() {
+        val ti = com.example.intelligence.TrackMetadataIntelligence
+
+        val (a1, t1) = ti.inferArtistAndTitle("(guitar,gunna) Calendar @prodbypesto 18...", "Local File")
+        assertEquals("Calendar", t1)
+        assertEquals("prodbypesto", a1)
+
+        val (a2, t2) = ti.inferArtistAndTitle("(loop) green bean 136 bmin @prod.r...", "Local File")
+        assertEquals("green bean", t2)
+        assertTrue("Expected non-generic artist for loop, got '$a2'", a2 != "Local File")
+
+        val (a3, t3) = ti.inferArtistAndTitle("(s) @blaxtone - 'Never Give You Up' [", "Local File")
+        assertEquals("Never Give You Up", t3)
+        assertEquals("blaxtone", a3)
+
+        val (a4, t4) = ti.inferArtistAndTitle("(Tjay, Chris Brown) Bino - For My Bro", "Local File")
+        assertEquals("Bino", a4)
+        assertEquals("For My Bro", t4)
+
+        val (a5, t5) = ti.inferArtistAndTitle("21 Savage feat Metro Boomin Glock", "Local File")
+        assertTrue("Expected artist to include 21 Savage, got '$a5'", a5.contains("21 Savage"))
+        assertTrue("Expected cleaned title, got '$t5'", t5.isNotBlank())
+
+        // Mood classification for producer beats & loops
+        val loopTrack = com.example.data.model.Track(
+            id = "l1",
+            uri = "content://downloads/green_bean.mp3",
+            title = "(loop) green bean 136 bmin @prod.r",
+            artist = "Local File",
+            album = "Imported",
+            durationMs = 208_000L
+        )
+        assertEquals(com.example.intelligence.SmartMoodCategory.LOOPS_DEMOS, ti.classifyMood(loopTrack))
+
+        val beatTrack = com.example.data.model.Track(
+            id = "b1",
+            uri = "content://downloads/calendar.mp3",
+            title = "(guitar,gunna) Calendar @prodbypesto 18...",
+            artist = "Local File",
+            album = "Imported",
+            durationMs = 109_000L
+        )
+        assertEquals(com.example.intelligence.SmartMoodCategory.BEATS, ti.classifyMood(beatTrack))
+    }
+
+    @Test
+    fun harmonicParserExtractsInlineBpmAndKey() {
+        val profile = com.example.intelligence.SmartQueueEngine.estimateHarmonicProfile(
+            contentHash = "hk1",
+            title = "(loop) green bean 136 bmin @prod.r",
+            durationMs = 208_000L,
+            mood = com.example.intelligence.SmartMoodCategory.LOOPS_DEMOS
+        )
+        assertEquals(136, profile.bpm)
+        assertEquals("10A", profile.camelotKey)
+    }
+
+    @Test
+    fun customBackgroundEnforcesMinimumBlur() {
+        assertEquals(12f, com.example.data.local.AppPreferences.MIN_CUSTOM_BG_BLUR, 0.001f)
+        assertTrue(
+            com.example.data.local.AppPreferences.MAX_CUSTOM_BG_BLUR >
+                com.example.data.local.AppPreferences.MIN_CUSTOM_BG_BLUR
+        )
+    }
+}

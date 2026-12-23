@@ -2,8 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Offline local music scanning (API 33+ uses READ_MEDIA_AUDIO; older uses READ_EXTERNAL_STORAGE) -->
+    <!-- Offline local music & video scanning (API 33+ uses READ_MEDIA_AUDIO/VIDEO; older uses READ_EXTERNAL_STORAGE) -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />

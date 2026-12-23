@@ -68,6 +68,108 @@ object ArtworkColorExtractor {
         return extracted
     }
 
+    private val customBgCache = ConcurrentHashMap<String, ImageBitmap>()
+
+    /**
+     * Decodes and blurs a user-selected background image off the main thread.
+     * Supports Android 9 (API 28) through Android 16+ with user-controlled [blurRadius]
+     * clamped to at least [minBlur] so UI text stays legible everywhere.
+     */
+    suspend fun loadBlurredBackground(
+        context: Context,
+        imageUri: String?,
+        blurRadius: Float,
+        minBlur: Float = 12f
+    ): ImageBitmap? {
+        if (imageUri.isNullOrBlank()) return null
+        val safeBlur = blurRadius.coerceAtLeast(minBlur)
+        val quantized = (safeBlur / 2f).toInt() * 2
+        val cacheKey = "${imageUri}__b$quantized"
+        customBgCache[cacheKey]?.let { return it }
+
+        val blurred = withContext(Dispatchers.IO) {
+            runCatching {
+                val uri = Uri.parse(imageUri)
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                context.contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, bounds)
+                }
+                val maxDim = max(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+                var sample = 1
+                while (maxDim / sample > 480) sample *= 2
+                val opts = BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                val decoded = context.contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, opts)
+                } ?: return@runCatching null
+
+                // Scale proportionally to max edge 180px for silky fast 3-pass Gaussian-like blur
+                val scale = 180f / max(decoded.width, decoded.height).coerceAtLeast(1).toFloat()
+                val tw = (decoded.width * scale).toInt().coerceIn(48, 180)
+                val th = (decoded.height * scale).toInt().coerceIn(48, 180)
+                val small = Bitmap.createScaledBitmap(decoded, tw, th, true)
+                if (small !== decoded && !decoded.isRecycled) decoded.recycle()
+
+                val boxRadius = ((safeBlur / 60f) * 14f).toInt().coerceIn(3, 14)
+                val out = applyBoxBlur(small, boxRadius, passes = 3)
+                if (out !== small && !small.isRecycled) small.recycle()
+                out.asImageBitmap()
+            }.getOrNull()
+        } ?: return null
+
+        // Keep cache tiny (latest ~4 blur steps)
+        if (customBgCache.size > 6) customBgCache.clear()
+        customBgCache[cacheKey] = blurred
+        return blurred
+    }
+
+    private fun applyBoxBlur(source: Bitmap, radius: Int, passes: Int): Bitmap {
+        val w = source.width
+        val h = source.height
+        var src = IntArray(w * h)
+        var dst = IntArray(w * h)
+        source.getPixels(src, 0, w, 0, 0, w, h)
+
+        repeat(passes) {
+            for (y in 0 until h) {
+                val rowOff = y * w
+                for (x in 0 until w) {
+                    var rSum = 0; var gSum = 0; var bSum = 0; var count = 0
+                    val x0 = (x - radius).coerceAtLeast(0)
+                    val x1 = (x + radius).coerceAtMost(w - 1)
+                    for (ix in x0..x1) {
+                        val c = src[rowOff + ix]
+                        rSum += (c ushr 16) and 0xFF
+                        gSum += (c ushr 8) and 0xFF
+                        bSum += c and 0xFF
+                        count++
+                    }
+                    dst[rowOff + x] = (0xFF shl 24) or ((rSum / count) shl 16) or ((gSum / count) shl 8) or (bSum / count)
+                }
+            }
+            for (x in 0 until w) {
+                for (y in 0 until h) {
+                    var rSum = 0; var gSum = 0; var bSum = 0; var count = 0
+                    val y0 = (y - radius).coerceAtLeast(0)
+                    val y1 = (y + radius).coerceAtMost(h - 1)
+                    for (iy in y0..y1) {
+                        val c = dst[iy * w + x]
+                        rSum += (c ushr 16) and 0xFF
+                        gSum += (c ushr 8) and 0xFF
+                        bSum += c and 0xFF
+                        count++
+                    }
+                    src[y * w + x] = (0xFF shl 24) or ((rSum / count) shl 16) or ((gSum / count) shl 8) or (bSum / count)
+                }
+            }
+        }
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        out.setPixels(src, 0, w, 0, 0, w, h)
+        return out
+    }
+
     private fun decodeSmallBitmap(context: Context, uri: Uri): Bitmap? {
         // 1. Primary path: ContentResolver (handles content://, file://, android.resource://)
         val fromStream = runCatching {

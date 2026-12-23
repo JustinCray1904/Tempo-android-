@@ -117,8 +117,12 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.ImageBitmap
+import com.example.data.local.AppPreferences
 import com.example.ui.screens.TempoOnboardingScreen
 import com.example.ui.screens.TempoSplashScreen
+import com.example.ui.theme.ArtworkColorExtractor
+import com.example.ui.theme.ArtworkPalette
 import androidx.compose.ui.graphics.Color as ComposeColor
 
 class MainActivity : ComponentActivity() {
@@ -187,6 +191,11 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
     } else {
         Manifest.permission.READ_EXTERNAL_STORAGE
     }
+    val videoPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        Manifest.permission.READ_MEDIA_VIDEO
+    } else {
+        Manifest.permission.READ_EXTERNAL_STORAGE
+    }
 
     val audioPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -194,15 +203,25 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
         viewModel.onAudioPermissionResult(granted)
     }
 
+    val videoPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.onVideoPermissionResult(granted)
+    }
+
     val notifPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { /* Notification permission is optional */ }
 
-    // Initial check: auto-scan if permission already granted
+    // Initial check: auto-scan audio & videos if permissions are already granted
     LaunchedEffect(Unit) {
         val granted = ContextCompat.checkSelfPermission(context, audioPermission) == PackageManager.PERMISSION_GRANTED
         if (granted) {
             viewModel.onAudioPermissionResult(true)
+        }
+        val videoGranted = ContextCompat.checkSelfPermission(context, videoPermission) == PackageManager.PERMISSION_GRANTED
+        if (videoGranted) {
+            viewModel.onVideoPermissionResult(true)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val notifOk = ContextCompat.checkSelfPermission(
@@ -240,6 +259,12 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
         if (uris.isNotEmpty()) viewModel.importVideos(uris)
     }
 
+    val customBgPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) viewModel.setCustomBackgroundImage(uri)
+    }
+
     var pendingExportJson by remember { mutableStateOf<String?>(null) }
     val exportTempModLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -274,6 +299,15 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
             viewModel.rescanDeviceMusic()
         } else {
             audioPermLauncher.launch(audioPermission)
+        }
+    }
+
+    val requestVideoScan: () -> Unit = {
+        val granted = ContextCompat.checkSelfPermission(context, videoPermission) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            viewModel.rescanDeviceVideos()
+        } else {
+            videoPermLauncher.launch(videoPermission)
         }
     }
 
@@ -331,11 +365,44 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
             audioModState.activePresetName
         } else null
 
+        var globalArtPalette by remember { mutableStateOf<ArtworkPalette?>(null) }
+        LaunchedEffect(playback.currentTrack?.albumArtUri, prefs.customBackgroundUri, palette.primary, palette.secondary) {
+            val artUri = playback.currentTrack?.albumArtUri
+            if (prefs.customBackgroundUri == null && !artUri.isNullOrBlank()) {
+                globalArtPalette = ArtworkColorExtractor.extract(
+                    context = context,
+                    artUri = artUri,
+                    fallbackPrimary = palette.primary,
+                    fallbackSecondary = palette.secondary
+                )
+            } else {
+                globalArtPalette = null
+            }
+        }
+
+        var customBgBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+        LaunchedEffect(prefs.customBackgroundUri, prefs.customBackgroundBlur) {
+            customBgBitmap = if (!prefs.customBackgroundUri.isNullOrBlank()) {
+                ArtworkColorExtractor.loadBlurredBackground(
+                    context = context,
+                    imageUri = prefs.customBackgroundUri,
+                    blurRadius = prefs.customBackgroundBlur,
+                    minBlur = AppPreferences.MIN_CUSTOM_BG_BLUR
+                )
+            } else {
+                null
+            }
+        }
+
         BoxWithConstraints(
             modifier = Modifier.fillMaxSize()
         ) {
-            // Atmospheric backdrop (solid for Dark/Light, luminous animated glass orbs for Liquid Glass)
-            TempoAppBackdrop(modifier = Modifier.fillMaxSize())
+            // Atmospheric backdrop: custom blurred image takes whole-app precedence; otherwise playing artwork colors tint the whole app
+            TempoAppBackdrop(
+                modifier = Modifier.fillMaxSize(),
+                artworkPalette = if (prefs.customBackgroundUri == null) globalArtPalette else null,
+                customBgBitmap = customBgBitmap
+            )
 
             val useRail = maxWidth >= 700.dp
             val showMiniPlayer = playback.currentTrack != null && activeVideo == null
@@ -446,6 +513,8 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
                                         )
                                     },
                                     onPickVideosFiles = { browseVideoFilesLauncher.launch(arrayOf("video/*")) },
+                                    onScanVideos = requestVideoScan,
+                                    onLoadThumbnailUri = viewModel::loadVideoThumbnailUri,
                                     onPlayVideo = viewModel::playVideo,
                                     onDeleteVideo = viewModel::deleteVideo
                                 )
@@ -458,6 +527,10 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
                                     onRenamePlaylist = viewModel::renamePlaylist,
                                     onDeletePlaylist = viewModel::deletePlaylist,
                                     onRemoveTrackFromPlaylist = viewModel::removeTrackFromPlaylist,
+                                    onAddTracksToPlaylist = viewModel::addTracksToPlaylist,
+                                    onSetPlaylistCover = viewModel::setPlaylistCover,
+                                    onClearPlaylistCover = viewModel::clearPlaylistCover,
+                                    onToggleFavorite = viewModel::toggleFavorite,
                                     onPlayTracks = viewModel::playTrackList
                                 )
 
@@ -495,6 +568,13 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
                                     onSetSmartCrossfade = viewModel::setSmartCrossfade,
                                     onSetTrueShuffle = viewModel::setTrueShuffle,
                                     onSetDjFlow = viewModel::setDjFlow,
+                                    onPickCustomBackground = {
+                                        customBgPickerLauncher.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    },
+                                    onClearCustomBackground = viewModel::clearCustomBackgroundImage,
+                                    onSetCustomBackgroundBlur = viewModel::setCustomBackgroundBlur,
                                     scannerStatusText = scannerStatusText,
                                     audioOutputLabel = audioContextHint.outputLabel
                                 )
@@ -617,9 +697,18 @@ private fun TempoApp(viewModel: TempoViewModel = viewModel()) {
                 exit = fadeOut(tween(180))
             ) {
                 activeVideo?.let { video ->
+                    val currentIdx = videos.indexOfFirst { it.id == video.id }
                     VideoPlayerScreen(
                         video = video,
                         playback = playback,
+                        hasPrevious = currentIdx > 0,
+                        hasNext = currentIdx >= 0 && currentIdx < videos.lastIndex,
+                        onPreviousVideo = {
+                            if (currentIdx > 0) viewModel.playVideo(videos[currentIdx - 1])
+                        },
+                        onNextVideo = {
+                            if (currentIdx in 0 until videos.lastIndex) viewModel.playVideo(videos[currentIdx + 1])
+                        },
                         onTogglePlayPause = viewModel::togglePlayPause,
                         onSeek = viewModel::seekTo,
                         onSeekRelative = viewModel::seekRelative,

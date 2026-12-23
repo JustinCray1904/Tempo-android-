@@ -6,6 +6,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -26,6 +27,8 @@ data class AppPreferences(
     val themeMode: TempoThemeMode = TempoThemeMode.DARK,
     val accentColor: TempoAccentColor = TempoAccentColor.AMBER,
     val hasCompletedOnboarding: Boolean = false,
+    val customBackgroundUri: String? = null,
+    val customBackgroundBlur: Float = MIN_CUSTOM_BG_BLUR + 12f,
     // Performance & Motion
     val performanceModeEnabled: Boolean = false,
     val animationIntensity: AnimationIntensity = AnimationIntensity.FLUID,
@@ -52,7 +55,12 @@ data class AppPreferences(
     // Resume Snapshot
     val lastTrackUri: String? = null,
     val lastPositionMs: Long = 0L
-)
+) {
+    companion object {
+        const val MIN_CUSTOM_BG_BLUR = 12f
+        const val MAX_CUSTOM_BG_BLUR = 60f
+    }
+}
 
 class PreferencesRepository(private val context: Context) {
 
@@ -60,6 +68,8 @@ class PreferencesRepository(private val context: Context) {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val ACCENT_COLOR = stringPreferencesKey("accent_color")
         val ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
+        val CUSTOM_BG_URI = stringPreferencesKey("custom_bg_uri")
+        val CUSTOM_BG_BLUR = floatPreferencesKey("custom_bg_blur")
 
         val PERFORMANCE_MODE = booleanPreferencesKey("performance_mode")
         val ANIMATION_INTENSITY = stringPreferencesKey("animation_intensity")
@@ -98,6 +108,9 @@ class PreferencesRepository(private val context: Context) {
                 ?.let { runCatching { TempoAccentColor.valueOf(it) }.getOrNull() }
                 ?: TempoAccentColor.AMBER,
             hasCompletedOnboarding = prefs[Keys.ONBOARDING_DONE] ?: false,
+            customBackgroundUri = prefs[Keys.CUSTOM_BG_URI]?.takeIf { it.isNotBlank() },
+            customBackgroundBlur = (prefs[Keys.CUSTOM_BG_BLUR] ?: (AppPreferences.MIN_CUSTOM_BG_BLUR + 12f))
+                .coerceIn(AppPreferences.MIN_CUSTOM_BG_BLUR, AppPreferences.MAX_CUSTOM_BG_BLUR),
             performanceModeEnabled = prefs[Keys.PERFORMANCE_MODE] ?: false,
             animationIntensity = prefs[Keys.ANIMATION_INTENSITY]
                 ?.let { runCatching { AnimationIntensity.valueOf(it) }.getOrNull() }
@@ -140,6 +153,21 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setHasCompletedOnboarding(completed: Boolean) {
         context.tempoDataStore.edit { it[Keys.ONBOARDING_DONE] = completed }
+    }
+
+    suspend fun setCustomBackgroundUri(uri: String?) {
+        context.tempoDataStore.edit {
+            if (uri.isNullOrBlank()) {
+                it.remove(Keys.CUSTOM_BG_URI)
+            } else {
+                it[Keys.CUSTOM_BG_URI] = uri
+            }
+        }
+    }
+
+    suspend fun setCustomBackgroundBlur(blurRadius: Float) {
+        val clamped = blurRadius.coerceIn(AppPreferences.MIN_CUSTOM_BG_BLUR, AppPreferences.MAX_CUSTOM_BG_BLUR)
+        context.tempoDataStore.edit { it[Keys.CUSTOM_BG_BLUR] = clamped }
     }
 
     suspend fun setPerformanceMode(enabled: Boolean) {

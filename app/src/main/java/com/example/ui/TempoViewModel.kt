@@ -57,7 +57,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -137,6 +140,8 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
 
     private val uriToContentHash = ConcurrentHashMap<String, String>()
     private var backgroundScanJob: Job? = null
+    private var lastScannedLibrarySignature: Int = 0
+    private var lastPlaybackRestored = false
     private val recentArtistsPlayed = ArrayDeque<String>()
 
     private val _toastMessage = MutableSharedFlow<String>(extraBufferCapacity = 4)
@@ -168,32 +173,61 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         initialValue = emptyList()
     )
 
-    val allTracks: StateFlow<List<Track>> = combine(
+    /**
+     * Raw merged track list WITHOUT favorites so toggling ❤️ never triggers O(N) organizeLibrary().
+     */
+    private val rawMergedTracks: StateFlow<List<Track>> = combine(
         _mediaStoreTracks,
-        repository.importedAudioTracks,
-        repository.favorites
-    ) { scanned, imported, favs ->
+        repository.importedAudioTracks
+    ) { scanned, imported ->
         val seenUris = HashSet<String>()
-        val merged = mutableListOf<Track>()
+        val merged = ArrayList<Track>(scanned.size + imported.size + 4)
         for (t in repository.builtInTestTracks()) {
-            if (seenUris.add(t.uri)) merged.add(t.copy(isFavorite = t.uri in favs))
+            if (seenUris.add(t.uri)) merged.add(t)
         }
         for (t in scanned) {
-            if (seenUris.add(t.uri)) merged.add(t.copy(isFavorite = t.uri in favs))
+            if (seenUris.add(t.uri)) merged.add(t)
         }
         for (t in imported) {
-            if (seenUris.add(t.uri)) merged.add(t.copy(isFavorite = t.uri in favs))
+            if (seenUris.add(t.uri)) merged.add(t)
         }
-        merged.sortedBy { it.title.lowercase() }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        merged.sortBy { it.title.lowercase() }
+        merged
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allTracks: StateFlow<List<Track>> = combine(
+        rawMergedTracks,
+        repository.favorites
+    ) { raw, favs ->
+        raw.map { t -> if (t.isFavorite == (t.uri in favs)) t else t.copy(isFavorite = t.uri in favs) }
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     /**
-     * Fuzzy-cleaned, quality-stacked, remix-grouped, mood-classified library.
+     * Organized library computed strictly off the Main Thread and independent of favorites/search.
      */
-    val stackedLibrary: StateFlow<List<StackedTrack>> = allTracks
-        .combine(_searchQuery) { raw, _ ->
-            TrackMetadataIntelligence.organizeLibrary(raw)
+    private val organizedBaseLibrary: StateFlow<List<StackedTrack>> = rawMergedTracks
+        .map { raw -> TrackMetadataIntelligence.organizeLibrary(raw) }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /**
+     * Favorites overlaid cleanly in O(N) on Dispatchers.Default so heart taps feel instantaneous.
+     */
+    val stackedLibrary: StateFlow<List<StackedTrack>> = combine(
+        organizedBaseLibrary,
+        repository.favorites
+    ) { base, favs ->
+        base.map { item ->
+            val isFav = item.primary.uri in favs
+            if (item.primary.isFavorite == isFav) item
+            else item.copy(primary = item.primary.copy(isFavorite = isFav))
         }
+    }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val filteredStackedTracks: StateFlow<List<StackedTrack>> = combine(
@@ -202,6 +236,7 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         _selectedMoodFilter
     ) { stacked, query, mood ->
         val q = query.trim().lowercase()
+        if (q.isEmpty() && mood == SmartMoodCategory.ALL) return@combine stacked
         stacked.filter { item ->
             val moodMatch = if (mood == SmartMoodCategory.ALL) true else item.mood == mood
             val queryMatch = q.isEmpty() ||
@@ -211,10 +246,13 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                 item.relatedRemixes.any { it.title.lowercase().contains(q) }
             moodMatch && queryMatch
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val filteredTracks: StateFlow<List<Track>> = filteredStackedTracks
-        .combine(_smartStats) { stacked, _ -> stacked.map { it.primary } }
+        .map { stacked -> stacked.map { it.primary } }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     /**
@@ -226,7 +264,9 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     ) { stacked, stats ->
         val tracks = stacked.map { it.primary }
         SmartStatsEngine.mostPlayedTrack(tracks, stats, ::hashForTrack)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     /**
      * Surface-Area Decay ("Forgotten Gems" shelf).
@@ -237,29 +277,37 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     ) { stacked, stats ->
         val tracks = stacked.map { it.primary }
         SmartStatsEngine.forgottenGems(tracks, stats, ::hashForTrack)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val albums: StateFlow<List<Album>> = filteredTracks.combine(_searchQuery) { tracks, _ ->
-        tracks.groupBy { "${it.album}__${it.artist}" }.map { (key, list) ->
-            Album(
-                key = key,
-                title = list.first().album,
-                artist = list.first().artist,
-                albumArtUri = list.firstOrNull { it.albumArtUri != null }?.albumArtUri,
-                tracks = list
-            )
-        }.sortedBy { it.title.lowercase() }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val albums: StateFlow<List<Album>> = filteredTracks
+        .map { tracks ->
+            tracks.groupBy { "${it.album}__${it.artist}" }.map { (key, list) ->
+                Album(
+                    key = key,
+                    title = list.first().album,
+                    artist = list.first().artist,
+                    albumArtUri = list.firstOrNull { it.albumArtUri != null }?.albumArtUri,
+                    tracks = list
+                )
+            }.sortedBy { it.title.lowercase() }
+        }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val artists: StateFlow<List<Artist>> = filteredTracks.combine(_searchQuery) { tracks, _ ->
-        tracks.groupBy { it.artist }.map { (name, list) ->
-            Artist(
-                name = name,
-                albumArtUri = list.firstOrNull { it.albumArtUri != null }?.albumArtUri,
-                tracks = list
-            )
-        }.sortedBy { it.name.lowercase() }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val artists: StateFlow<List<Artist>> = filteredTracks
+        .map { tracks ->
+            tracks.groupBy { it.artist }.map { (name, list) ->
+                Artist(
+                    name = name,
+                    albumArtUri = list.firstOrNull { it.albumArtUri != null }?.albumArtUri,
+                    tracks = list
+                )
+            }.sortedBy { it.name.lowercase() }
+        }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     init {
         bindPlaybackService()
@@ -368,16 +416,28 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
             recordVibeEdgeForUris(fromUri, toUri)
         }
 
-        // Refresh audio output context hint when track changes
+        // Refresh audio output context hint when track changes & persist last playback snapshot
         viewModelScope.launch {
+            var lastSavedUri: String? = null
+            var lastSavedAtMs = 0L
             playback.collect { snap ->
                 val track = snap.currentTrack
                 if (track != null) {
-                    val mood = TrackMetadataIntelligence.classifyMood(track)
-                    _audioContextHint.value = AudioContextIntelligence.inspectAudioContext(context, mood)
-                    if (recentArtistsPlayed.lastOrNull() != track.artist) {
-                        recentArtistsPlayed.addLast(track.artist)
-                        while (recentArtistsPlayed.size > 6) recentArtistsPlayed.removeFirst()
+                    if (track.uri != lastSavedUri) {
+                        val mood = TrackMetadataIntelligence.classifyMood(track)
+                        _audioContextHint.value = AudioContextIntelligence.inspectAudioContext(context, mood)
+                        if (recentArtistsPlayed.lastOrNull() != track.artist) {
+                            recentArtistsPlayed.addLast(track.artist)
+                            while (recentArtistsPlayed.size > 6) recentArtistsPlayed.removeFirst()
+                        }
+                        lastSavedUri = track.uri
+                        lastSavedAtMs = System.currentTimeMillis()
+                        if (!snap.isVideoMode) {
+                            repository.preferencesRepository.saveLastPlayback(track.uri, snap.positionMs)
+                        }
+                    } else if (!snap.isVideoMode && System.currentTimeMillis() - lastSavedAtMs >= 5000L) {
+                        lastSavedAtMs = System.currentTimeMillis()
+                        repository.preferencesRepository.saveLastPlayback(track.uri, snap.positionMs)
                     }
                 } else {
                     _audioContextHint.value = AudioContextIntelligence.inspectAudioContext(context, null)
@@ -385,11 +445,39 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Launch battery-paced background content-hash & audio analysis scanner
+        // Restore last played track & position (paused) once library finishes loading on cold launch
         viewModelScope.launch {
-            stackedLibrary.collect { library ->
-                scheduleBatteryPacedScan(library)
+            organizedBaseLibrary.collect { library ->
+                if (!lastPlaybackRestored && library.isNotEmpty() && playback.value.currentTrack == null) {
+                    val prefs = repository.preferencesRepository.current()
+                    val savedUri = prefs.lastTrackUri
+                    if (prefs.resumeLastPosition && savedUri != null) {
+                        val tracks = library.map { it.primary }
+                        val idx = tracks.indexOfFirst { it.uri == savedUri }
+                        if (idx >= 0) {
+                            lastPlaybackRestored = true
+                            PlaybackEngineBridge.playTracks(tracks, idx, autoPlay = false)
+                            if (prefs.lastPositionMs > 0L) {
+                                delay(250L)
+                                PlaybackEngineBridge.seekTo(prefs.lastPositionMs)
+                            }
+                        }
+                    } else {
+                        lastPlaybackRestored = true
+                    }
+                }
             }
+        }
+
+        // Launch battery-paced background scan ONLY when track URI membership changes (never on ❤️ toggles!)
+        viewModelScope.launch {
+            organizedBaseLibrary
+                .distinctUntilChanged { a, b ->
+                    a.size == b.size && a.map { it.primary.uri } == b.map { it.primary.uri }
+                }
+                .collect { library ->
+                    scheduleBatteryPacedScan(library)
+                }
         }
     }
 
@@ -398,33 +486,52 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
             _scannerStatusText.value = "Waiting for local music"
             return
         }
+        val sig = library.fold(17) { acc, item -> 31 * acc + item.primary.uri.hashCode() }
+        if (sig == lastScannedLibrarySignature && backgroundScanJob?.isActive == true) return
+        lastScannedLibrarySignature = sig
+
         backgroundScanJob?.cancel()
         backgroundScanJob = viewModelScope.launch(Dispatchers.IO) {
             var analyzedCount = 0
+            val pending = HashMap<String, com.example.intelligence.AudioAnalysisEntry>()
+            val existingAnalysis = _smartStats.value.analysisByHash
+
             for (item in library) {
                 val track = item.primary
                 val cachedHash = uriToContentHash[track.uri]
-                if (cachedHash != null && _smartStats.value.analysisByHash.containsKey(cachedHash)) {
+                if (cachedHash != null && (existingAnalysis.containsKey(cachedHash) || pending.containsKey(cachedHash))) {
                     analyzedCount++
                     continue
                 }
                 val isSmallBuiltin = track.id.startsWith("builtin_test_")
                 if (!isSmallBuiltin && !AudioContextIntelligence.canRunHeavyBackgroundScan(context)) {
                     _scannerStatusText.value = AudioContextIntelligence.scannerStatusLabel(context, analyzedCount, library.size)
-                    return@launch
+                    break
                 }
                 val (hash, entry) = AudioContextIntelligence.analyzeTrackLightweight(context, track, item.mood)
                 uriToContentHash[track.uri] = hash
-                val nextSnapshot = _smartStats.value.let { snap ->
-                    snap.copy(
-                        analysisByHash = snap.analysisByHash.toMutableMap().apply { put(hash, entry) }
-                    )
-                }
-                _smartStats.value = nextSnapshot
+                pending[hash] = entry
                 analyzedCount++
-                _scannerStatusText.value = AudioContextIntelligence.scannerStatusLabel(context, analyzedCount, library.size)
-                repository.preferencesRepository.saveSmartStatsJson(SmartStatsCodec.encode(nextSnapshot))
-                delay(180L)
+
+                // Batch-commit every 20 tracks so we never spam DataStore or trigger 483 recompositions
+                if (pending.size >= 20) {
+                    val mergedSnap = _smartStats.value.let { snap ->
+                        snap.copy(analysisByHash = snap.analysisByHash + pending)
+                    }
+                    pending.clear()
+                    _smartStats.value = mergedSnap
+                    _scannerStatusText.value = AudioContextIntelligence.scannerStatusLabel(context, analyzedCount, library.size)
+                    repository.preferencesRepository.saveSmartStatsJson(SmartStatsCodec.encode(mergedSnap))
+                }
+                delay(60L)
+            }
+
+            if (pending.isNotEmpty()) {
+                val mergedSnap = _smartStats.value.let { snap ->
+                    snap.copy(analysisByHash = snap.analysisByHash + pending)
+                }
+                _smartStats.value = mergedSnap
+                repository.preferencesRepository.saveSmartStatsJson(SmartStatsCodec.encode(mergedSnap))
             }
             _scannerStatusText.value = AudioContextIntelligence.scannerStatusLabel(context, analyzedCount, library.size)
         }
@@ -470,45 +577,61 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startVibeRadio(seed: Track) {
-        val snapshot = _smartStats.value
-        val pool = stackedLibrary.value.map { it.primary }
-        val moodMap = stackedLibrary.value.associate { hashForTrack(it.primary) to it.mood }
-        val profileMap = snapshot.analysisByHash.mapValues { (_, a) -> HarmonicProfile(a.bpm, a.camelotKey) }
-        val radioQueue = SmartQueueEngine.buildVibeRadioQueue(
-            seed = seed,
-            pool = pool,
-            vibeEdges = snapshot.vibeEdges,
-            moodByHash = moodMap,
-            profiles = profileMap,
-            hashFor = ::hashForTrack
-        )
-        playTrackList(radioQueue, 0)
-        emitToast("Started offline radio from \"${seed.title}\"")
+        viewModelScope.launch {
+            val snapshot = _smartStats.value
+            val currentLib = stackedLibrary.value
+            val radioQueue = withContext(Dispatchers.Default) {
+                val pool = currentLib.map { it.primary }
+                val moodMap = currentLib.associate { hashForTrack(it.primary) to it.mood }
+                val profileMap = snapshot.analysisByHash.mapValues { (_, a) -> HarmonicProfile(a.bpm, a.camelotKey) }
+                SmartQueueEngine.buildVibeRadioQueue(
+                    seed = seed,
+                    pool = pool,
+                    vibeEdges = snapshot.vibeEdges,
+                    moodByHash = moodMap,
+                    profiles = profileMap,
+                    hashFor = ::hashForTrack
+                )
+            }
+            playTrackList(radioQueue, 0)
+            emitToast("Started offline radio from \"${seed.title}\"")
+        }
     }
 
     fun playWithTrueShuffle(tracks: List<Track>, startWith: Track? = null) {
         if (tracks.isEmpty()) return
-        val queue = if (preferences.value.trueShuffleEnabled) {
-            SmartQueueEngine.trueShuffle(
-                tracks = tracks,
-                startWith = startWith,
-                recentArtists = recentArtistsPlayed.toList(),
-                artistCooldown = 2
-            )
-        } else {
-            tracks.shuffled()
+        val useTrue = preferences.value.trueShuffleEnabled
+        val recent = recentArtistsPlayed.toList()
+        viewModelScope.launch {
+            val queue = withContext(Dispatchers.Default) {
+                if (useTrue) {
+                    SmartQueueEngine.trueShuffle(
+                        tracks = tracks,
+                        startWith = startWith,
+                        recentArtists = recent,
+                        artistCooldown = 2
+                    )
+                } else {
+                    tracks.shuffled()
+                }
+            }
+            playTrackList(queue, 0)
+            emitToast(if (useTrue) "True Shuffle started" else "Shuffle started")
         }
-        playTrackList(queue, 0)
-        emitToast(if (preferences.value.trueShuffleEnabled) "True Shuffle started" else "Shuffle started")
     }
 
     fun playDjFlow(tracks: List<Track>, seed: Track? = null) {
         if (tracks.isEmpty()) return
         val start = seed ?: playback.value.currentTrack ?: tracks.first()
-        val profiles = _smartStats.value.analysisByHash.mapValues { (_, a) -> HarmonicProfile(a.bpm, a.camelotKey) }
-        val flowQueue = SmartQueueEngine.buildDjFlowQueue(start, tracks, profiles, ::hashForTrack)
-        playTrackList(flowQueue, 0)
-        emitToast("DJ Flow active • Harmonic BPM mix")
+        val analysis = _smartStats.value.analysisByHash
+        viewModelScope.launch {
+            val flowQueue = withContext(Dispatchers.Default) {
+                val profiles = analysis.mapValues { (_, a) -> HarmonicProfile(a.bpm, a.camelotKey) }
+                SmartQueueEngine.buildDjFlowQueue(start, tracks, profiles, ::hashForTrack)
+            }
+            playTrackList(flowQueue, 0)
+            emitToast("DJ Flow active • Harmonic BPM mix")
+        }
     }
 
     // Navigation & Sheets
@@ -566,6 +689,23 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
     }
+
+    fun onVideoPermissionResult(granted: Boolean) {
+        if (granted) rescanDeviceVideos()
+    }
+
+    fun rescanDeviceVideos() {
+        viewModelScope.launch {
+            val found = repository.scanDeviceVideos()
+            emitToast(
+                if (found.isEmpty()) "No local videos found on device."
+                else "Found ${found.size} local ${if (found.size == 1) "video" else "videos"}."
+            )
+        }
+    }
+
+    suspend fun loadVideoThumbnailUri(videoUri: String): String? =
+        repository.getVideoThumbnailUri(videoUri)
 
     fun importVideos(uris: List<Uri>) {
         if (uris.isEmpty()) return
@@ -715,6 +855,32 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun addTracksToPlaylist(playlistId: Long, tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        viewModelScope.launch {
+            repository.addTracksToPlaylist(
+                playlistId = playlistId,
+                trackUris = tracks.map { it.uri },
+                fallbackCoverUri = tracks.firstOrNull { it.albumArtUri != null }?.albumArtUri
+            )
+            emitToast("Added ${tracks.size} ${if (tracks.size == 1) "song" else "songs"} to playlist.")
+        }
+    }
+
+    fun setPlaylistCover(playlistId: Long, sourceUri: Uri) {
+        viewModelScope.launch {
+            val saved = repository.updatePlaylistCover(playlistId, sourceUri)
+            emitToast(if (saved != null) "Playlist cover updated." else "Could not load selected image.")
+        }
+    }
+
+    fun clearPlaylistCover(playlistId: Long) {
+        viewModelScope.launch {
+            repository.clearPlaylistCover(playlistId)
+            emitToast("Playlist cover reset.")
+        }
+    }
+
     fun removeTrackFromPlaylist(playlistId: Long, trackUri: String) {
         viewModelScope.launch { repository.removeTrackFromPlaylist(playlistId, trackUri) }
     }
@@ -846,6 +1012,32 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     fun setAccentColor(color: TempoAccentColor) {
         viewModelScope.launch {
             repository.preferencesRepository.setAccentColor(color)
+        }
+    }
+
+    fun setCustomBackgroundImage(sourceUri: Uri) {
+        viewModelScope.launch {
+            val saved = repository.saveCustomBackgroundImage(sourceUri)
+            if (saved != null) {
+                repository.preferencesRepository.setCustomBackgroundUri(saved)
+                emitToast("Custom background applied.")
+            } else {
+                emitToast("Could not load selected image.")
+            }
+        }
+    }
+
+    fun clearCustomBackgroundImage() {
+        viewModelScope.launch {
+            repository.clearCustomBackgroundImage()
+            repository.preferencesRepository.setCustomBackgroundUri(null)
+            emitToast("Custom background cleared.")
+        }
+    }
+
+    fun setCustomBackgroundBlur(blurRadius: Float) {
+        viewModelScope.launch {
+            repository.preferencesRepository.setCustomBackgroundBlur(blurRadius)
         }
     }
 

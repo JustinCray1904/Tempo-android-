@@ -271,6 +271,102 @@ class LocalMediaScanner(private val context: Context) {
         }
     }
 
+    private val videoThumbDir: File
+        get() = File(context.cacheDir, "video_thumbs").apply { if (!exists()) mkdirs() }
+
+    private fun videoThumbFileFor(videoUri: String): File {
+        return File(videoThumbDir, "vthumb_${sha1Short(videoUri)}.jpg")
+    }
+
+    /**
+     * Generates (off main thread) and caches a crisp JPEG thumbnail for any local video URI.
+     * Supports Android 9 (API 28) via MediaMetadataRetriever and API 29+ via ContentResolver.loadThumbnail.
+     */
+    suspend fun getOrCreateVideoThumbnail(videoUri: String): String? = withContext(Dispatchers.IO) {
+        val dest = videoThumbFileFor(videoUri)
+        if (dest.exists() && dest.length() > 0L) return@withContext dest.toURI().toString()
+        val uri = Uri.parse(videoUri)
+        val bitmap = runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                context.contentResolver.loadThumbnail(uri, android.util.Size(480, 270), null)
+            } else {
+                null
+            }
+        }.getOrNull() ?: runCatching {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, uri)
+                retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: retriever.frameAtTime
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }.getOrNull() ?: return@withContext null
+
+        val saved = runCatching {
+            dest.outputStream().use { out ->
+                bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, out)
+            }
+            dest.toURI().toString()
+        }.getOrNull()
+        if (!bitmap.isRecycled) bitmap.recycle()
+        saved
+    }
+
+    suspend fun scanDeviceVideos(): List<VideoEntity> = withContext(Dispatchers.IO) {
+        val videos = mutableListOf<VideoEntity>()
+        val collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        val projection = arrayOf(
+            MediaStore.Video.Media._ID,
+            MediaStore.Video.Media.TITLE,
+            MediaStore.Video.Media.DISPLAY_NAME,
+            MediaStore.Video.Media.DURATION,
+            MediaStore.Video.Media.WIDTH,
+            MediaStore.Video.Media.HEIGHT,
+            MediaStore.Video.Media.SIZE,
+            MediaStore.Video.Media.DATE_ADDED
+        )
+        val sortOrder = "${MediaStore.Video.Media.DATE_ADDED} DESC"
+        try {
+            context.contentResolver.query(collection, projection, null, null, sortOrder)?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
+                val titleCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.TITLE)
+                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
+                val durCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
+                val wCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.WIDTH)
+                val hCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.HEIGHT)
+                val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE)
+                val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_ADDED)
+
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(idCol)
+                    val contentUri = ContentUris.withAppendedId(collection, id)
+                    val rawTitle = cursor.getString(titleCol)?.takeIf { it.isNotBlank() }
+                        ?: cursor.getString(nameCol)?.substringBeforeLast('.')
+                        ?: "Local Video"
+                    val dateSec = cursor.getLong(dateCol)
+                    videos.add(
+                        VideoEntity(
+                            id = "msvid_$id",
+                            uri = contentUri.toString(),
+                            title = rawTitle,
+                            durationMs = cursor.getLong(durCol).coerceAtLeast(0L),
+                            width = cursor.getInt(wCol).coerceAtLeast(0),
+                            height = cursor.getInt(hCol).coerceAtLeast(0),
+                            sizeBytes = cursor.getLong(sizeCol).coerceAtLeast(0L),
+                            addedAt = if (dateSec > 0L) dateSec * 1000L else System.currentTimeMillis()
+                        )
+                    )
+                }
+            }
+        } catch (_: SecurityException) {
+            return@withContext emptyList()
+        } catch (_: Exception) {
+            return@withContext emptyList()
+        }
+        videos
+    }
+
     suspend fun extractVideoMetadata(uri: Uri): VideoEntity = withContext(Dispatchers.IO) {
         val (displayName, sizeBytes) = queryNameAndSize(uri)
         val cleanTitle = (displayName ?: uri.lastPathSegment ?: "Local Video").substringBeforeLast('.')

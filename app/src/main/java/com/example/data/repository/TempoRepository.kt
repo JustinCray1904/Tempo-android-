@@ -23,6 +23,7 @@ import com.example.data.model.VideoItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
@@ -191,6 +192,83 @@ class TempoRepository(private val context: Context) {
         return entities.size
     }
 
+    suspend fun scanDeviceVideos(): List<VideoItem> {
+        val entities = scanner.scanDeviceVideos()
+        if (entities.isNotEmpty()) {
+            val existingByUri = dao.observeVideos().first().associateBy { it.uri }
+            val merged = entities.map { entity ->
+                val prev = existingByUri[entity.uri]
+                if (prev != null && prev.lastPositionMs > 0L) {
+                    entity.copy(lastPositionMs = prev.lastPositionMs)
+                } else {
+                    entity
+                }
+            }
+            dao.upsertVideos(merged)
+            return merged.map {
+                VideoItem(
+                    id = it.id,
+                    uri = it.uri,
+                    title = it.title,
+                    durationMs = it.durationMs,
+                    width = it.width,
+                    height = it.height,
+                    sizeBytes = it.sizeBytes,
+                    addedAt = it.addedAt,
+                    lastPositionMs = it.lastPositionMs
+                )
+            }
+        }
+        return emptyList()
+    }
+
+    suspend fun getVideoThumbnailUri(videoUri: String): String? =
+        scanner.getOrCreateVideoThumbnail(videoUri)
+
+    suspend fun saveCustomBackgroundImage(sourceUri: Uri): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val dest = File(context.filesDir, "custom_app_bg_${System.currentTimeMillis()}.jpg")
+            // Clean previous background files
+            context.filesDir.listFiles { f -> f.name.startsWith("custom_app_bg_") }
+                ?.forEach { runCatching { it.delete() } }
+            context.contentResolver.openInputStream(sourceUri)?.use { input ->
+                dest.outputStream().use { output -> input.copyTo(output) }
+            } ?: return@runCatching null
+            dest.toURI().toString()
+        }.getOrNull()
+    }
+
+    suspend fun clearCustomBackgroundImage() = withContext(Dispatchers.IO) {
+        context.filesDir.listFiles { f -> f.name.startsWith("custom_app_bg_") }
+            ?.forEach { runCatching { it.delete() } }
+    }
+
+    suspend fun updatePlaylistCover(playlistId: Long, sourceUri: Uri): String? = withContext(Dispatchers.IO) {
+        val savedUri = runCatching {
+            val dir = File(context.filesDir, "playlist_covers").apply { if (!exists()) mkdirs() }
+            val dest = File(dir, "pl_${playlistId}_${System.currentTimeMillis()}.jpg")
+            dir.listFiles { f -> f.name.startsWith("pl_${playlistId}_") }
+                ?.forEach { runCatching { it.delete() } }
+            context.contentResolver.openInputStream(sourceUri)?.use { input ->
+                dest.outputStream().use { output -> input.copyTo(output) }
+            } ?: return@runCatching null
+            dest.toURI().toString()
+        }.getOrNull()
+        if (savedUri != null) {
+            dao.updatePlaylistCover(playlistId, savedUri)
+        }
+        savedUri
+    }
+
+    suspend fun clearPlaylistCover(playlistId: Long) {
+        withContext(Dispatchers.IO) {
+            val dir = File(context.filesDir, "playlist_covers")
+            dir.listFiles { f -> f.name.startsWith("pl_${playlistId}_") }
+                ?.forEach { runCatching { it.delete() } }
+        }
+        dao.updatePlaylistCover(playlistId, null)
+    }
+
     suspend fun importVideoUris(uris: List<Uri>): Int {
         val entities = uris.map { uri ->
             takePersistableRead(uri)
@@ -247,6 +325,29 @@ class TempoRepository(private val context: Context) {
             dao.replacePlaylistTracks(playlistId, existing)
             if (existing.size == 1 && coverArtUri != null) {
                 dao.updatePlaylistCover(playlistId, coverArtUri)
+            }
+        }
+    }
+
+    suspend fun addTracksToPlaylist(playlistId: Long, trackUris: List<String>, fallbackCoverUri: String? = null) {
+        if (trackUris.isEmpty()) return
+        val existing = dao.getPlaylistTracks(playlistId).map { it.trackUri }.toMutableList()
+        val existingSet = existing.toHashSet()
+        var added = false
+        for (uri in trackUris) {
+            if (existingSet.add(uri)) {
+                existing.add(uri)
+                added = true
+            }
+        }
+        if (added) {
+            dao.replacePlaylistTracks(playlistId, existing)
+            if (fallbackCoverUri != null) {
+                val existingCover = dao.observePlaylists().first()
+                    .firstOrNull { it.id == playlistId }?.coverArtUri
+                if (existingCover.isNullOrBlank()) {
+                    dao.updatePlaylistCover(playlistId, fallbackCoverUri)
+                }
             }
         }
     }
