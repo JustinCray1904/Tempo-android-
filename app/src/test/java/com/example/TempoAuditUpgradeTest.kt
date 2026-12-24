@@ -27,13 +27,15 @@ import kotlin.random.Random
 class TempoAuditUpgradeTest {
 
     @Test
-    fun simpleFftBarsOutputs32BandsAndThrottlesAtHopCount1024() {
+    fun simpleFftBarsOutputs32BandsAndThrottlesAtHopCount512WithAsymmetricSmoothing() {
         val fft = TempoDspMath.SimpleFftBars(hopCount = TempoDspMath.SimpleFftBars.DEFAULT_HOP_COUNT)
-        assertEquals(1024, TempoDspMath.SimpleFftBars.DEFAULT_HOP_COUNT)
+        assertEquals(512, TempoDspMath.SimpleFftBars.DEFAULT_HOP_COUNT)
+        assertEquals(0.85f, TempoDspMath.SimpleFftBars.ATTACK_LERP, 0.001f)
+        assertEquals(0.35f, TempoDspMath.SimpleFftBars.DECAY_LERP, 0.001f)
 
         var emissions = 0
         var lastBands: FloatArray? = null
-        val totalSamples = 4096 // expect exactly 4 emissions with hopCount = 1024
+        val totalSamples = 4096 // expect exactly 8 emissions with hopCount = 512
         val sampleRate = 44100f
         val freq = 220f
 
@@ -45,12 +47,21 @@ class TempoAuditUpgradeTest {
             }
         }
 
-        assertEquals("Should emit strictly at hopCount = 1024 (~43 fps at 44.1kHz)", 4, emissions)
+        assertEquals("Should emit strictly at hopCount = 512 (~86 fps at 44.1kHz)", 8, emissions)
         assertNotNull(lastBands)
         val emittedBands = lastBands!!
         assertEquals(TempoDspMath.SimpleFftBars.BAND_COUNT, emittedBands.size)
-        assertTrue("Expected positive energy in at least one FFT band", emittedBands.maxOrNull()!! > 0.05f)
+        val peakBeforeSilence = emittedBands.maxOrNull()!!
+        assertTrue("Expected positive energy in at least one FFT band", peakBeforeSilence > 0.05f)
         assertTrue("All FFT bands must be normalized in 0..1", emittedBands.all { it in 0f..1f })
+
+        // Verify slower decay (0.35f) retains lingering tail energy right after silence begins
+        var afterOneSilentHop: FloatArray? = null
+        repeat(512) {
+            fft.pushMonoSample(0f) { emitted -> afterOneSilentHop = emitted }
+        }
+        val decayPeak = afterOneSilentHop?.maxOrNull() ?: 0f
+        assertTrue("Asymmetric decay should smoothly taper energy rather than dropping instantly to 0", decayPeak > 0.01f && decayPeak < peakBeforeSilence)
     }
 
     @Test
@@ -212,6 +223,64 @@ class TempoAuditUpgradeTest {
             {"videoRenderer":{"videoId":"onlySpam123","title":{"runs":[{"text":"Download Video Fast Converter"}]}}}
         """.trimIndent()
         assertNull(CoverArtFetcher.pickBestYouTubeVideoId(onlySpamHtml))
+    }
+
+    @Test
+    fun pickBestYouTubeVideoIdRejectsMismatchedSongTitlesAndSelectsMatchingCover() {
+        val holdMeHtml = """
+            {"videoRenderer":{"videoId":"wrongNoMe11","title":{"runs":[{"text":"Anuel AA, Rvssian, Juice WRLD - No Me Ame (Official Video)"}]}}}
+            {"videoRenderer":{"videoId":"rightHold22","title":{"runs":[{"text":"Juice WRLD - Hold Me, Don't Leave (Official Audio)"}]}}}
+        """.trimIndent()
+        assertEquals(
+            "rightHold22",
+            CoverArtFetcher.pickBestYouTubeVideoId(holdMeHtml, expectedTitle = "Hold me, Don't leave", expectedArtist = "Juice WRLD")
+        )
+
+        val goAwayHtml = """
+            {"videoRenderer":{"videoId":"wrongFace11","title":{"runs":[{"text":"Juice WRLD - Face 2 Face (Official Audio)"}]}}}
+            {"videoRenderer":{"videoId":"rightAway22","title":{"runs":[{"text":"Go Away Girl (Audio)"}]}}}
+        """.trimIndent()
+        assertEquals(
+            "rightAway22",
+            CoverArtFetcher.pickBestYouTubeVideoId(goAwayHtml, expectedTitle = "Go Away Girl", expectedArtist = "")
+        )
+
+        val allMismatchHtml = """
+            {"videoRenderer":{"videoId":"wrongNoMe11","title":{"runs":[{"text":"No Me Ame"}]}}}
+            {"videoRenderer":{"videoId":"wrongFace11","title":{"runs":[{"text":"Face 2 Face"}]}}}
+        """.trimIndent()
+        assertNull(
+            CoverArtFetcher.pickBestYouTubeVideoId(allMismatchHtml, expectedTitle = "Go Away Girl", expectedArtist = "")
+        )
+    }
+
+    @Test
+    fun pickBestYouTubeVideoIdRejectsMismatchedSongTitlesAndSelectsMatchingCover() {
+        val holdMeHtml = """
+            {"videoRenderer":{"videoId":"wrongNoMe11","title":{"runs":[{"text":"Anuel AA, Rvssian, Juice WRLD - No Me Ame (Official Video)"}]}}}
+            {"videoRenderer":{"videoId":"rightHold22","title":{"runs":[{"text":"Juice WRLD - Hold Me, Don't Leave (Official Audio)"}]}}}
+        """.trimIndent()
+        assertEquals(
+            "rightHold22",
+            CoverArtFetcher.pickBestYouTubeVideoId(holdMeHtml, expectedTitle = "Hold me, Don't leave", expectedArtist = "Juice WRLD")
+        )
+
+        val goAwayHtml = """
+            {"videoRenderer":{"videoId":"wrongFace11","title":{"runs":[{"text":"Juice WRLD - Face 2 Face (Official Audio)"}]}}}
+            {"videoRenderer":{"videoId":"rightAway22","title":{"runs":[{"text":"Go Away Girl (Audio)"}]}}}
+        """.trimIndent()
+        assertEquals(
+            "rightAway22",
+            CoverArtFetcher.pickBestYouTubeVideoId(goAwayHtml, expectedTitle = "Go Away Girl", expectedArtist = "")
+        )
+
+        val allMismatchHtml = """
+            {"videoRenderer":{"videoId":"wrongNoMe11","title":{"runs":[{"text":"No Me Ame"}]}}}
+            {"videoRenderer":{"videoId":"wrongFace11","title":{"runs":[{"text":"Face 2 Face"}]}}}
+        """.trimIndent()
+        assertNull(
+            CoverArtFetcher.pickBestYouTubeVideoId(allMismatchHtml, expectedTitle = "Go Away Girl", expectedArtist = "")
+        )
     }
 
     @Test

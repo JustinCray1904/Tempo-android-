@@ -36,8 +36,51 @@ data class ArtworkPalette(
     val contentZoom: Float = 1f
 )
 
+@Immutable
+data class LightModeArtworkWash(
+    val topWash: Color,
+    val midWash: Color,
+    val bottomWash: Color,
+    val controlPrimary: Color,
+    val controlSecondary: Color
+)
+
 object ArtworkColorExtractor {
     private val cache = ConcurrentHashMap<String, ArtworkPalette>()
+
+    fun lightModeTintedWash(
+        artPalette: ArtworkPalette,
+        baseBackground: Color
+    ): LightModeArtworkWash {
+        if (artPalette.isMonochrome) {
+            return LightModeArtworkWash(
+                topWash = Color(0xFFDADEE8),
+                midWash = Color(0xFFE7EAF2),
+                bottomWash = baseBackground,
+                controlPrimary = Color(0xFF333744),
+                controlSecondary = Color(0xFF5C6475)
+            )
+        }
+        val pHsl = FloatArray(3)
+        val sHsl = FloatArray(3)
+        ColorUtils.colorToHSL(colorToArgb(artPalette.primary), pHsl)
+        ColorUtils.colorToHSL(colorToArgb(artPalette.secondary), sHsl)
+
+        val ctrlPriHsl = floatArrayOf(pHsl[0], max(pHsl[1], 0.42f).coerceAtMost(0.92f), pHsl[2].coerceIn(0.34f, 0.50f))
+        val ctrlSecHsl = floatArrayOf(sHsl[0], max(sHsl[1], 0.36f).coerceAtMost(0.88f), sHsl[2].coerceIn(0.38f, 0.56f))
+
+        val washTopHsl = floatArrayOf(pHsl[0], (pHsl[1] * 0.62f).coerceIn(0.28f, 0.58f), 0.80f)
+        val washMidHsl = floatArrayOf(sHsl[0], (sHsl[1] * 0.52f).coerceIn(0.22f, 0.50f), 0.86f)
+        val washBotTint = Color(ColorUtils.HSLToColor(floatArrayOf(pHsl[0], (pHsl[1] * 0.42f).coerceIn(0.18f, 0.42f), 0.91f)))
+
+        return LightModeArtworkWash(
+            topWash = Color(ColorUtils.HSLToColor(washTopHsl)),
+            midWash = Color(ColorUtils.HSLToColor(washMidHsl)),
+            bottomWash = androidx.compose.ui.graphics.lerp(baseBackground, washBotTint, 0.48f),
+            controlPrimary = Color(ColorUtils.HSLToColor(ctrlPriHsl)),
+            controlSecondary = Color(ColorUtils.HSLToColor(ctrlSecHsl))
+        )
+    }
 
     fun evict(cacheKey: String) {
         cache.remove(cacheKey)
@@ -361,7 +404,8 @@ object ArtworkColorExtractor {
             // Actual RGB channel spread prevents near-black/grey compression tint noise
             // (e.g., RGB(8, 12, 8)) from inflating HSL saturation and picking phantom greens/browns.
             val chroma = (max(max(r, g), b) - min(min(r, g), b)) / 255f
-            val isRealChromatic = chroma >= 0.10f && sat >= 0.18f && lum in 0.07f..0.92f
+            val isRealChromatic = (chroma >= 0.095f && sat >= 0.18f && lum in 0.07f..0.92f) ||
+                (chroma >= 0.055f && sat >= 0.24f && lum in 0.05f..0.28f)
 
             if (lum in 0.03f..0.97f) {
                 totalSatSum += if (chroma >= 0.08f) sat else 0f

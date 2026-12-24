@@ -139,7 +139,7 @@ fun TempoAppBackdrop(
             return
         }
         val isDark = !palette.isLight
-        val tintStrength = if (isDark) 0.10f else 0.14f
+        val tintStrength = if (isDark) 0.10f else 0.22f
         Box(modifier = modifier.background(palette.background)) {
             if (!isDark || motion.enableAmbientMesh) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
@@ -149,11 +149,22 @@ fun TempoAppBackdrop(
                         brush = Brush.radialGradient(
                             listOf(artworkPalette.primary.copy(alpha = tintStrength), Color.Transparent),
                             center = Offset(w * 0.22f, h * 0.08f),
-                            radius = w * 0.72f
+                            radius = w * (if (isDark) 0.72f else 1.05f)
                         ),
                         center = Offset(w * 0.22f, h * 0.08f),
-                        radius = w * 0.72f
+                        radius = w * (if (isDark) 0.72f else 1.05f)
                     )
+                    if (!isDark) {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                listOf(artworkPalette.secondary.copy(alpha = 0.14f), Color.Transparent),
+                                center = Offset(w * 0.82f, h * 0.42f),
+                                radius = w * 0.95f
+                            ),
+                            center = Offset(w * 0.82f, h * 0.42f),
+                            radius = w * 0.95f
+                        )
+                    }
                 }
             }
         }
@@ -1114,8 +1125,8 @@ fun TempoModalBottomSheet(
 ) {
     val palette = LocalTempoPalette.current
     val sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-    val glassBacking = Color(0xFF141418).copy(alpha = 0.82f)
-    val glassScrim = Color(0xAA080A10)
+    val glassBacking = Color(0xFF141418).copy(alpha = 0.90f)
+    val glassScrim = Color(0xB8080A10)
 
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,

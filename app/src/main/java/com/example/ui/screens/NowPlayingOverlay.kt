@@ -527,11 +527,30 @@ fun NowPlayingScreen(
             com.example.ui.theme.ArtworkColorExtractor.fallback(palette.primary, palette.secondary)
         }
     }
-    val smoothArtPrimary by animateColorAsState(targetValue = artPalette.primary, label = "art_primary")
-    val smoothArtSecondary by animateColorAsState(targetValue = artPalette.secondary, label = "art_secondary")
+    val lightWash = if (palette.isLight) {
+        com.example.ui.theme.ArtworkColorExtractor.lightModeTintedWash(artPalette, palette.background)
+    } else null
+    val smoothArtPrimary by animateColorAsState(
+        targetValue = lightWash?.controlPrimary ?: artPalette.primary,
+        label = "art_primary"
+    )
+    val smoothArtSecondary by animateColorAsState(
+        targetValue = lightWash?.controlSecondary ?: artPalette.secondary,
+        label = "art_secondary"
+    )
     val smoothArtShadow by animateColorAsState(targetValue = artPalette.shadow, label = "art_shadow")
-    val smoothBgTop by animateColorAsState(targetValue = artPalette.backdropTop, label = "art_bg_top")
-    val smoothBgBottom by animateColorAsState(targetValue = artPalette.backdropBottom, label = "art_bg_bottom")
+    val smoothBgTop by animateColorAsState(
+        targetValue = lightWash?.topWash ?: artPalette.backdropTop,
+        label = "art_bg_top"
+    )
+    val smoothBgMid by animateColorAsState(
+        targetValue = lightWash?.midWash ?: androidx.compose.ui.graphics.lerp(artPalette.backdropTop, artPalette.backdropBottom, 0.5f),
+        label = "art_bg_mid"
+    )
+    val smoothBgBottom by animateColorAsState(
+        targetValue = lightWash?.bottomWash ?: artPalette.backdropBottom,
+        label = "art_bg_bottom"
+    )
     val artForeground = contrastingInk(smoothArtPrimary)
 
     var dragY by remember { mutableFloatStateOf(0f) }
@@ -577,9 +596,9 @@ fun NowPlayingScreen(
                     Brush.verticalGradient(
                         colors = if (palette.isLight) {
                             listOf(
-                                androidx.compose.ui.graphics.lerp(smoothArtPrimary, Color.White, 0.72f),
-                                androidx.compose.ui.graphics.lerp(smoothArtSecondary, Color.White, 0.80f),
-                                palette.background
+                                smoothBgTop,
+                                smoothBgMid,
+                                smoothBgBottom
                             )
                         } else {
                             listOf(
@@ -598,7 +617,7 @@ fun NowPlayingScreen(
                 bitmap = blurred,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                alpha = if (palette.isLight) 0.34f else if (artPalette.isMonochrome) 0.25f else if (palette.isLiquidGlass) 0.72f else 0.56f,
+                alpha = if (palette.isLight) 0.42f else if (artPalette.isMonochrome) 0.25f else if (palette.isLiquidGlass) 0.72f else 0.56f,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -611,9 +630,9 @@ fun NowPlayingScreen(
                     Brush.verticalGradient(
                         colors = if (palette.isLight) {
                             listOf(
-                                Color.White.copy(alpha = 0.28f),
-                                Color.White.copy(alpha = 0.42f),
-                                Color.White.copy(alpha = 0.76f)
+                                Color.White.copy(alpha = 0.14f),
+                                Color.White.copy(alpha = 0.22f),
+                                Color.White.copy(alpha = 0.48f)
                             )
                         } else if (artPalette.isMonochrome) {
                             listOf(
@@ -766,7 +785,9 @@ fun NowPlayingScreen(
                         DropdownMenu(
                             expanded = overflowMenuOpen,
                             onDismissRequest = { overflowMenuOpen = false },
-                            containerColor = palette.sheetSurface
+                            shape = RoundedCornerShape(18.dp),
+                            containerColor = if (palette.isLiquidGlass) Color(0xFF141418).copy(alpha = 0.90f) else palette.sheetSurface,
+                            border = if (palette.isLiquidGlass) BorderStroke(1.dp, palette.cardBorderBrush()) else null
                         ) {
                             DropdownMenuItem(
                                 text = { Text("Refetch cover art", color = palette.inkPrimary) },

@@ -496,7 +496,11 @@ fun TempoRadialArtworkVisualizer(
                 0f
             }
             val prev = smoothedBars[i]
-            val lerpRate = if (target > prev) 0.65f else 0.25f
+            val lerpRate = if (target > prev) {
+                com.example.playback.TempoDspMath.SimpleFftBars.ATTACK_LERP
+            } else {
+                com.example.playback.TempoDspMath.SimpleFftBars.DECAY_LERP
+            }
             smoothedBars[i] = prev + (target - prev) * lerpRate
         }
         bandRevision++

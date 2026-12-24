@@ -305,11 +305,10 @@ fun NowPlayingLyricsCard(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
                         .clickable(enabled = line.timeMs >= 0L) {
                             if (line.timeMs >= 0L) onSeek(line.timeMs)
                         }
-                        .padding(horizontal = 4.dp, vertical = if (isCurrent) 10.dp else 7.dp)
+                        .padding(start = 4.dp, end = 22.dp, top = if (isCurrent) 10.dp else 7.dp, bottom = if (isCurrent) 10.dp else 7.dp)
                         .graphicsLayer {
                             transformOrigin = TransformOrigin(0f, 0.5f)
                             scaleX = lineScale
@@ -321,10 +320,11 @@ fun NowPlayingLyricsCard(
                         text = line.text.ifBlank { "• • •" },
                         style = MaterialTheme.typography.headlineSmall.copy(
                             fontWeight = FontWeight.Bold,
-                            fontSize = if (isCurrent) 23.sp else 21.sp,
-                            lineHeight = if (isCurrent) 31.sp else 29.sp,
+                            fontSize = if (isCurrent) 22.sp else 20.sp,
+                            lineHeight = if (isCurrent) 30.sp else 28.sp,
                             letterSpacing = (-0.2).sp
                         ),
+                        softWrap = true,
                         color = textColor,
                         textAlign = TextAlign.Start
                     )

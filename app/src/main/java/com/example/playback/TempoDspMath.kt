@@ -206,9 +206,10 @@ object TempoDspMath {
     }
 
     /**
-     * Zero-allocation 256-sample Hann-windowed radix-2 FFT producing 32 perceptually
-     * smoothed frequency bands (0f..1f). Emits at most once per [hopCount] samples
-     * (~30–40 fps at 44.1 / 48 kHz) so UI composition stays lightweight on Android 9+.
+     * Zero-allocation 512-sample Hann-windowed radix-2 FFT producing 32 perceptually
+     * smoothed frequency bands (0f..1f) with snappy asymmetric smoothing (0.85f attack /
+     * 0.35f decay). Emits strictly once per [hopCount] samples (~50–86 fps at 44.1 / 48 kHz)
+     * directly from ExoPlayer's AudioProcessor with no RECORD_AUDIO permission needed.
      */
     class SimpleFftBars(
         private val hopCount: Int = DEFAULT_HOP_COUNT
@@ -344,18 +345,17 @@ object TempoDspMath {
                 val rawEnergy = (peakMag * 0.58f + avgMag * 0.42f) * 5.2f * tilt
                 val compressed = rawEnergy / (1f + rawEnergy * 0.42f)
                 val target = sqrt(compressed.coerceAtLeast(0f)).coerceIn(0f, 1f)
-                smoothed[b] = if (target > smoothed[b]) {
-                    smoothed[b] * 0.14f + target * 0.86f
-                } else {
-                    smoothed[b] * 0.68f + target * 0.32f
-                }
+                val lerpRate = if (target > smoothed[b]) ATTACK_LERP else DECAY_LERP
+                smoothed[b] = smoothed[b] + (target - smoothed[b]) * lerpRate
             }
         }
 
         companion object {
             const val FFT_SIZE = 512
             const val BAND_COUNT = 32
-            const val DEFAULT_HOP_COUNT = 1024
+            const val DEFAULT_HOP_COUNT = 512
+            const val ATTACK_LERP = 0.85f
+            const val DECAY_LERP = 0.35f
         }
     }
 }

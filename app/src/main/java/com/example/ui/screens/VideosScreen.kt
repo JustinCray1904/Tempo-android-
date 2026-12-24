@@ -1837,7 +1837,7 @@ private fun VideoDetailRow(label: String, value: String) {
 }
 
 private fun videoMenuContainerColor(palette: com.example.ui.theme.TempoPalette): Color =
-    if (palette.isLiquidGlass) Color(0xFF141418).copy(alpha = 0.86f) else palette.sheetSurface
+    if (palette.isLiquidGlass) Color(0xFF141418).copy(alpha = 0.90f) else palette.sheetSurface
 
 private fun videoMenuBorder(palette: com.example.ui.theme.TempoPalette): BorderStroke? =
     if (palette.isLiquidGlass) BorderStroke(1.dp, palette.cardBorderBrush()) else null

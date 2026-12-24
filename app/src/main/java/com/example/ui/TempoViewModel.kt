@@ -186,11 +186,25 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     private val _showLyricsSearchDialog = MutableStateFlow(false)
     val showLyricsSearchDialog: StateFlow<Boolean> = _showLyricsSearchDialog.asStateFlow()
 
-    private val _roomLoadedCount = MutableStateFlow(-1)
+    private data class RawLibrarySnapshot(
+        val tracks: List<Track> = emptyList(),
+        val ready: Boolean = false
+    )
+
+    private data class StackedLibrarySnapshot(
+        val items: List<StackedTrack> = emptyList(),
+        val ready: Boolean = false
+    )
+
+    private data class FilteredLibrarySnapshot(
+        val stacked: List<StackedTrack> = emptyList(),
+        val tracks: List<Track> = emptyList(),
+        val ready: Boolean = false
+    )
+
     private val _isLibraryLoaded = MutableStateFlow(false)
     val isLibraryLoaded: StateFlow<Boolean> = _isLibraryLoaded.asStateFlow()
     private val _coldStartTracks = MutableStateFlow<List<Track>?>(null)
-    private val _reactiveReady = MutableStateFlow(false)
 
     private val _audioSortOrder = MutableStateFlow(AudioSortOrder.TITLE_ASC)
     val audioSortOrder: StateFlow<AudioSortOrder> = _audioSortOrder.asStateFlow()
@@ -320,29 +334,33 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
             if (t.uri !in hidden && seenUris.add(t.uri)) merged.add(t)
         }
         merged.sortBy { it.title.lowercase() }
-        _reactiveReady.value = true
-        _roomLoadedCount.value = merged.size
-        _isLibraryLoaded.value = true
         merged
     }.flowOn(Dispatchers.Default)
 
     /**
-     * Paints [_coldStartTracks] on frame 1 from the one-shot Room snapshot (~1s cold start)
-     * and hands off seamlessly once [reactiveMergedTracks] completes setup.
+     * Paints [_coldStartTracks] on frame 1 from the one-shot Room snapshot and
+     * hands off seamlessly once [reactiveMergedTracks] completes setup, preserving
+     * snapshot readiness end-to-end until UI lists are populated.
      */
-    private val rawMergedTracks: StateFlow<List<Track>> = combine(
+    private val rawMergedSnapshot: StateFlow<RawLibrarySnapshot> = combine(
         _coldStartTracks,
         _hiddenTrackUris,
-        _reactiveReady,
-        reactiveMergedTracks.onStart { emit(emptyList()) }
-    ) { cold, hidden, reactiveReady, reactive ->
+        reactiveMergedTracks.map<List<Track>, List<Track>?> { it }.onStart { emit(null) }
+    ) { cold, hidden, reactive ->
         when {
-            reactiveReady -> reactive
-            cold != null -> if (hidden.isEmpty()) cold else cold.filter { it.uri !in hidden }
-            else -> emptyList()
+            reactive != null -> RawLibrarySnapshot(tracks = reactive, ready = true)
+            cold != null -> RawLibrarySnapshot(
+                tracks = if (hidden.isEmpty()) cold else cold.filter { it.uri !in hidden },
+                ready = true
+            )
+            else -> RawLibrarySnapshot(tracks = emptyList(), ready = false)
         }
     }
         .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, RawLibrarySnapshot())
+
+    private val rawMergedTracks: StateFlow<List<Track>> = rawMergedSnapshot
+        .map { it.tracks }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val allTracks: StateFlow<List<Track>> = combine(
@@ -359,13 +377,14 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    val stackedLibrary: StateFlow<List<StackedTrack>> = combine(
-        rawMergedTracks,
+    private val stackedLibrarySnapshot: StateFlow<StackedLibrarySnapshot> = combine(
+        rawMergedSnapshot,
         organizedBaseLibrary,
         repository.favorites
-    ) { raw, organized, favs ->
+    ) { rawSnap, organized, favs ->
+        val raw = rawSnap.tracks
         if (raw.isEmpty()) {
-            emptyList()
+            StackedLibrarySnapshot(items = emptyList(), ready = rawSnap.ready)
         } else {
             // Paint raw Room tracks immediately on cold start; swap in organized/stacked metadata as soon as background processing finishes
             val source: List<StackedTrack> = if (organized.isNotEmpty()) {
@@ -379,23 +398,35 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }
-            source.map { item ->
+            val updated = source.map { item ->
                 val isFav = item.primary.uri in favs
                 if (item.primary.isFavorite == isFav) item
                 else item.copy(primary = item.primary.copy(isFavorite = isFav))
             }
+            StackedLibrarySnapshot(items = updated, ready = rawSnap.ready)
         }
     }
         .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, StackedLibrarySnapshot())
+
+    val stackedLibrary: StateFlow<List<StackedTrack>> = stackedLibrarySnapshot
+        .map { it.items }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    val filteredStackedTracks: StateFlow<List<StackedTrack>> = combine(
-        stackedLibrary,
+    private val _filteredStackedTracks = MutableStateFlow<List<StackedTrack>>(emptyList())
+    val filteredStackedTracks: StateFlow<List<StackedTrack>> = _filteredStackedTracks.asStateFlow()
+
+    private val _filteredTracks = MutableStateFlow<List<Track>>(emptyList())
+    val filteredTracks: StateFlow<List<Track>> = _filteredTracks.asStateFlow()
+
+    private val filteredLibrarySnapshotFlow: Flow<FilteredLibrarySnapshot> = combine(
+        stackedLibrarySnapshot,
         _searchQuery,
         _selectedMoodFilter,
         _audioSortOrder,
         smartStats
-    ) { stacked, query, mood, sortOrder, stats ->
+    ) { stackedSnap, query, mood, sortOrder, stats ->
+        val stacked = stackedSnap.items
         val q = query.trim()
         val moodFiltered = if (mood == SmartMoodCategory.ALL) stacked else stacked.filter { it.mood == mood }
 
@@ -428,19 +459,12 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
-        val roomCount = _roomLoadedCount.value
-        if (!_isLibraryLoaded.value && roomCount >= 0 && (stacked.isNotEmpty() || roomCount == 0)) {
-            _isLibraryLoaded.value = true
-        }
-        result
-    }
-        .flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
-
-    val filteredTracks: StateFlow<List<Track>> = filteredStackedTracks
-        .map { stacked -> stacked.map { it.primary } }
-        .flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        FilteredLibrarySnapshot(
+            stacked = result,
+            tracks = result.map { it.primary },
+            ready = stackedSnap.ready
+        )
+    }.flowOn(Dispatchers.Default)
 
     /**
      * #1 Most Played track (> 15 plays strictly enforced in SmartStatsEngine).
@@ -494,6 +518,15 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     init {
+        viewModelScope.launch {
+            filteredLibrarySnapshotFlow.collect { snap ->
+                _filteredStackedTracks.value = snap.stacked
+                _filteredTracks.value = snap.tracks
+                if (snap.ready && !_isLibraryLoaded.value) {
+                    _isLibraryLoaded.value = true
+                }
+            }
+        }
         loadColdStartAudioSnapshot()
         bindPlaybackService()
         restoreInitialPreferences()
@@ -505,10 +538,6 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val snapshot = runCatching { repository.loadStartupAudioSnapshot() }.getOrDefault(emptyList())
             _coldStartTracks.value = snapshot
-            if (!_reactiveReady.value) {
-                _roomLoadedCount.value = snapshot.size
-                _isLibraryLoaded.value = true
-            }
         }
     }
 

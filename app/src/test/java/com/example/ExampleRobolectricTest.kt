@@ -138,5 +138,35 @@ class ExampleRobolectricTest {
     assertTrue("Tiny <12% chromatic edge accent on B&W cover must stay monochrome", palette.isMonochrome)
     assertTrue("Expected neutral primary without red glow", kotlin.math.abs(palette.primary.red - palette.primary.blue) < 0.06f)
   }
+
+  @Test
+  fun `artwork color extractor keeps subtle chromatic wash in light mode for dark moody covers`() {
+    val bmp = android.graphics.Bitmap.createBitmap(48, 48, android.graphics.Bitmap.Config.ARGB_8888)
+    for (y in 0 until 48) {
+      for (x in 0 until 48) {
+        val color = if (x in 10..37 && y in 10..37) {
+          android.graphics.Color.rgb(22, 46, 92) // dark moody cobalt cover region (~32%)
+        } else {
+          android.graphics.Color.rgb(10, 12, 16)
+        }
+        bmp.setPixel(x, y, color)
+      }
+    }
+    val palette = com.example.ui.theme.ArtworkColorExtractor.computeFromBitmap(
+      bmp,
+      androidx.compose.ui.graphics.Color(0xFFF5A623),
+      androidx.compose.ui.graphics.Color(0xFF2DD4BF)
+    )
+    bmp.recycle()
+    org.junit.Assert.assertFalse("Dark moody colored cover should not collapse to monochrome", palette.isMonochrome)
+    val wash = com.example.ui.theme.ArtworkColorExtractor.lightModeTintedWash(
+      artPalette = palette,
+      baseBackground = androidx.compose.ui.graphics.Color(0xFFF4F6FA)
+    )
+    assertTrue(
+      "Light mode wash top tint should retain noticeable blue channel over red channel",
+      wash.topWash.blue > wash.topWash.red + 0.08f
+    )
+  }
 }
 

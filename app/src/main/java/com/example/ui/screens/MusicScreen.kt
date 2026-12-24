@@ -1561,7 +1561,8 @@ fun TrackRowCard(
                     expanded = menuOpen,
                     onDismissRequest = { menuOpen = false },
                     shape = RoundedCornerShape(18.dp),
-                    containerColor = palette.sheetSurface
+                    containerColor = if (palette.isLiquidGlass) Color(0xFF141418).copy(alpha = 0.90f) else palette.sheetSurface,
+                    border = if (palette.isLiquidGlass) BorderStroke(1.dp, palette.cardBorderBrush()) else null
                 ) {
                     DropdownMenuItem(
                         text = { Text("Add", color = palette.inkPrimary) },

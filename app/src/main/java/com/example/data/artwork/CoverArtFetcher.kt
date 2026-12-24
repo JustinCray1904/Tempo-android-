@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.example.data.cache.TempoAssetCache
 import com.example.data.model.Track
+import com.example.util.FuzzySearch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -73,8 +74,12 @@ class CoverArtFetcher(
         }
 
         // 2. YouTube 11-char ID in raw title/filename OR search scrape fallback
+        val expectedTitle = cleanQuery(track.title).ifBlank { track.title }
+        val expectedArtist = cleanArtistName(track.artist)
         val directYtId = extractYouTubeVideoId(track.title) ?: extractYouTubeVideoId(track.uri)
-        val ytId = directYtId ?: if (youtubeQuery.isNotBlank()) scrapeFirstYouTubeVideoId(youtubeQuery) else null
+        val ytId = directYtId ?: if (youtubeQuery.isNotBlank()) {
+            scrapeBestYouTubeVideoId(youtubeQuery, expectedTitle, expectedArtist)
+        } else null
         if (ytId != null) {
             val ytBytes = fetchYouTubeThumbnail(ytId)
             if (ytBytes != null) {
@@ -104,13 +109,17 @@ class CoverArtFetcher(
         return httpGetBytes(artworkUrl)
     }
 
-    private fun scrapeFirstYouTubeVideoId(query: String): String? {
+    private fun scrapeBestYouTubeVideoId(
+        query: String,
+        expectedTitle: String,
+        expectedArtist: String
+    ): String? {
         val encoded = URLEncoder.encode(query, "UTF-8")
         val html = httpGetText(
             urlStr = "https://www.youtube.com/results?search_query=$encoded",
             useDesktopHeaders = true
         ) ?: return null
-        return pickBestYouTubeVideoId(html)
+        return pickBestYouTubeVideoId(html, expectedTitle = expectedTitle, expectedArtist = expectedArtist)
     }
 
     private fun fetchYouTubeThumbnail(videoId: String): ByteArray? {
@@ -212,7 +221,9 @@ class CoverArtFetcher(
         )
         private val SPAM_YOUTUBE_TITLE_TERMS = listOf("y2mate", "downloader", "download video", "converter")
         private val EMPTY_BRACKETS_REGEX = Regex("[\\[\\(]\\s*[\\]\\)]")
-        private val RENDERER_TITLE_REGEX = Regex("\"title\"\\s*:\\s*\\{\\s*\"runs\"\\s*:\\s*\\[\\s*\\{\\s*\"text\"\\s*:\\s*\"([^\"]+)\"")
+        private val RENDERER_TITLE_REGEX = Regex("\"title\"\\s*:\\s*\\{\\s*(?:\"runs\"\\s*:\\s*\\[\\s*\\{\\s*\"text\"\\s*:\\s*\"([^\"]+)\"|\"simpleText\"\\s*:\\s*\"([^\"]+)\")")
+        private val FEAT_SEGMENT_REGEX = Regex("(?i)\\s*[\\(\\[]?\\b(?:feat\\.?|ft\\.?)\\b[^\\)\\]]*[\\)\\]]?")
+        private val TITLE_NOISE_TOKENS = setOf("official", "audio", "video", "music", "lyric", "lyrics", "visualizer", "hd", "4k", "hq", "mv")
 
         fun cleanQuery(raw: String): String {
             return raw.trim()
@@ -260,26 +271,134 @@ class CoverArtFetcher(
             return listOf(artist, title).filter { it.isNotBlank() }.joinToString(" ")
         }
 
+        private fun extractRendererTitle(snippet: String): String? {
+            val m = RENDERER_TITLE_REGEX.find(snippet) ?: return null
+            val raw = m.groupValues.getOrNull(1)?.takeIf { it.isNotBlank() }
+                ?: m.groupValues.getOrNull(2)?.takeIf { it.isNotBlank() }
+                ?: return null
+            return raw
+                .replace("\\u0026", "&")
+                .replace("\\u0027", "'")
+                .replace("\\\"", "\"")
+                .replace("\\\\", "\\")
+                .trim()
+        }
+
+        private fun normalizeMatchTokens(raw: String): List<String> {
+            return raw
+                .lowercase()
+                .replace("'", "")
+                .replace("\u2019", "")
+                .split(Regex("[^a-z0-9]+"))
+                .filter { it.isNotBlank() }
+        }
+
+        private fun tokenMatches(word: String, candidateTokens: List<String>): Boolean {
+            return candidateTokens.any { tok ->
+                tok == word ||
+                    (word.length >= 4 && (tok.startsWith(word) || word.startsWith(tok))) ||
+                    (word.length >= 5 && FuzzySearch.score(word, tok) >= 250)
+            }
+        }
+
+        private fun scoreYouTubeCandidate(
+            videoTitle: String?,
+            expectedTitle: String,
+            expectedArtist: String
+        ): Int? {
+            if (expectedTitle.isBlank()) return 100
+            if (videoTitle.isNullOrBlank()) return null
+
+            val lowerTitle = videoTitle.lowercase()
+            if (SPAM_YOUTUBE_TITLE_TERMS.any { lowerTitle.contains(it) }) return null
+
+            val strippedExpected = cleanQuery(expectedTitle.replace(FEAT_SEGMENT_REGEX, " "))
+                .ifBlank { cleanQuery(expectedTitle) }
+            val expectedTokens = normalizeMatchTokens(strippedExpected)
+                .filterNot { it in TITLE_NOISE_TOKENS }
+                .distinct()
+            if (expectedTokens.isEmpty()) return 100
+
+            val coreWords = expectedTokens.filter { it.length >= 3 }.ifEmpty { expectedTokens }
+            val significantWords = expectedTokens.filter { it.length >= 2 }.ifEmpty { expectedTokens }
+
+            val candidateClean = cleanQuery(videoTitle).ifBlank { videoTitle }
+            val candidateTokens = normalizeMatchTokens(videoTitle)
+            if (candidateTokens.isEmpty()) return null
+
+            val coreMatches = coreWords.count { tokenMatches(it, candidateTokens) }
+            val requiredCoreMatches = if (coreWords.size <= 2) coreWords.size else ((coreWords.size * 2 + 2) / 3)
+            if (coreMatches < requiredCoreMatches) return null
+
+            val significantMatches = significantWords.count { tokenMatches(it, candidateTokens) }
+            val fuzzyTitleScore = FuzzySearch.score(strippedExpected, candidateClean)
+            if (coreMatches == 0 && fuzzyTitleScore < 400) return null
+
+            val coreRatio = coreMatches.toFloat() / coreWords.size.toFloat()
+            val sigRatio = significantMatches.toFloat() / significantWords.size.toFloat()
+
+            var totalScore = (coreRatio * 600f).toInt() + (sigRatio * 200f).toInt() + (fuzzyTitleScore / 2)
+
+            if (expectedArtist.isNotBlank()) {
+                val artistTokens = normalizeMatchTokens(expectedArtist).filter { it.length >= 2 }
+                if (artistTokens.isNotEmpty() && artistTokens.any { tokenMatches(it, candidateTokens) }) {
+                    totalScore += 180
+                }
+            }
+
+            if (lowerTitle.contains("official audio") || lowerTitle.contains("official")) totalScore += 60
+            if (lowerTitle.contains("remix") && !expectedTitle.contains("remix", ignoreCase = true)) totalScore -= 50
+            if (lowerTitle.contains("slowed") && !expectedTitle.contains("slowed", ignoreCase = true)) totalScore -= 70
+            if (lowerTitle.contains("cover") && !expectedTitle.contains("cover", ignoreCase = true)) totalScore -= 80
+
+            return totalScore.coerceAtLeast(1)
+        }
+
         private fun isSpamYouTubeSnippet(snippet: String): Boolean {
-            val titleText = RENDERER_TITLE_REGEX.find(snippet)?.groupValues?.getOrNull(1)?.lowercase()
+            val titleText = extractRendererTitle(snippet)?.lowercase()
             val haystack = titleText ?: snippet.lowercase()
             return SPAM_YOUTUBE_TITLE_TERMS.any { haystack.contains(it) }
         }
 
-        fun pickBestYouTubeVideoId(html: String): String? {
+        fun pickBestYouTubeVideoId(
+            html: String,
+            expectedTitle: String = "",
+            expectedArtist: String = ""
+        ): String? {
             if (html.isBlank()) return null
-            // Prefer regular videoRenderer results over shorts/channel embeds and spam downloader videos
-            val rendererMatches = VIDEO_RENDERER_ID_REGEX.findAll(html).toList()
-            for (match in rendererMatches) {
+            val rendererMatches = VIDEO_RENDERER_ID_REGEX.findAll(html).take(16).toList()
+            var bestId: String? = null
+            var bestScore = Int.MIN_VALUE
+            var validInspected = 0
+
+            for (i in rendererMatches.indices) {
+                val match = rendererMatches[i]
                 val id = match.groupValues.getOrNull(1) ?: continue
-                val start = (match.range.first - 80).coerceAtLeast(0)
-                val end = (match.range.last + 420).coerceAtMost(html.length)
-                val snippet = html.substring(start, end)
-                val isShort = snippet.contains("\"/shorts/$id", ignoreCase = true) ||
-                    snippet.contains("\"reelItemRenderer\"", ignoreCase = true)
-                if (!isShort && !isSpamYouTubeSnippet(snippet)) return id
+                val prefixStart = (match.range.first - 80).coerceAtLeast(0)
+                val nextRendererStart = rendererMatches.getOrNull(i + 1)?.range?.first ?: html.length
+                val end = min(nextRendererStart, (match.range.last + 2200).coerceAtMost(html.length))
+                val contextWindow = html.substring(prefixStart, end)
+                val rendererBody = html.substring(match.range.first, end)
+                val isShort = contextWindow.contains("\"/shorts/$id", ignoreCase = true) ||
+                    contextWindow.contains("\"reelItemRenderer\"", ignoreCase = true)
+                if (isShort || isSpamYouTubeSnippet(rendererBody)) continue
+
+                validInspected++
+                if (expectedTitle.isBlank()) return id
+
+                val videoTitle = extractRendererTitle(rendererBody)
+                val score = scoreYouTubeCandidate(videoTitle, expectedTitle, expectedArtist)
+                if (score != null && score > bestScore) {
+                    bestScore = score
+                    bestId = id
+                }
+                if (validInspected >= 8) break
             }
-            // Fallback: scan general videoId occurrences, skipping Shorts paths and spam titles
+
+            if (bestId != null) return bestId
+            if (expectedTitle.isNotBlank()) return null
+
+            // Fallback (only when no expectedTitle was supplied): scan general videoId occurrences
             for (match in VIDEO_ID_JSON_REGEX.findAll(html)) {
                 val id = match.groupValues.getOrNull(1) ?: continue
                 val start = (match.range.first - 60).coerceAtLeast(0)
