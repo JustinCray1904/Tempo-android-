@@ -97,8 +97,8 @@ class ExampleRobolectricTest {
     val bmp = android.graphics.Bitmap.createBitmap(48, 48, android.graphics.Bitmap.Config.ARGB_8888)
     for (y in 0 until 48) {
       for (x in 0 until 48) {
-        val color = if (x in 16..31 && y in 16..31) {
-          android.graphics.Color.rgb(225, 32, 48) // crisp red center on black background
+        val color = if (x in 15..32 && y in 15..32) {
+          android.graphics.Color.rgb(225, 32, 48) // crisp red center (~14%) on black background
         } else {
           android.graphics.Color.rgb(8, 8, 10)
         }
@@ -114,6 +114,29 @@ class ExampleRobolectricTest {
     assertTrue("Expected red primary dominance", palette.primary.red > palette.primary.green * 1.8f && palette.primary.red > palette.primary.blue * 1.5f)
     assertTrue("Expected companion hue to remain red-toned (no +42deg orange/green shift)", palette.secondary.red > palette.secondary.green * 1.4f)
     assertTrue("Expected black/charcoal base backdrop on dark cover", palette.backdropTop.red < 0.16f && palette.backdropBottom.red < 0.08f)
+  }
+
+  @Test
+  fun `artwork color extractor ignores tiny red edge accent on monochrome cover`() {
+    val bmp = android.graphics.Bitmap.createBitmap(48, 48, android.graphics.Bitmap.Config.ARGB_8888)
+    for (y in 0 until 48) {
+      for (x in 0 until 48) {
+        val color = when {
+          x in 0..9 && y in 0..11 -> android.graphics.Color.rgb(220, 24, 38) // ~5% tiny red corner badge
+          y in 18..28 -> android.graphics.Color.rgb(218, 218, 220) // grey/white typography
+          else -> android.graphics.Color.rgb(16, 16, 18) // dark charcoal background
+        }
+        bmp.setPixel(x, y, color)
+      }
+    }
+    val palette = com.example.ui.theme.ArtworkColorExtractor.computeFromBitmap(
+      bmp,
+      androidx.compose.ui.graphics.Color(0xFFF5A623),
+      androidx.compose.ui.graphics.Color(0xFF2DD4BF)
+    )
+    bmp.recycle()
+    assertTrue("Tiny <12% chromatic edge accent on B&W cover must stay monochrome", palette.isMonochrome)
+    assertTrue("Expected neutral primary without red glow", kotlin.math.abs(palette.primary.red - palette.primary.blue) < 0.06f)
   }
 }
 

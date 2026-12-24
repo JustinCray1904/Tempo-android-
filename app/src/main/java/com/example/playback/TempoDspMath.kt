@@ -222,17 +222,18 @@ object TempoDspMath {
         private val smoothed = FloatArray(BAND_COUNT)
         private val bandEdges = IntArray(BAND_COUNT + 1).apply {
             val halfBins = FFT_SIZE / 2
+            val maxActiveBin = (halfBins * 0.56).toInt().coerceIn(BAND_COUNT + 1, halfBins)
             this[0] = 1
             for (b in 1..BAND_COUNT) {
                 val frac = b.toDouble() / BAND_COUNT.toDouble()
-                val bin = (1.0 * (halfBins.toDouble() / 1.0).pow(frac)).toInt().coerceIn(this[b - 1] + 1, halfBins)
+                val bin = (1.0 * (maxActiveBin.toDouble() / 1.0).pow(frac)).toInt().coerceIn(this[b - 1] + 1, maxActiveBin)
                 this[b] = bin
             }
-            // Clamp monotonically so every band maps to at least one FFT bin
+            // Clamp monotonically so every band maps to at least one active FFT bin
             for (b in 1..BAND_COUNT) {
-                if (this[b] <= this[b - 1]) this[b] = (this[b - 1] + 1).coerceAtMost(halfBins)
+                if (this[b] <= this[b - 1]) this[b] = (this[b - 1] + 1).coerceAtMost(maxActiveBin)
             }
-            this[BAND_COUNT] = halfBins
+            this[BAND_COUNT] = maxActiveBin
         }
 
         private var writePos = 0
@@ -338,20 +339,21 @@ object TempoDspMath {
                 }
                 val avgMag = if (count > 0) sumMag / count else 0f
                 val bandFrac = b.toFloat() / BAND_COUNT.toFloat()
-                // Perceptual tilt: warm bass punch + crisp treble lift
-                val tilt = 1.25f + (1f - bandFrac) * 0.55f + bandFrac * 1.9f
-                val rawEnergy = (peakMag * 0.62f + avgMag * 0.38f) * 6.8f * tilt
-                val target = sqrt(rawEnergy.coerceAtLeast(0f)).coerceIn(0f, 1f)
+                // Balanced perceptual tilt across active musical spectrum (no dead ultra-high air)
+                val tilt = 1.05f + (1f - bandFrac) * 0.35f + bandFrac * 1.45f
+                val rawEnergy = (peakMag * 0.58f + avgMag * 0.42f) * 5.2f * tilt
+                val compressed = rawEnergy / (1f + rawEnergy * 0.42f)
+                val target = sqrt(compressed.coerceAtLeast(0f)).coerceIn(0f, 1f)
                 smoothed[b] = if (target > smoothed[b]) {
-                    smoothed[b] * 0.16f + target * 0.84f
+                    smoothed[b] * 0.14f + target * 0.86f
                 } else {
-                    smoothed[b] * 0.74f + target * 0.26f
+                    smoothed[b] * 0.68f + target * 0.32f
                 }
             }
         }
 
         companion object {
-            const val FFT_SIZE = 256
+            const val FFT_SIZE = 512
             const val BAND_COUNT = 32
             const val DEFAULT_HOP_COUNT = 1024
         }

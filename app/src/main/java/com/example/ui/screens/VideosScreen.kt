@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -276,7 +277,9 @@ fun VideosScreen(
                 DropdownMenu(
                     expanded = addMenuOpen,
                     onDismissRequest = { addMenuOpen = false },
-                    containerColor = palette.sheetSurface
+                    shape = RoundedCornerShape(18.dp),
+                    containerColor = videoMenuContainerColor(palette),
+                    border = videoMenuBorder(palette)
                 ) {
                     DropdownMenuItem(
                         text = { Text("Select Video Folder", color = palette.inkPrimary) },
@@ -1325,10 +1328,25 @@ private fun VlcVideoGridCard(
                 }
             }
 
-            // Top-right 3-dot overflow menu with adaptive luminance contrast pill
+            // Top-right 3-dot overflow menu with Glass-theme frosting or adaptive luminance pill
             Box(modifier = Modifier.align(Alignment.TopEnd)) {
-                val menuIconTint = if (topRightIsLight) Color.Black else Color.White
-                val menuPillBg = if (topRightIsLight) Color.White.copy(alpha = 0.42f) else Color.Black.copy(alpha = 0.36f)
+                val menuIconTint = when {
+                    palette.isLiquidGlass && topRightIsLight -> Color.Black
+                    palette.isLiquidGlass -> Color.White
+                    topRightIsLight -> Color.Black
+                    else -> Color.White
+                }
+                val menuPillBg = when {
+                    palette.isLiquidGlass && topRightIsLight -> Color.White.copy(alpha = 0.52f)
+                    palette.isLiquidGlass -> Color.White.copy(alpha = 0.22f)
+                    topRightIsLight -> Color.White.copy(alpha = 0.42f)
+                    else -> Color.Black.copy(alpha = 0.36f)
+                }
+                val menuPillBorderColor = if (palette.isLiquidGlass) {
+                    Color.White.copy(alpha = if (topRightIsLight) 0.70f else 0.42f)
+                } else {
+                    Color.Transparent
+                }
                 IconButton(
                     onClick = { menuOpen = true },
                     modifier = Modifier.testTag("video_menu_${video.id}")
@@ -1337,7 +1355,12 @@ private fun VlcVideoGridCard(
                         modifier = Modifier
                             .size(28.dp)
                             .clip(CircleShape)
-                            .background(menuPillBg),
+                            .background(menuPillBg)
+                            .then(
+                                if (palette.isLiquidGlass) {
+                                    Modifier.border(1.dp, menuPillBorderColor, CircleShape)
+                                } else Modifier
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -1351,7 +1374,9 @@ private fun VlcVideoGridCard(
                 DropdownMenu(
                     expanded = menuOpen,
                     onDismissRequest = { menuOpen = false },
-                    containerColor = palette.sheetSurface
+                    shape = RoundedCornerShape(18.dp),
+                    containerColor = videoMenuContainerColor(palette),
+                    border = videoMenuBorder(palette)
                 ) {
                     DropdownMenuItem(
                         text = { Text("Play", color = palette.inkPrimary) },
@@ -1525,7 +1550,15 @@ private fun VlcMosaicGridCard(
                         modifier = Modifier
                             .size(28.dp)
                             .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.36f)),
+                            .background(
+                                if (palette.isLiquidGlass) Color.White.copy(alpha = 0.22f)
+                                else Color.Black.copy(alpha = 0.36f)
+                            )
+                            .then(
+                                if (palette.isLiquidGlass) {
+                                    Modifier.border(1.dp, Color.White.copy(alpha = 0.40f), CircleShape)
+                                } else Modifier
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(Icons.Rounded.MoreVert, "Options", tint = Color.White, modifier = Modifier.size(18.dp))
@@ -1534,7 +1567,9 @@ private fun VlcMosaicGridCard(
                 DropdownMenu(
                     expanded = menuOpen,
                     onDismissRequest = { onToggleMenu(false) },
-                    containerColor = palette.sheetSurface
+                    shape = RoundedCornerShape(18.dp),
+                    containerColor = videoMenuContainerColor(palette),
+                    border = videoMenuBorder(palette)
                 ) {
                     menuContent()
                 }
@@ -1645,7 +1680,9 @@ private fun VideoSortControlRow(
             DropdownMenu(
                 expanded = menuOpen,
                 onDismissRequest = { menuOpen = false },
-                containerColor = palette.sheetSurface
+                shape = RoundedCornerShape(18.dp),
+                containerColor = videoMenuContainerColor(palette),
+                border = videoMenuBorder(palette)
             ) {
                 VideoSortOrder.entries.forEach { mode ->
                     val selected = mode == sortMode
@@ -1798,3 +1835,9 @@ private fun VideoDetailRow(label: String, value: String) {
         )
     }
 }
+
+private fun videoMenuContainerColor(palette: com.example.ui.theme.TempoPalette): Color =
+    if (palette.isLiquidGlass) Color(0xFF141418).copy(alpha = 0.86f) else palette.sheetSurface
+
+private fun videoMenuBorder(palette: com.example.ui.theme.TempoPalette): BorderStroke? =
+    if (palette.isLiquidGlass) BorderStroke(1.dp, palette.cardBorderBrush()) else null

@@ -80,6 +80,39 @@ class TempoRepository(private val context: Context) {
         }
         .flowOn(Dispatchers.IO)
 
+    /**
+     * One-shot non-blocking Room snapshot on Dispatchers.IO for frame-1 cold start
+     * without waiting on reactive Flow invalidation or MediaMetadataRetriever extraction.
+     */
+    suspend fun loadStartupAudioSnapshot(): List<Track> = withContext(Dispatchers.IO) {
+        val cached = dao.getCachedAudioSnapshot().map { it.toDomain() }
+        val imported = dao.getImportedAudioSnapshot().map { entity ->
+            Track(
+                id = "saf_${entity.uri.hashCode()}",
+                uri = entity.uri,
+                title = entity.title,
+                artist = entity.artist,
+                album = entity.album,
+                albumArtUri = scanner.cachedArtworkUri(entity.uri),
+                durationMs = entity.durationMs,
+                dateAdded = entity.addedAt / 1000L,
+                mimeType = entity.mimeType,
+                isImportedSaf = true,
+                folderName = "Imported Audio"
+            )
+        }
+        val seenUris = HashSet<String>(cached.size + imported.size)
+        val merged = ArrayList<Track>(cached.size + imported.size)
+        for (t in cached) {
+            if (seenUris.add(t.uri)) merged.add(t)
+        }
+        for (t in imported) {
+            if (seenUris.add(t.uri)) merged.add(t)
+        }
+        merged.sortBy { it.title.lowercase() }
+        merged
+    }
+
     val playlists: Flow<List<PlaylistSummary>> = combine(
         dao.observePlaylists(),
         dao.observeAllPlaylistTracks()

@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -32,6 +33,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -355,7 +357,10 @@ fun MusicScreen(
             LaunchedEffect(subTab) {
                 val targetPage = MusicSubTab.entries.indexOf(subTab)
                 if (pagerState.currentPage != targetPage) {
-                    pagerState.animateScrollToPage(targetPage)
+                    pagerState.animateScrollToPage(
+                        page = targetPage,
+                        animationSpec = tween(durationMillis = 170, easing = FastOutSlowInEasing)
+                    )
                 }
             }
             LaunchedEffect(pagerState.settledPage) {
@@ -365,10 +370,35 @@ fun MusicScreen(
                 }
             }
             val stackedByUri = remember(stackedTracks) { stackedTracks.associateBy { it.primary.uri } }
+            val onOpenFilterStable = remember { { showFilterSheet = true } }
+            val onOpenSortStable = remember { { showSortSheet = true } }
+            val onRequestAddToPlaylistStable = remember { { t: Track -> addToPlaylistTrack = t } }
+            val onRequestDeleteStable = remember { { t: Track -> deleteConfirmTrack = t } }
+            val onRequestDetailsStable = remember { { t: Track -> detailsTrack = t } }
+            val onRequestSetAsStable = remember { { t: Track -> setAsTrack = t } }
+            val onShowVersionsStable = remember { { item: StackedTrack -> versionsSheetStacked = item } }
+            val onOpenAlbumStable = remember(albums, onSelectSubTab) {
+                { track: Track ->
+                    onSelectSubTab(MusicSubTab.ALBUMS)
+                    selectedAlbum = albums.firstOrNull { a -> a.tracks.any { it.uri == track.uri } }
+                }
+            }
+            val onOpenArtistStable = remember(artists, onSelectSubTab) {
+                { track: Track ->
+                    onSelectSubTab(MusicSubTab.ARTISTS)
+                    selectedArtist = artists.firstOrNull { a -> a.tracks.any { it.uri == track.uri } }
+                }
+            }
+            val onSelectAlbumStable = remember { { album: Album -> selectedAlbum = album } }
+            val onSelectArtistStable = remember { { artist: Artist -> selectedArtist = artist } }
 
             HorizontalPager(
                 state = pagerState,
-                beyondViewportPageCount = 1,
+                beyondViewportPageCount = 2,
+                flingBehavior = PagerDefaults.flingBehavior(
+                    state = pagerState,
+                    snapAnimationSpec = tween(durationMillis = 170, easing = FastOutSlowInEasing)
+                ),
                 verticalAlignment = Alignment.Top,
                 modifier = Modifier
                     .weight(1f)
@@ -393,28 +423,22 @@ fun MusicScreen(
                         initialScrollIndex = songsScrollIndex,
                         initialScrollOffset = songsScrollOffset,
                         onSaveScroll = onSaveSongsScroll,
-                        onOpenFilter = { showFilterSheet = true },
-                        onOpenSort = { showSortSheet = true },
+                        onOpenFilter = onOpenFilterStable,
+                        onOpenSort = onOpenSortStable,
                         onPlayTracks = onPlayTracks,
                         onTrueShuffle = onTrueShuffle,
                         onDjFlow = onDjFlow,
                         onStartRadio = onStartRadio,
                         onEnqueueNext = onEnqueueNext,
                         onToggleFavorite = onToggleFavorite,
-                        onRequestAddToPlaylist = { addToPlaylistTrack = it },
-                        onRequestDelete = { deleteConfirmTrack = it },
+                        onRequestAddToPlaylist = onRequestAddToPlaylistStable,
+                        onRequestDelete = onRequestDeleteStable,
                         onShareTrack = onShareTrack,
-                        onRequestDetails = { detailsTrack = it },
-                        onOpenAlbum = { track ->
-                            onSelectSubTab(MusicSubTab.ALBUMS)
-                            selectedAlbum = albums.firstOrNull { a -> a.tracks.any { it.uri == track.uri } }
-                        },
-                        onOpenArtist = { track ->
-                            onSelectSubTab(MusicSubTab.ARTISTS)
-                            selectedArtist = artists.firstOrNull { a -> a.tracks.any { it.uri == track.uri } }
-                        },
-                        onRequestSetAs = { setAsTrack = it },
-                        onShowVersions = { versionsSheetStacked = it }
+                        onRequestDetails = onRequestDetailsStable,
+                        onOpenAlbum = onOpenAlbumStable,
+                        onOpenArtist = onOpenArtistStable,
+                        onRequestSetAs = onRequestSetAsStable,
+                        onShowVersions = onShowVersionsStable
                     )
                     MusicSubTab.ALBUMS -> AlbumsGrid(
                         albums = albums,
@@ -425,7 +449,7 @@ fun MusicScreen(
                         initialScrollIndex = albumsScrollIndex,
                         initialScrollOffset = albumsScrollOffset,
                         onSaveScroll = onSaveAlbumsScroll,
-                        onSelectAlbum = { selectedAlbum = it }
+                        onSelectAlbum = onSelectAlbumStable
                     )
                     MusicSubTab.ARTISTS -> ArtistsList(
                         artists = artists,
@@ -436,7 +460,7 @@ fun MusicScreen(
                         initialScrollIndex = artistsScrollIndex,
                         initialScrollOffset = artistsScrollOffset,
                         onSaveScroll = onSaveArtistsScroll,
-                        onSelectArtist = { selectedArtist = it }
+                        onSelectArtist = onSelectArtistStable
                     )
                 }
             }
@@ -1237,7 +1261,21 @@ private fun SongsList(
 
         itemsIndexed(tracks, key = { _, t -> t.id }) { index, track ->
             val stacked = stackedByUri[track.uri]
-            val trackHash = hashForTrack(track)
+            val trackHash = remember(track.id) { hashForTrack(track) }
+            val onRowClick = remember(track.id, index, tracks) { { onPlayTracks(tracks, index) } }
+            val onRowEnqueueNext = remember(track.id) { { onEnqueueNext(track) } }
+            val onRowStartRadio = remember(track.id) { { onStartRadio(track) } }
+            val onRowToggleFavorite = remember(track.id) { { onToggleFavorite(track) } }
+            val onRowAddToPlaylist = remember(track.id) { { onRequestAddToPlaylist(track) } }
+            val onRowDelete = remember(track.id) { { onRequestDelete(track) } }
+            val onRowShare = remember(track.id) { { onShareTrack(track) } }
+            val onRowDetails = remember(track.id) { { onRequestDetails(track) } }
+            val onRowOpenAlbum = remember(track.id) { { onOpenAlbum(track) } }
+            val onRowOpenArtist = remember(track.id) { { onOpenArtist(track) } }
+            val onRowSetAs = remember(track.id) { { onRequestSetAs(track) } }
+            val onRowShowVersions = remember(stacked) {
+                stacked?.takeIf { it.totalRelatedCount > 0 }?.let { item -> { onShowVersions(item) } }
+            }
             TrackRowCard(
                 track = track,
                 artBytes = fetchedCoversByHash[trackHash],
@@ -1246,21 +1284,18 @@ private fun SongsList(
                 isPlaying = isPlaying && track.uri == currentTrackUri,
                 qualityLabel = stacked?.qualityLabel,
                 extraVersionsCount = stacked?.totalRelatedCount ?: 0,
-                onClick = { onPlayTracks(tracks, index) },
-                onEnqueueNext = { onEnqueueNext(track) },
-                onStartRadio = { onStartRadio(track) },
-                onToggleFavorite = { onToggleFavorite(track) },
-                onAddToPlaylist = { onRequestAddToPlaylist(track) },
-                onDelete = { onRequestDelete(track) },
-                onShare = { onShareTrack(track) },
-                onTrackDetails = { onRequestDetails(track) },
-                onOpenAlbum = { onOpenAlbum(track) },
-                onOpenArtist = { onOpenArtist(track) },
-                onSetAs = { onRequestSetAs(track) },
-                onShowVersions = stacked?.takeIf { it.totalRelatedCount > 0 }?.let { item ->
-                    { onShowVersions(item) }
-                },
-                modifier = Modifier.animateItem()
+                onClick = onRowClick,
+                onEnqueueNext = onRowEnqueueNext,
+                onStartRadio = onRowStartRadio,
+                onToggleFavorite = onRowToggleFavorite,
+                onAddToPlaylist = onRowAddToPlaylist,
+                onDelete = onRowDelete,
+                onShare = onRowShare,
+                onTrackDetails = onRowDetails,
+                onOpenAlbum = onRowOpenAlbum,
+                onOpenArtist = onRowOpenArtist,
+                onSetAs = onRowSetAs,
+                onShowVersions = onRowShowVersions
             )
         }
 
@@ -1419,7 +1454,6 @@ fun TrackRowCard(
         ),
         modifier = modifier
             .fillMaxWidth()
-            .tempoPressScale(targetScale = 0.98f)
             .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
             .testTag("track_row_${track.id}")
@@ -1662,19 +1696,21 @@ private fun AlbumsGrid(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         items(albums, key = { it.key }) { album ->
-            val albumCoverHash = album.tracks.firstNotNullOfOrNull { tr ->
-                val h = hashForTrack(tr)
-                if (fetchedCoversByHash[h] != null) h else null
-            } ?: album.tracks.firstOrNull()?.let(hashForTrack)
+            val albumCoverHash = remember(album.key, fetchedCoversByHash, hashForTrack) {
+                album.tracks.firstNotNullOfOrNull { tr ->
+                    val h = hashForTrack(tr)
+                    if (fetchedCoversByHash[h] != null) h else null
+                } ?: album.tracks.firstOrNull()?.let(hashForTrack)
+            }
+            val onAlbumClick = remember(album.key, onSelectAlbum) { { onSelectAlbum(album) } }
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 color = palette.surface,
                 border = BorderStroke(1.dp, palette.cardBorderBrush()),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .tempoPressScale(targetScale = 0.96f)
                     .clip(RoundedCornerShape(18.dp))
-                    .clickable { onSelectAlbum(album) }
+                    .clickable(onClick = onAlbumClick)
             ) {
                 Column(modifier = Modifier.padding(10.dp)) {
                     TempoArtwork(
@@ -1744,21 +1780,23 @@ private fun ArtistsList(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         itemsIndexed(artists, key = { _, a -> a.name }) { _, artist ->
-            val artistCoverHash = artist.tracks.firstNotNullOfOrNull { tr ->
-                val h = hashForTrack(tr)
-                if (fetchedCoversByHash[h] != null) h else null
-            } ?: artist.tracks.firstOrNull()?.let(hashForTrack)
+            val artistCoverHash = remember(artist.name, fetchedCoversByHash, hashForTrack) {
+                artist.tracks.firstNotNullOfOrNull { tr ->
+                    val h = hashForTrack(tr)
+                    if (fetchedCoversByHash[h] != null) h else null
+                } ?: artist.tracks.firstOrNull()?.let(hashForTrack)
+            }
             val artistCoverBytes = artistCoverHash?.let { fetchedCoversByHash[it] }
             val artistRevision = artistCoverHash?.let { artworkRevisions[it] ?: 0 } ?: 0
+            val onArtistClick = remember(artist.name, onSelectArtist) { { onSelectArtist(artist) } }
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = palette.surface,
                 border = BorderStroke(1.dp, palette.cardBorderBrush()),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .tempoPressScale(targetScale = 0.97f)
                     .clip(RoundedCornerShape(16.dp))
-                    .clickable { onSelectArtist(artist) }
+                    .clickable(onClick = onArtistClick)
             ) {
                 Row(
                     modifier = Modifier.padding(12.dp),

@@ -142,6 +142,9 @@ interface TempoDao {
     @Query("SELECT * FROM cached_audio")
     suspend fun getCachedAudioOnce(): List<CachedAudioEntity>
 
+    @Query("SELECT * FROM cached_audio ORDER BY title COLLATE NOCASE ASC")
+    suspend fun getCachedAudioSnapshot(): List<CachedAudioEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCachedAudio(items: List<CachedAudioEntity>)
 
@@ -164,6 +167,9 @@ interface TempoDao {
 
     @Query("SELECT * FROM imported_audio")
     suspend fun getImportedAudioOnce(): List<ImportedAudioEntity>
+
+    @Query("SELECT * FROM imported_audio ORDER BY addedAt DESC")
+    suspend fun getImportedAudioSnapshot(): List<ImportedAudioEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertImportedAudio(items: List<ImportedAudioEntity>)

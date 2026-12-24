@@ -409,15 +409,16 @@ object ArtworkColorExtractor {
         val chromaticRatio = if (satPixels > 0) chromaticPixels.toFloat() / satPixels.toFloat() else 0f
         val isDarkDominant = darkFraction >= 0.45f || avgLum < 0.22f
 
-        val minPrimaryCount = max(4, (totalPixels * 0.008f).toInt())
-        val minSecondaryCount = max(5, (totalPixels * 0.015f).toInt())
+        val minPrimaryCount = max(6, (totalPixels * 0.025f).toInt())
+        val minSecondaryCount = max(6, (totalPixels * 0.035f).toInt())
 
         val sortedBuckets = (0 until bucketCount)
             .filter { bucketWeight[it] > 0f && bucketPixelCount[it] >= minPrimaryCount }
             .sortedByDescending { bucketWeight[it] }
 
-        // Preserve luminous white/silver/grey tones on monochrome covers instead of flattening to dead black
-        val isMonochrome = sortedBuckets.isEmpty() || (chromaticRatio < 0.03f && avgSat < 0.09f)
+        // Require >=12% genuinely chromatic pixels so tiny edge hues/labels on monochrome covers
+        // (e.g. black/white/grey covers with minor red accents) never trigger a colored glow.
+        val isMonochrome = sortedBuckets.isEmpty() || chromaticRatio < 0.12f
 
         if (isMonochrome) {
             val isBrightMono = avgLum >= 0.56f

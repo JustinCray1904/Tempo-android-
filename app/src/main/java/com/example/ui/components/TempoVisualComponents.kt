@@ -38,7 +38,10 @@ import androidx.compose.material3.Text
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -464,12 +467,49 @@ fun TempoRadialArtworkVisualizer(
     val primaryBarColor = if (isCrossfading) palette.secondary else artworkPrimary
     val highlightBarColor = if (isCrossfading) palette.primaryHighlight else artworkSecondary
 
+    val barCount = 64
+    val smoothedBars = remember { FloatArray(barCount) }
+    var bandRevision by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(visualizerBands, isPlaying, clampedStrength) {
+        val bands = visualizerBands
+        val bandCount = bands?.size ?: 0
+        for (i in 0 until barCount) {
+            val target = if (isPlaying && bands != null && bandCount > 0) {
+                // Symmetric left/right mirrored arc from 12 o'clock (0f) to 6 o'clock (1f),
+                // distributing bass/mid/treble evenly so top-center pulses dynamically instead of flatlining.
+                val circleFrac = i.toFloat() / barCount.toFloat()
+                val symFrac = if (circleFrac <= 0.5f) circleFrac * 2f else (1f - circleFrac) * 2f
+                val activeSpan = (bandCount - 2).coerceAtLeast(1).toFloat()
+                val pos = 1f + symFrac * activeSpan
+                val i0 = pos.toInt().coerceIn(0, bandCount - 1)
+                val i1 = (i0 + 1).coerceIn(0, bandCount - 1)
+                val frac = pos - pos.toInt()
+                val mainBand = bands[i0] * (1f - frac) + bands[i1] * frac
+                val harmonicIdx = ((bandCount * 0.38f).toInt() + (i % (bandCount / 2).coerceAtLeast(1))).coerceIn(0, bandCount - 1)
+                val blended = mainBand * 0.78f + bands[harmonicIdx] * 0.22f
+                val shaped = if (blended > 0.001f) {
+                    Math.pow((blended * 1.18f * clampedStrength).toDouble(), 0.78).toFloat()
+                } else 0f
+                shaped.coerceIn(0f, 1.32f)
+            } else {
+                0f
+            }
+            val prev = smoothedBars[i]
+            val lerpRate = if (target > prev) 0.65f else 0.25f
+            smoothedBars[i] = prev + (target - prev) * lerpRate
+        }
+        bandRevision++
+    }
+
     Box(
         modifier = modifier.aspectRatio(1f),
         contentAlignment = Alignment.Center
     ) {
         if (vizVisibility > 0.01f) {
             Canvas(modifier = Modifier.fillMaxSize()) {
+                @Suppress("UNUSED_VARIABLE")
+                val rev = bandRevision
                 val center = Offset(size.width / 2f, size.height / 2f)
                 val minSide = size.minDimension
                 val discRadius = minSide * 0.34f
@@ -493,37 +533,22 @@ fun TempoRadialArtworkVisualizer(
                     )
                 }
 
-                // 60 clean thicker radial bars with a 10dp breathing gap around the circular cover
-                val bands = visualizerBands
-                val barCount = 60
-                val strokeW = 3.2.dp.toPx()
-                val glowStrokeW = 5.6.dp.toPx()
-                val bandCount = bands?.size ?: 0
+                // 64 bold rounded radial bars with a crisp 10dp breathing gap around the circular cover
+                val strokeW = 4.2.dp.toPx()
+                val glowStrokeW = 7.0.dp.toPx()
 
                 for (i in 0 until barCount) {
                     val angleRad = (i.toFloat() / barCount) * (2f * PI).toFloat() - (PI / 2f).toFloat()
                     val cosA = cos(angleRad)
                     val sinA = sin(angleRad)
 
-                    // Smooth circular linear interpolation across real SimpleFftBars FFT bands
-                    val rawBand = if (isPlaying && bands != null && bandCount > 0) {
-                        val pos = (i.toFloat() / barCount) * bandCount
-                        val i0 = pos.toInt() % bandCount
-                        val i1 = (i0 + 1) % bandCount
-                        val frac = pos - pos.toInt()
-                        bands[i0] * (1f - frac) + bands[i1] * frac
-                    } else 0f
+                    val prevNeighbor = smoothedBars[(i - 1 + barCount) % barCount]
+                    val nextNeighbor = smoothedBars[(i + 1) % barCount]
+                    val bandMag = (prevNeighbor * 0.18f + smoothedBars[i] * 0.64f + nextNeighbor * 0.18f)
+                        .coerceIn(0f, 1.32f)
 
-                    // Gentle logarithmic / power curve with bass-mid emphasis so every song dances vividly
-                    val normFreq = i.toFloat() / barCount
-                    val bassMidBoost = if (normFreq < 0.25f || normFreq > 0.75f) 1.24f else 1.05f
-                    val shaped = if (rawBand > 0.001f) {
-                        Math.pow((rawBand * bassMidBoost * clampedStrength).toDouble(), 0.76).toFloat()
-                    } else 0f
-                    val bandMag = shaped.coerceIn(0f, 1.38f)
-
-                    val restingBase = if (isPlaying) 0.14f else 0f
-                    val len = (maxBarLen * (restingBase + bandMag * 0.86f) * vizVisibility)
+                    val restingBase = if (isPlaying) 0.15f else 0f
+                    val len = (maxBarLen * (restingBase + bandMag * 0.85f) * vizVisibility)
                         .coerceIn(0f, maxBarLen.coerceAtLeast(6.dp.toPx()))
                     if (len < 1f) continue
 
@@ -533,7 +558,6 @@ fun TempoRadialArtworkVisualizer(
                     val ratio = (len / maxBarLen.coerceAtLeast(1f)).coerceIn(0f, 1f)
                     val barColor = androidx.compose.ui.graphics.lerp(primaryBarColor, highlightBarColor, ratio)
 
-                    // Subtle soft glow behind thin bar
                     drawLine(
                         color = barColor.copy(alpha = (0.14f + 0.18f * ratio) * vizVisibility),
                         start = start,
@@ -541,9 +565,8 @@ fun TempoRadialArtworkVisualizer(
                         strokeWidth = glowStrokeW,
                         cap = StrokeCap.Round
                     )
-                    // Crisp thin radial bar
                     drawLine(
-                        color = barColor.copy(alpha = (0.68f + 0.32f * ratio) * vizVisibility),
+                        color = barColor.copy(alpha = (0.72f + 0.28f * ratio) * vizVisibility),
                         start = start,
                         end = end,
                         strokeWidth = strokeW,

@@ -67,6 +67,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -80,6 +81,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -187,6 +189,8 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     private val _roomLoadedCount = MutableStateFlow(-1)
     private val _isLibraryLoaded = MutableStateFlow(false)
     val isLibraryLoaded: StateFlow<Boolean> = _isLibraryLoaded.asStateFlow()
+    private val _coldStartTracks = MutableStateFlow<List<Track>?>(null)
+    private val _reactiveReady = MutableStateFlow(false)
 
     private val _audioSortOrder = MutableStateFlow(AudioSortOrder.TITLE_ASC)
     val audioSortOrder: StateFlow<AudioSortOrder> = _audioSortOrder.asStateFlow()
@@ -300,15 +304,14 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     /**
-     * Loads immediately from Room cache (`cachedDeviceAudioTracks`) + imported SAF tracks
-     * without waiting for a cold MediaStore scan, excluding favorites so ❤️ toggles never block.
+     * Reactive Room streams merged in the background; hands off seamlessly once initialized.
      */
-    private val rawMergedTracks: StateFlow<List<Track>> = combine(
+    private val reactiveMergedTracks: Flow<List<Track>> = combine(
         repository.cachedDeviceAudioTracks,
         repository.importedAudioTracks,
         _hiddenTrackUris
     ) { cached, imported, hidden ->
-        val seenUris = HashSet<String>()
+        val seenUris = HashSet<String>(cached.size + imported.size)
         val merged = ArrayList<Track>(cached.size + imported.size)
         for (t in cached) {
             if (t.uri !in hidden && seenUris.add(t.uri)) merged.add(t)
@@ -317,9 +320,27 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
             if (t.uri !in hidden && seenUris.add(t.uri)) merged.add(t)
         }
         merged.sortBy { it.title.lowercase() }
+        _reactiveReady.value = true
         _roomLoadedCount.value = merged.size
         _isLibraryLoaded.value = true
         merged
+    }.flowOn(Dispatchers.Default)
+
+    /**
+     * Paints [_coldStartTracks] on frame 1 from the one-shot Room snapshot (~1s cold start)
+     * and hands off seamlessly once [reactiveMergedTracks] completes setup.
+     */
+    private val rawMergedTracks: StateFlow<List<Track>> = combine(
+        _coldStartTracks,
+        _hiddenTrackUris,
+        _reactiveReady,
+        reactiveMergedTracks.onStart { emit(emptyList()) }
+    ) { cold, hidden, reactiveReady, reactive ->
+        when {
+            reactiveReady -> reactive
+            cold != null -> if (hidden.isEmpty()) cold else cold.filter { it.uri !in hidden }
+            else -> emptyList()
+        }
     }
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -473,10 +494,22 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     init {
+        loadColdStartAudioSnapshot()
         bindPlaybackService()
         restoreInitialPreferences()
         initSmartIntelligence()
         refreshCacheSize()
+    }
+
+    private fun loadColdStartAudioSnapshot() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val snapshot = runCatching { repository.loadStartupAudioSnapshot() }.getOrDefault(emptyList())
+            _coldStartTracks.value = snapshot
+            if (!_reactiveReady.value) {
+                _roomLoadedCount.value = snapshot.size
+                _isLibraryLoaded.value = true
+            }
+        }
     }
 
     private fun bindPlaybackService() {
