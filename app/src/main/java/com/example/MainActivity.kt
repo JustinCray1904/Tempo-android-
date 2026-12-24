@@ -423,8 +423,12 @@ private fun TempoApp(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            scope.launch {
-                snackbarHostState.showSnackbar("Selected subtitle file. Open the video to select embedded or available subtitles.")
+            if (videoSnapshot.activeVideo != null) {
+                viewModel.loadVideoExternalSubtitle(uri)
+            } else {
+                scope.launch {
+                    snackbarHostState.showSnackbar("Open a video first to attach an external .srt or .vtt subtitle.")
+                }
             }
         }
     }
@@ -1059,6 +1063,7 @@ private fun TempoApp(
                         onSetRepeatOne = viewModel::setVideoRepeatOne,
                         onSelectAudioTrack = viewModel::selectVideoAudioTrack,
                         onSelectSubtitleTrack = viewModel::selectVideoSubtitleTrack,
+                        onLoadExternalSubtitle = viewModel::loadVideoExternalSubtitle,
                         onEnterPip = {
                             val act = context as? MainActivity
                             if (act != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

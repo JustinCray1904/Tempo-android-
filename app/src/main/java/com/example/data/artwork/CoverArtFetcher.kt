@@ -63,8 +63,17 @@ class CoverArtFetcher(
         val youtubeQuery = overrideQuery?.trim()?.ifBlank { null }
             ?: buildSearchQuery(track.title, track.artist, forYouTubeFallback = true)
 
-        // 1. iTunes Search API (600x600 square)
-        val itunesBytes = if (itunesQuery.isNotBlank()) fetchFromItunes(itunesQuery) else null
+        // 1. iTunes Search API (600x600 square) with strict title-match verification
+        val expectedTitle = if (overrideQuery.isNullOrBlank()) {
+            cleanQuery(track.title).ifBlank { track.title }
+        } else {
+            cleanQuery(overrideQuery).ifBlank { overrideQuery.trim() }
+        }
+        val expectedArtist = if (overrideQuery.isNullOrBlank()) cleanArtistName(track.artist) else ""
+
+        val itunesBytes = if (itunesQuery.isNotBlank()) {
+            fetchFromItunes(itunesQuery, expectedTitle = expectedTitle, expectedArtist = expectedArtist)
+        } else null
         if (itunesBytes != null) {
             val squared = centerCropSquareJpeg(itunesBytes)
             if (squared != null) {
@@ -74,8 +83,6 @@ class CoverArtFetcher(
         }
 
         // 2. YouTube 11-char ID in raw title/filename OR search scrape fallback
-        val expectedTitle = cleanQuery(track.title).ifBlank { track.title }
-        val expectedArtist = cleanArtistName(track.artist)
         val directYtId = extractYouTubeVideoId(track.title) ?: extractYouTubeVideoId(track.uri)
         val ytId = directYtId ?: if (youtubeQuery.isNotBlank()) {
             scrapeBestYouTubeVideoId(youtubeQuery, expectedTitle, expectedArtist)
@@ -94,17 +101,18 @@ class CoverArtFetcher(
         CoverArtFetchResult.NotFound()
     }
 
-    private fun fetchFromItunes(query: String): ByteArray? {
+    private fun fetchFromItunes(
+        query: String,
+        expectedTitle: String,
+        expectedArtist: String
+    ): ByteArray? {
         val encoded = URLEncoder.encode(query, "UTF-8")
-        val jsonStr = httpGetText("https://itunes.apple.com/search?term=$encoded&entity=song&limit=5") ?: return null
-        val artworkUrl = runCatching {
-            val results = JSONObject(jsonStr).optJSONArray("results") ?: return@runCatching null
-            if (results.length() == 0) return@runCatching null
-            val first = results.getJSONObject(0)
-            val raw100 = first.optString("artworkUrl100").takeIf { it.isNotBlank() } ?: return@runCatching null
-            raw100.replace("100x100bb", "600x600bb")
-                .replace("100x100", "600x600")
-        }.getOrNull() ?: return null
+        val jsonStr = httpGetText("https://itunes.apple.com/search?term=$encoded&entity=song&limit=8") ?: return null
+        val artworkUrl = pickBestItunesArtworkUrl(
+            jsonStr = jsonStr,
+            expectedTitle = expectedTitle,
+            expectedArtist = expectedArtist
+        ) ?: return null
         if (!artworkUrl.startsWith("https://")) return null
         return httpGetBytes(artworkUrl)
     }
@@ -293,59 +301,77 @@ class CoverArtFetcher(
                 .filter { it.isNotBlank() }
         }
 
+        private const val MIN_TITLE_OVERLAP = 0.70f
+
         private fun tokenMatches(word: String, candidateTokens: List<String>): Boolean {
             return candidateTokens.any { tok ->
                 tok == word ||
-                    (word.length >= 4 && (tok.startsWith(word) || word.startsWith(tok))) ||
-                    (word.length >= 5 && FuzzySearch.score(word, tok) >= 250)
+                    (word.length >= 4 && tok.length >= 4 && (
+                        tok == "${word}s" || word == "${tok}s" ||
+                            tok == "${word}es" || word == "${tok}es" ||
+                            tok == "${word}in" || word == "${tok}in" ||
+                            tok == "${word}ing" || word == "${tok}ing"
+                        )) ||
+                    (word.length >= 6 && FuzzySearch.score(word, tok) >= 500)
             }
         }
 
-        private fun scoreYouTubeCandidate(
-            videoTitle: String?,
+        private fun scoreStrictTitleCandidate(
+            candidateTitle: String?,
+            candidateArtist: String?,
             expectedTitle: String,
-            expectedArtist: String
+            expectedArtist: String,
+            requireArtistMatchInCombinedTitle: Boolean = false
         ): Int? {
             if (expectedTitle.isBlank()) return 100
-            if (videoTitle.isNullOrBlank()) return null
+            if (candidateTitle.isNullOrBlank()) return null
 
-            val lowerTitle = videoTitle.lowercase()
+            val lowerTitle = candidateTitle.lowercase()
             if (SPAM_YOUTUBE_TITLE_TERMS.any { lowerTitle.contains(it) }) return null
 
             val strippedExpected = cleanQuery(expectedTitle.replace(FEAT_SEGMENT_REGEX, " "))
                 .ifBlank { cleanQuery(expectedTitle) }
+                .ifBlank { expectedTitle.trim() }
             val expectedTokens = normalizeMatchTokens(strippedExpected)
                 .filterNot { it in TITLE_NOISE_TOKENS }
                 .distinct()
             if (expectedTokens.isEmpty()) return 100
 
-            val coreWords = expectedTokens.filter { it.length >= 3 }.ifEmpty { expectedTokens }
             val significantWords = expectedTokens.filter { it.length >= 2 }.ifEmpty { expectedTokens }
+            val coreWords = expectedTokens.filter { it.length >= 3 }.ifEmpty { significantWords }
 
-            val candidateClean = cleanQuery(videoTitle).ifBlank { videoTitle }
-            val candidateTokens = normalizeMatchTokens(videoTitle)
+            val strippedCandidate = cleanQuery(candidateTitle.replace(FEAT_SEGMENT_REGEX, " "))
+                .ifBlank { cleanQuery(candidateTitle) }
+                .ifBlank { candidateTitle }
+            val candidateTokens = normalizeMatchTokens(strippedCandidate).ifEmpty {
+                normalizeMatchTokens(candidateTitle)
+            }
             if (candidateTokens.isEmpty()) return null
 
+            val sigMatches = significantWords.count { tokenMatches(it, candidateTokens) }
             val coreMatches = coreWords.count { tokenMatches(it, candidateTokens) }
-            val requiredCoreMatches = if (coreWords.size <= 2) coreWords.size else ((coreWords.size * 2 + 2) / 3)
-            if (coreMatches < requiredCoreMatches) return null
 
-            val significantMatches = significantWords.count { tokenMatches(it, candidateTokens) }
-            val fuzzyTitleScore = FuzzySearch.score(strippedExpected, candidateClean)
-            if (coreMatches == 0 && fuzzyTitleScore < 400) return null
+            val sigOverlap = sigMatches.toFloat() / significantWords.size.toFloat()
+            val coreOverlap = coreMatches.toFloat() / coreWords.size.toFloat()
 
-            val coreRatio = coreMatches.toFloat() / coreWords.size.toFloat()
-            val sigRatio = significantMatches.toFloat() / significantWords.size.toFloat()
-
-            var totalScore = (coreRatio * 600f).toInt() + (sigRatio * 200f).toInt() + (fuzzyTitleScore / 2)
-
-            if (expectedArtist.isNotBlank()) {
-                val artistTokens = normalizeMatchTokens(expectedArtist).filter { it.length >= 2 }
-                if (artistTokens.isNotEmpty() && artistTokens.any { tokenMatches(it, candidateTokens) }) {
-                    totalScore += 180
-                }
+            // Strict title match gate: never fall back to artist-only or single partial-word hits
+            if (sigOverlap < MIN_TITLE_OVERLAP || coreOverlap < MIN_TITLE_OVERLAP) {
+                return null
             }
 
+            val artistTokens = normalizeMatchTokens(expectedArtist).filter { it.length >= 2 }
+            val artistHaystackTokens = normalizeMatchTokens(candidateArtist.orEmpty()) + candidateTokens
+            val artistMatched = artistTokens.isNotEmpty() && artistTokens.any { tokenMatches(it, artistHaystackTokens) }
+            if (requireArtistMatchInCombinedTitle && significantWords.size == 1 && significantWords[0].length <= 4 &&
+                artistTokens.isNotEmpty() && !artistMatched
+            ) {
+                return null
+            }
+
+            val fuzzyTitleScore = FuzzySearch.score(strippedExpected, strippedCandidate)
+            var totalScore = (coreOverlap * 600f).toInt() + (sigOverlap * 240f).toInt() + (fuzzyTitleScore / 2)
+
+            if (artistMatched) totalScore += 200
             if (lowerTitle.contains("official audio") || lowerTitle.contains("official")) totalScore += 60
             if (lowerTitle.contains("remix") && !expectedTitle.contains("remix", ignoreCase = true)) totalScore -= 50
             if (lowerTitle.contains("slowed") && !expectedTitle.contains("slowed", ignoreCase = true)) totalScore -= 70
@@ -353,6 +379,52 @@ class CoverArtFetcher(
 
             return totalScore.coerceAtLeast(1)
         }
+
+        fun pickBestItunesArtworkUrl(
+            jsonStr: String,
+            expectedTitle: String,
+            expectedArtist: String = ""
+        ): String? {
+            if (jsonStr.isBlank()) return null
+            return runCatching {
+                val results = JSONObject(jsonStr).optJSONArray("results") ?: return@runCatching null
+                var bestUrl: String? = null
+                var bestScore = Int.MIN_VALUE
+                val limit = min(results.length(), 10)
+                for (i in 0 until limit) {
+                    val item = results.optJSONObject(i) ?: continue
+                    val raw100 = item.optString("artworkUrl100").takeIf { it.isNotBlank() } ?: continue
+                    val trackName = item.optString("trackName")
+                    val artistName = item.optString("artistName")
+                    val score = scoreStrictTitleCandidate(
+                        candidateTitle = trackName,
+                        candidateArtist = artistName,
+                        expectedTitle = expectedTitle,
+                        expectedArtist = expectedArtist,
+                        requireArtistMatchInCombinedTitle = false
+                    ) ?: continue
+                    if (score > bestScore) {
+                        bestScore = score
+                        bestUrl = raw100
+                            .replace("100x100bb", "600x600bb")
+                            .replace("100x100", "600x600")
+                    }
+                }
+                bestUrl
+            }.getOrNull()
+        }
+
+        private fun scoreYouTubeCandidate(
+            videoTitle: String?,
+            expectedTitle: String,
+            expectedArtist: String
+        ): Int? = scoreStrictTitleCandidate(
+            candidateTitle = videoTitle,
+            candidateArtist = null,
+            expectedTitle = expectedTitle,
+            expectedArtist = expectedArtist,
+            requireArtistMatchInCombinedTitle = true
+        )
 
         private fun isSpamYouTubeSnippet(snippet: String): Boolean {
             val titleText = extractRendererTitle(snippet)?.lowercase()

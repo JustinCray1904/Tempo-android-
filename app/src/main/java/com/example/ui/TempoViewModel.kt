@@ -1329,6 +1329,7 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     fun setVideoRepeatOne(enabled: Boolean) = videoController.setRepeatOne(enabled)
     fun selectVideoAudioTrack(option: VideoTrackOption) = videoController.selectAudioTrack(option)
     fun selectVideoSubtitleTrack(option: VideoTrackOption?) = videoController.selectSubtitleTrack(option)
+    fun loadVideoExternalSubtitle(uri: Uri) = videoController.loadExternalSubtitle(uri)
     fun clearVideoError() = videoController.clearError()
 
     fun startSleepTimerMinutes(minutes: Int) {

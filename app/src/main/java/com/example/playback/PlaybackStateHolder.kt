@@ -100,8 +100,8 @@ object PlaybackEngineBridge {
 
     internal fun updateEnergy(energy: Float) {
         val prev = _audioEnergy.value
-        val next = (prev * 0.45f + energy * 0.55f).coerceIn(0f, 1f)
-        _audioEnergy.value = next
+        val rate = if (energy > prev) TempoDspMath.SimpleFftBars.ATTACK_LERP else TempoDspMath.SimpleFftBars.DECAY_LERP
+        _audioEnergy.value = (prev + (energy - prev) * rate).coerceIn(0f, 1f)
     }
 
     internal fun updateVisualizerBands(bands: FloatArray) {

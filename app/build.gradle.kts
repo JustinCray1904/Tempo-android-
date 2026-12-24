@@ -16,8 +16,8 @@ android {
     applicationId = "com.deefxult.tempo"
     minSdk = 28
     targetSdk = 37
-    versionCode = 8
-    versionName = "8.0"
+    versionCode = 9
+    versionName = "9.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

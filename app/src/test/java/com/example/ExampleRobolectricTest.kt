@@ -168,5 +168,49 @@ class ExampleRobolectricTest {
       wash.topWash.blue > wash.topWash.red + 0.08f
     )
   }
+
+  @Test
+  fun `itunes cover art picker rejects artist-only or single-word mismatches and selects strict title matches`() {
+    val wrongDevilHornsJson = """
+      {"results":[
+        {"artistName":"Davina and the Vagabonds","trackName":"Sugar Drops","artworkUrl100":"https://example.com/100x100bb.jpg"}
+      ]}
+    """.trimIndent()
+    org.junit.Assert.assertNull(
+      com.example.data.artwork.CoverArtFetcher.pickBestItunesArtworkUrl(
+        wrongDevilHornsJson,
+        expectedTitle = "Devil Horns",
+        expectedArtist = ""
+      )
+    )
+
+    val wrongLateNightJson = """
+      {"results":[
+        {"artistName":"BTS World","trackName":"All Night","artworkUrl100":"https://example.com/100x100bb.jpg"}
+      ]}
+    """.trimIndent()
+    org.junit.Assert.assertNull(
+      com.example.data.artwork.CoverArtFetcher.pickBestItunesArtworkUrl(
+        wrongLateNightJson,
+        expectedTitle = "Late Night",
+        expectedArtist = ""
+      )
+    )
+
+    val uziArtistOnlyVsRealJson = """
+      {"results":[
+        {"artistName":"Lil Uzi Vert","trackName":"What You Saying","artworkUrl100":"https://example.com/wrong_100x100bb.jpg"},
+        {"artistName":"Lil Uzi Vert","trackName":"How Dat Go","artworkUrl100":"https://example.com/right_100x100bb.jpg"}
+      ]}
+    """.trimIndent()
+    org.junit.Assert.assertEquals(
+      "https://example.com/right_600x600bb.jpg",
+      com.example.data.artwork.CoverArtFetcher.pickBestItunesArtworkUrl(
+        uziArtistOnlyVsRealJson,
+        expectedTitle = "How Dat Go",
+        expectedArtist = "Lil Uzi Vert"
+      )
+    )
+  }
 }
 

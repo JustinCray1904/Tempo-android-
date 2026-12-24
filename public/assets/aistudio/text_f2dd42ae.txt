@@ -1,0 +1,70 @@
+Apply these 6 surgical fixes to Tempo Mobile (Kotlin, Jetpack Compose, Media3 ExoPlayer). Do NOT add Vault features or rewrite working modules.
+
+### 1. Reset Window Brightness When Leaving Video Player
+- Bug: Changing brightness inside `VideoPlayerScreen` leaves `window.attributes.screenBrightness` overridden even after switching back to audio/music, so Android's status bar shows "brightness is being controlled by an app."
+- **Fix in `VideoPlayerScreen.kt`:**
+  - In `DisposableEffect(Unit)` `onDispose { ... }` (and whenever closing/minimizing the video player or returning to Music), explicitly reset `activity.window.attributes = activity.window.attributes.apply { screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE }`.
+
+### 2. Fix Wrong Cover Art (`Devil Horns`, `Late Night`, `How Dat Go`)
+- Those tracks are still pulling completely wrong covers (`Davina and the Vagabonds - Sugar Drops` for `Devil Horns`, `BTS World - All Night` for `Late Night`, and `Lil Uzi Vert - What You Saying` for `How Dat Go`).
+- **Fix in `CoverArtFetcher.kt`:**
+  - Tighten title matching so a candidate is **rejected** unless the normalized **core title words** strongly match (not just matching the artist name `"Juice WRLD"` or `"Lil Uzi Vert"`).
+  - Never fall back to a random single-word or artist-only match—if no candidate passes a strict title-overlap threshold (e.g. >= 0.7), return `NotFound` instead of caching a wrong cover.
+
+### 3. Visualizer Reactivity Polish (Match Tempo PC Snappiness)
+- The circular visualizer is much better now, **but still slightly laggy** compared to Tempo PC.
+- **Fix:** Ensure the UI canvas collects `visualizerBands` at the full update rate without extra `animateFloatAsState` damping stacking on top of the asymmetric FFT smoothing already done in `TempoEffectsAudioProcessor`.
+
+### 4. Video Player — Use the Same Liquid-Glass Play/Pause Button (Glass Theme Only)
+- In `VideoPlayerScreen.kt`, the center Play/Pause button currently renders as a flat solid cyan circle even in **Glass** theme.
+- **Fix:** When `palette.isLiquidGlass` is true, reuse the **same translucent liquid-glass Play/Pause button** (frosted bead + diagonal white specular rim highlight) used in `NowPlayingScreen`. Leave Light and Dark themes unchanged.
+
+### 5. Video Player — Reposition Volume, Brightness & Seek Overlays + Glass Bottom Bar
+- **Overlay positions:** Stop rendering volume, brightness, and seek indicators in the center covering the video.
+  - Anchor the **Volume** HUD indicator on the **left edge**.
+  - Anchor the **Brightness** HUD indicator on the **right edge**.
+  - Keep **Seek** feedback positioned cleanly above/near the bottom bar instead of dead-center over the video.
+- **Unified Glass Bottom Control Bar:** Group the **lock icon, Fit, aspect/rotate, repeat, speed chips (`0.5x`–`2.0x`), and everything below the seek bar** into **one cohesive frosted glass container** (`palette.isLiquidGlass`: translucent backing + subtle blur/scrim + `1.dp` white specular border) instead of floating bare icons on raw video.
+
+### 6. Video Player — Add Subtitle Selection Button/Option
+- Add a clear **Subtitles (CC)** icon button to the video player controls that opens the subtitle track picker (allowing the user to switch between embedded subtitle tracks, load an external `.srt`/`.vtt` file, or turn subtitles Off).
+
+After applying all 6 fixes, compile and run `testDebugUnitTest`, and report every file changed and test result.
+ng, so `MusicEmptyState` never flashes when cached tracks exist.
+
+After applying all 6 fixes, compile and run `testDebugUnitTest`, and report a concise summary of every file changed and test result.
+ded dark/opaque box.
+
+After applying all 6 fixes, compile and run `testDebugUnitTest`, and report a concise summary of every file changed and test result.
+n` phase offsets (2–3 large heavily blurred overlapping blobs orbiting along different paths) so they visibly drift and blend like liquid—still respecting `performanceModeEnabled`.
+
+### 6. Cold-Start Mini-Player Unresponsive Until Selecting Another Song
+- On cold start, tapping the restored song in the mini-player (or hitting Play inside Now Playing) does nothing until the user exits and clicks a different song from the library.
+- **Fix in `TempoViewModel.kt` / `PlaybackEngineBridge`:**
+  - In `init {}` / `bindPlaybackService()`, ensure the restored queue/track (`playTracks(..., autoPlay = false, initialPositionMs = ...)`) is queued/deferred until `MediaController` / `TempoPlaybackService` is actually connected—OR explicitly calls `prepare()` on the player once connected so `togglePlayPause()` immediately starts audio on the first tap without needing to pick a different track.
+  - Verify `togglePlayPause()` checks if `player.playbackState == Player.STATE_IDLE` and calls `player.prepare()` before `player.play()`.
+
+After applying all 6 fixes, compile and run `testDebugUnitTest`, and report a concise summary of every file changed and test result.
+tists**, and the **Mini-player**.
+
+### 6. Search Bar Layout Glitch (Empty Gap Above Filter Chips)
+- Fix the random large empty vertical gap appearing above the `Filter` / `Title (A-Z)` chips during search (seen on `"cursed g"` empty state and `"all gir"` results).
+- Lock the search header/bar layout with stable `Column` spacing / clean `animateContentSize` and remove any dynamic `Spacer` or `weight()` jumping when result count changes.
+
+### 7. Glass Theme Drawer Blur (`Up Next`, Artist/Album Bottom Sheets)
+- In Dark and Light mode the drawers look fine, **but in Glass theme** they render with a blue-tinted, see-through background where underlying list rows bleed through harshly.
+- **Fix:** Remove the blue tint and harsh transparency on Glass theme bottom sheets/drawers. Apply a proper frosted/blurred surface backing (using `RenderEffect.createBlurEffect` on API 31+ with a clean, neutral translucent dark frosted scrim fallback on API 28–30) so content behind the drawer is softly blurred and never distractingly readable.
+
+### 8. Quick Add (`+`) Button on Now Playing
+- Add a **`+` (Add to Playlist / Quick Actions)** icon button directly on the **Now Playing** screen (alongside the Lyrics `Tt`, Favorite Heart, and 3-dot buttons) so users can add the current song to a playlist in one tap.
+
+### 9. Liquid-Glass Play Button & Seek Bar Thumb (Glass Theme Only)
+- **Play/Pause Button (Glass theme only):** Style the center circular Play/Pause button to match a glossy liquid-glass bubble (no flat solid fill):
+  - Translucent frosted fill (`Color.White.copy(alpha = 0.14f)` over the live blurred backdrop).
+  - Crisp specular rim border (`1.dp–1.5.dp`) using a diagonal `Brush.linearGradient` (`White 0.65f` top-left -> `Transparent` / `White 0.12f` middle -> `White 0.45f` bottom-right) for that real glass edge highlight.
+  - Subtle inner soft glow / top-half sheen and crisp bright white Play/Pause icon.
+- **Seek Bar Thumb / Dot (Glass theme only):** Match the exact same liquid-glass look on the seek bar thumb:
+  - Translucent circular glass bead with a subtle diagonal white specular rim border and gentle drop shadow/glow over the active track.
+- Leave **Light** and **Dark** theme Play/Pause buttons and seek bar thumbs completely unchanged.
+
+After applying all fixes, compile and run `testDebugUnitTest`, and report a concise summary of every file changed and test result.

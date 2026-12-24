@@ -1,11 +1,14 @@
 package com.example.playback
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.compose.runtime.Immutable
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -44,6 +47,7 @@ data class VideoPlaybackSnapshot(
     val audioTracks: List<VideoTrackOption> = emptyList(),
     val subtitleTracks: List<VideoTrackOption> = emptyList(),
     val selectedSubtitleGroup: Int? = null,
+    val externalSubtitleLabel: String? = null,
     val errorMessage: String? = null
 )
 
@@ -142,6 +146,7 @@ class VideoPlaybackController(
                 activeVideo = video,
                 durationMs = video.durationMs,
                 isBuffering = true,
+                externalSubtitleLabel = null,
                 errorMessage = null
             )
         }
@@ -238,6 +243,66 @@ class VideoPlaybackController(
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                 .setOverrideForType(override)
                 .build()
+        }
+    }
+
+    fun loadExternalSubtitle(uri: Uri) {
+        val p = player ?: return
+        val video = _state.value.activeVideo ?: return
+        runCatching {
+            appContext.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        }
+
+        val displayName = resolveSubtitleDisplayName(uri)
+        val mimeType = resolveSubtitleMimeType(uri, displayName)
+        val subConfig = MediaItem.SubtitleConfiguration.Builder(uri)
+            .setMimeType(mimeType)
+            .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+            .setLabel(displayName)
+            .setId("external_sub_${uri.toString().hashCode()}")
+            .build()
+
+        val resumePos = p.currentPosition.coerceAtLeast(0L)
+        val wasPlaying = p.isPlaying
+        val updatedItem = MediaItem.Builder()
+            .setUri(Uri.parse(video.uri))
+            .setSubtitleConfigurations(listOf(subConfig))
+            .build()
+
+        p.trackSelectionParameters = p.trackSelectionParameters
+            .buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .build()
+
+        p.setMediaItem(updatedItem, resumePos)
+        p.prepare()
+        p.playWhenReady = wasPlaying
+        _state.update { it.copy(externalSubtitleLabel = displayName) }
+    }
+
+    private fun resolveSubtitleDisplayName(uri: Uri): String {
+        val queried = runCatching {
+            appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull()
+        return queried?.takeIf { it.isNotBlank() }
+            ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            ?: "External Subtitles"
+    }
+
+    private fun resolveSubtitleMimeType(uri: Uri, name: String): String {
+        val lower = name.lowercase()
+        val mimeFromResolver = runCatching { appContext.contentResolver.getType(uri)?.lowercase() }.getOrNull()
+        return when {
+            lower.endsWith(".vtt") || mimeFromResolver == MimeTypes.TEXT_VTT -> MimeTypes.TEXT_VTT
+            lower.endsWith(".ssa") || lower.endsWith(".ass") || mimeFromResolver == MimeTypes.TEXT_SSA -> MimeTypes.TEXT_SSA
+            lower.endsWith(".ttml") || lower.endsWith(".xml") || mimeFromResolver == MimeTypes.APPLICATION_TTML -> MimeTypes.APPLICATION_TTML
+            else -> MimeTypes.APPLICATION_SUBRIP
         }
     }
 
