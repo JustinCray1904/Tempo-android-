@@ -18,7 +18,8 @@ import kotlin.math.abs
  */
 @OptIn(UnstableApi::class)
 class TempoEffectsAudioProcessor(
-    private val onEnergySample: ((Float) -> Unit)? = null
+    private val onEnergySample: ((Float) -> Unit)? = null,
+    private val onVisualizerBands: ((FloatArray) -> Unit)? = null
 ) : BaseAudioProcessor() {
 
     @Volatile
@@ -26,6 +27,9 @@ class TempoEffectsAudioProcessor(
 
     @Volatile
     private var targetEq: EqualizerParams = EqualizerParams()
+
+    @Volatile
+    private var normalizationGain: Float = 1.0f
 
     @Volatile
     private var forceBypassForVideo: Boolean = false
@@ -59,8 +63,9 @@ class TempoEffectsAudioProcessor(
     private var delayWritePos = 0
     private var delaySamples = 1
 
-    // Beat tracker & telemetry throttling
+    // Beat tracker, FFT band analyzer & telemetry throttling
     private val beatTracker = TempoDspMath.BeatTracker(44100)
+    private val fftBars = TempoDspMath.SimpleFftBars()
     private var energyAccum = 0f
     private var energyCount = 0
 
@@ -70,6 +75,11 @@ class TempoEffectsAudioProcessor(
 
     fun updateEqualizer(eq: EqualizerParams) {
         targetEq = eq
+    }
+
+    /** Linear loudness normalization gain (-6 dB..+6 dB -> 0.5f..2.0f), applied pre-limiter. */
+    fun setNormalizationGain(gain: Float) {
+        normalizationGain = gain.coerceIn(0.5f, 2.0f)
     }
 
     fun setVideoBypass(bypass: Boolean) {
@@ -92,9 +102,6 @@ class TempoEffectsAudioProcessor(
         return inputAudioFormat
     }
 
-    override fun isActive(): Boolean {
-        return super.isActive() && inputAudioFormat.encoding == C.ENCODING_PCM_16BIT
-    }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         val remaining = inputBuffer.remaining()
@@ -127,8 +134,12 @@ class TempoEffectsAudioProcessor(
                 params.saturationAmount > 0
             )
 
-        // Fast pass-through when BOTH AudioMod DSP and 5-band EQ are inactive/flat
-        if (!hasDspMod && !activeEq) {
+        val normGain = if (forceBypassForVideo) 1f else normalizationGain
+        val hasNormGain = abs(normGain - 1f) > 0.005f
+        val bandsCallback = if (forceBypassForVideo) null else onVisualizerBands
+
+        // Fast pass-through when AudioMod DSP, 5-band EQ, and loudness gain are all inactive/flat
+        if (!hasDspMod && !activeEq && !hasNormGain) {
             val startPos = inputBuffer.position()
             var localPeak = 0f
             var bassSum = 0f
@@ -140,8 +151,9 @@ class TempoEffectsAudioProcessor(
                     val sR = inputBuffer.short
                     outputBuffer.putShort(sL)
                     outputBuffer.putShort(sR)
+                    val mono = (sL + sR) / 65536f
+                    fftBars.pushMonoSample(mono, bandsCallback)
                     if ((idx and 3) == 0) {
-                        val mono = (sL + sR) / 65536f
                         val absMono = abs(mono)
                         if (absMono > localPeak) localPeak = absMono
                         bassSum += beatTracker.stepLowPass(mono)
@@ -154,6 +166,7 @@ class TempoEffectsAudioProcessor(
                 val s = inputBuffer.short
                 outputBuffer.putShort(s)
                 val norm = s / 32768f
+                fftBars.pushMonoSample(norm, bandsCallback)
                 val absNorm = abs(norm)
                 if (absNorm > localPeak) localPeak = absNorm
                 bassSum += beatTracker.stepLowPass(norm)
@@ -246,8 +259,10 @@ class TempoEffectsAudioProcessor(
                     r = r * (1f - reverbWet * 0.22f) + wetR * reverbWet
                 }
 
-                l *= compGain
-                r *= compGain
+                // Pre-limiter loudness normalization (-6..+6 dB) + DSP headroom compensation
+                val totalGain = compGain * normGain
+                l *= totalGain
+                r *= totalGain
                 if (limiter) {
                     l = TempoDspMath.softLimit(l)
                     r = TempoDspMath.softLimit(r)
@@ -256,10 +271,12 @@ class TempoEffectsAudioProcessor(
                     r = r.coerceIn(-1f, 1f)
                 }
 
+                val monoOut = (l + r) * 0.5f
+                fftBars.pushMonoSample(monoOut, bandsCallback)
                 val p = maxOf(abs(l), abs(r))
                 if (p > framePeak) framePeak = p
                 if ((sampleIdx and 3) == 0) {
-                    bassSum += beatTracker.stepLowPass((l + r) * 0.5f)
+                    bassSum += beatTracker.stepLowPass(monoOut)
                     beatSamples++
                 }
                 sampleIdx++
@@ -297,8 +314,9 @@ class TempoEffectsAudioProcessor(
                     }
                     m = m * (1f - reverbWet * 0.22f) + wet * reverbWet
                 }
-                m *= compGain
+                m *= compGain * normGain
                 m = if (limiter) TempoDspMath.softLimit(m) else m.coerceIn(-1f, 1f)
+                fftBars.pushMonoSample(m, bandsCallback)
                 val p = abs(m)
                 if (p > framePeak) framePeak = p
                 if ((sampleIdx and 3) == 0) {
@@ -393,6 +411,7 @@ class TempoEffectsAudioProcessor(
 
     private fun clearDelayLines() {
         beatTracker.reset()
+        fftBars.reset()
         bassL.reset(); bassR.reset()
         lpL.reset(); lpR.reset()
         hpL.reset(); hpR.reset()

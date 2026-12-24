@@ -84,7 +84,12 @@ data class ImportedAudioEntity(
     val album: String,
     val durationMs: Long,
     val mimeType: String,
-    val addedAt: Long = System.currentTimeMillis()
+    val addedAt: Long = System.currentTimeMillis(),
+    @ColumnInfo(defaultValue = "0")
+    val sizeBytes: Long = 0L,
+    @ColumnInfo(defaultValue = "0")
+    val lastModifiedMs: Long = 0L,
+    val sourceTreeUri: String? = null
 )
 
 @Entity(tableName = "cached_audio")

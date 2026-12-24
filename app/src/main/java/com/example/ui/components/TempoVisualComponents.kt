@@ -422,54 +422,40 @@ fun TempoRadialArtworkVisualizer(
     audioModEnabled: Boolean,
     isCrossfading: Boolean,
     visualizerStrength: Float = 1.0f,
+    visualizerBands: FloatArray? = null,
     artworkPrimary: Color = LocalTempoPalette.current.primary,
     artworkSecondary: Color = LocalTempoPalette.current.secondary,
     artworkShadow: Color = LocalTempoPalette.current.primary,
+    coverArtBytes: ByteArray? = null,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalTempoPalette.current
     val motion = LocalMotionConfig.current
 
-    val transition = rememberInfiniteTransition(label = "radial_viz")
-    val barPhase by if (isPlaying && motion.enableVisualizer) {
-        transition.animateFloat(
-            initialValue = 0f,
-            targetValue = (2f * PI).toFloat(),
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 2800, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "radial_phase"
-        )
-    } else {
-        animateFloatAsState(targetValue = 0f, label = "static_phase")
-    }
-
     val vizVisibility by animateFloatAsState(
         targetValue = if (isPlaying && motion.enableVisualizer) 1f else 0f,
-        animationSpec = tween(durationMillis = 320),
+        animationSpec = tween(durationMillis = 180),
         label = "radial_viz_visibility"
     )
 
-    // True beat-reactive scaling controlled by user Settings slider (0.2f..2.0f)
     val clampedStrength = visualizerStrength.coerceIn(0.2f, 2.0f)
     val beatDrivenTarget = if (isPlaying) {
-        (0.14f + (audioEnergy * clampedStrength) * 0.92f).coerceIn(0.12f, 1.35f)
+        (0.08f + (audioEnergy * clampedStrength) * 1.1f).coerceIn(0.08f, 1.45f)
     } else 0f
 
     val smoothEnergy by animateFloatAsState(
         targetValue = beatDrivenTarget,
-        animationSpec = tween(90),
+        animationSpec = tween(55),
         label = "radial_energy"
     )
 
     val artBeatScale = if (isPlaying && motion.enableVisualizer) {
-        1f + (audioEnergy * clampedStrength * 0.032f).coerceIn(0f, 0.06f)
+        1f + (audioEnergy * clampedStrength * 0.036f).coerceIn(0f, 0.065f)
     } else 0.94f
 
     val artScale by animateFloatAsState(
         targetValue = artBeatScale,
-        animationSpec = tween(110),
+        animationSpec = tween(75),
         label = "radial_art_scale"
     )
 
@@ -505,22 +491,23 @@ fun TempoRadialArtworkVisualizer(
                     )
                 }
 
-                val barCount = 68
-                val strokeW = 2.8.dp.toPx()
+                // 32 real FFT frequency bands wrapped cleanly around the circular cover art
+                val bands = visualizerBands
+                val barCount = if (bands != null && bands.isNotEmpty()) bands.size else 32
+                val strokeW = 3.2.dp.toPx()
 
                 for (i in 0 until barCount) {
                     val angleRad = (i.toFloat() / barCount) * (2f * PI).toFloat() - (PI / 2f).toFloat()
                     val cosA = cos(angleRad)
                     val sinA = sin(angleRad)
 
-                    // Bass / mid / high angular regions react differently so bars dance symmetrically around beat hits
-                    val w1 = sin(barPhase * 2.2f + i * 0.38f)
-                    val w2 = cos(barPhase * 1.5f - i * 0.64f)
-                    val w3 = sin(barPhase * 3.1f + i * 0.92f)
-                    val harmonicMix = ((w1 * 0.44f + w2 * 0.34f + w3 * 0.22f) * 0.5f + 0.5f)
-                    val wave = 0.22f + 0.78f * harmonicMix
+                    val bandMag = if (isPlaying && bands != null && i < bands.size) {
+                        (bands[i] * clampedStrength).coerceIn(0f, 1.35f)
+                    } else 0f
 
-                    val len = (maxBarLen * smoothEnergy * wave * vizVisibility)
+                    // Mirror bass energy subtly onto resting bars so quiet passages stay alive cleanly
+                    val restingBase = if (isPlaying) 0.05f else 0f
+                    val len = (maxBarLen * (restingBase + bandMag * 0.95f) * vizVisibility)
                         .coerceIn(0f, maxBarLen.coerceAtLeast(4.dp.toPx()))
                     if (len < 1f) continue
 
@@ -529,7 +516,7 @@ fun TempoRadialArtworkVisualizer(
 
                     val ratio = (len / maxBarLen.coerceAtLeast(1f)).coerceIn(0f, 1f)
                     val barColor = androidx.compose.ui.graphics.lerp(primaryBarColor, highlightBarColor, ratio)
-                        .copy(alpha = (0.55f + 0.45f * ratio) * vizVisibility)
+                        .copy(alpha = (0.52f + 0.48f * ratio) * vizVisibility)
 
                     drawLine(
                         color = barColor,
@@ -590,6 +577,7 @@ fun TempoRadialArtworkVisualizer(
                 artUri = artUri,
                 contentDescription = contentDescription,
                 cornerRadius = 999.dp,
+                artBytes = coverArtBytes,
                 modifier = Modifier.fillMaxSize()
             )
             Canvas(modifier = Modifier.fillMaxSize()) {
@@ -626,7 +614,7 @@ fun AnimatedFavoriteHeartButton(
     var previousFav by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(isFavorite) }
 
     androidx.compose.runtime.LaunchedEffect(isFavorite) {
-        if (isFavorite && !previousFav && motion.enableSpringPhysics) {
+        if (isFavorite && !previousFav) {
             previousFav = true
             kotlinx.coroutines.coroutineScope {
                 launch {
@@ -634,22 +622,26 @@ fun AnimatedFavoriteHeartButton(
                     popScale.animateTo(1.32f, animationSpec = tween(durationMillis = 130))
                     popScale.animateTo(
                         targetValue = 1f,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                            stiffness = Spring.StiffnessMedium
-                        )
+                        animationSpec = if (motion.enableSpringPhysics) {
+                            spring(
+                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                stiffness = Spring.StiffnessMedium
+                            )
+                        } else {
+                            tween(durationMillis = 140)
+                        }
                     )
                 }
                 launch {
                     burstProgress.snapTo(0.05f)
-                    burstProgress.animateTo(1f, animationSpec = tween(durationMillis = 420))
+                    burstProgress.animateTo(1f, animationSpec = tween(durationMillis = 380))
                     burstProgress.snapTo(0f)
                 }
             }
-        } else if (!isFavorite && previousFav && motion.enableSpringPhysics) {
+        } else if (!isFavorite && previousFav) {
             previousFav = false
             popScale.snapTo(0.84f)
-            popScale.animateTo(1f, spring(dampingRatio = Spring.DampingRatioNoBouncy))
+            popScale.animateTo(1f, tween(durationMillis = 140))
         } else {
             previousFav = isFavorite
         }

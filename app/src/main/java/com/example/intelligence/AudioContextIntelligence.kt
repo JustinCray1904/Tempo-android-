@@ -108,11 +108,12 @@ object AudioContextIntelligence {
     }
 
     /**
-     * Converts dB offset into linear volume gain clamped safely so playback never clips.
+     * Converts dB offset into linear gain (-6 dB..+6 dB -> 0.5x..2.0x).
+     * Applied inside TempoEffectsAudioProcessor BEFORE the soft-knee limiter.
      */
     fun dbToLinearGain(db: Float): Float {
         val clamped = db.coerceIn(MIN_GAIN_DB, MAX_GAIN_DB)
-        return (10.0.pow(clamped / 20.0)).toFloat().coerceIn(0.5f, 1.0f)
+        return (10.0.pow(clamped / 20.0)).toFloat().coerceIn(0.5f, 2.0f)
     }
 
     /**

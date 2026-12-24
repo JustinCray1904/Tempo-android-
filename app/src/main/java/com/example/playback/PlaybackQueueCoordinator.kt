@@ -2,6 +2,7 @@ package com.example.playback
 
 import com.example.data.model.RepeatMode
 import com.example.data.model.Track
+import com.example.intelligence.SmartQueueEngine
 import kotlin.random.Random
 
 /**
@@ -17,7 +18,8 @@ import kotlin.random.Random
  *   duration, repeat-all with a single track, repeat-one, and sleep-at-end-of-track.
  */
 class PlaybackQueueCoordinator(
-    private val random: Random = Random.Default
+    private val random: Random = Random.Default,
+    private val useTrueShuffleProvider: () -> Boolean = { PlaybackEngineBridge.trueShuffleEnabled }
 ) {
     private var originalQueue: MutableList<Track> = mutableListOf()
     private val _activeQueue: MutableList<Track> = mutableListOf()
@@ -53,9 +55,19 @@ class PlaybackQueueCoordinator(
         val clampedStart = startIndex.coerceIn(0, tracks.lastIndex)
         if (shuffle && tracks.size > 1) {
             val anchor = tracks[clampedStart]
-            val rest = tracks.filterIndexed { idx, _ -> idx != clampedStart }.shuffled(random)
-            _activeQueue.add(anchor)
-            _activeQueue.addAll(rest)
+            if (useTrueShuffleProvider()) {
+                val ordered = SmartQueueEngine.trueShuffle(
+                    tracks = tracks,
+                    startWith = anchor,
+                    artistCooldown = 2,
+                    random = random
+                )
+                _activeQueue.addAll(ordered)
+            } else {
+                val rest = tracks.filterIndexed { idx, _ -> idx != clampedStart }.shuffled(random)
+                _activeQueue.add(anchor)
+                _activeQueue.addAll(rest)
+            }
             currentIndex = 0
         } else {
             _activeQueue.addAll(tracks)
@@ -72,10 +84,21 @@ class PlaybackQueueCoordinator(
         if (enabled) {
             if (_activeQueue.size <= 1) return
             val anchor = playing ?: _activeQueue.first()
-            val rest = _activeQueue.filterIndexed { idx, _ -> idx != currentIndex }.shuffled(random)
+            val snapshot = _activeQueue.toList()
             _activeQueue.clear()
-            _activeQueue.add(anchor)
-            _activeQueue.addAll(rest)
+            if (useTrueShuffleProvider()) {
+                val ordered = SmartQueueEngine.trueShuffle(
+                    tracks = snapshot,
+                    startWith = anchor,
+                    artistCooldown = 2,
+                    random = random
+                )
+                _activeQueue.addAll(ordered)
+            } else {
+                val rest = snapshot.filterIndexed { idx, _ -> idx != currentIndex }.shuffled(random)
+                _activeQueue.add(anchor)
+                _activeQueue.addAll(rest)
+            }
             currentIndex = 0
         } else {
             if (originalQueue.isEmpty()) return

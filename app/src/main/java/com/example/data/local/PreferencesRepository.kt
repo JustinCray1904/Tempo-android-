@@ -56,8 +56,21 @@ data class AppPreferences(
     val smartCrossfadeEnabled: Boolean = true,
     val trueShuffleEnabled: Boolean = true,
     val djFlowEnabled: Boolean = false,
-    // Persisted Video SAF Folder Trees
+    // Persisted SAF Folder Trees (Audio & Video Watchlists)
+    val savedAudioTreeUris: Set<String> = emptySet(),
     val savedVideoTreeUris: Set<String> = emptySet(),
+    // First-Time-Only Discovery Prompts
+    val hasSeenMissingCoverPrompt: Boolean = false,
+    val hasSeenMissingLyricsPrompt: Boolean = false,
+    // Persisted Scroll Positions
+    val songsScrollIndex: Int = 0,
+    val songsScrollOffset: Int = 0,
+    val albumsScrollIndex: Int = 0,
+    val albumsScrollOffset: Int = 0,
+    val artistsScrollIndex: Int = 0,
+    val artistsScrollOffset: Int = 0,
+    val videosScrollIndex: Int = 0,
+    val videosScrollOffset: Int = 0,
     // Resume Snapshot
     val lastTrackUri: String? = null,
     val lastPositionMs: Long = 0L
@@ -108,7 +121,20 @@ class PreferencesRepository(private val context: Context) {
         val DJ_FLOW = booleanPreferencesKey("dj_flow")
         val SMART_STATS_JSON = stringPreferencesKey("smart_stats_json")
 
+        val SAVED_AUDIO_TREES = stringSetPreferencesKey("saved_audio_tree_uris")
         val SAVED_VIDEO_TREES = stringSetPreferencesKey("saved_video_tree_uris")
+
+        val SEEN_MISSING_COVER_PROMPT = booleanPreferencesKey("seen_missing_cover_prompt")
+        val SEEN_MISSING_LYRICS_PROMPT = booleanPreferencesKey("seen_missing_lyrics_prompt")
+
+        val SONGS_SCROLL_INDEX = intPreferencesKey("songs_scroll_index")
+        val SONGS_SCROLL_OFFSET = intPreferencesKey("songs_scroll_offset")
+        val ALBUMS_SCROLL_INDEX = intPreferencesKey("albums_scroll_index")
+        val ALBUMS_SCROLL_OFFSET = intPreferencesKey("albums_scroll_offset")
+        val ARTISTS_SCROLL_INDEX = intPreferencesKey("artists_scroll_index")
+        val ARTISTS_SCROLL_OFFSET = intPreferencesKey("artists_scroll_offset")
+        val VIDEOS_SCROLL_INDEX = intPreferencesKey("videos_scroll_index")
+        val VIDEOS_SCROLL_OFFSET = intPreferencesKey("videos_scroll_offset")
 
         val LAST_TRACK_URI = stringPreferencesKey("last_track_uri")
         val LAST_POSITION_MS = longPreferencesKey("last_position_ms")
@@ -162,7 +188,18 @@ class PreferencesRepository(private val context: Context) {
             smartCrossfadeEnabled = prefs[Keys.SMART_CROSSFADE] ?: true,
             trueShuffleEnabled = prefs[Keys.TRUE_SHUFFLE] ?: true,
             djFlowEnabled = prefs[Keys.DJ_FLOW] ?: false,
+            savedAudioTreeUris = prefs[Keys.SAVED_AUDIO_TREES] ?: emptySet(),
             savedVideoTreeUris = prefs[Keys.SAVED_VIDEO_TREES] ?: emptySet(),
+            hasSeenMissingCoverPrompt = prefs[Keys.SEEN_MISSING_COVER_PROMPT] ?: false,
+            hasSeenMissingLyricsPrompt = prefs[Keys.SEEN_MISSING_LYRICS_PROMPT] ?: false,
+            songsScrollIndex = (prefs[Keys.SONGS_SCROLL_INDEX] ?: 0).coerceAtLeast(0),
+            songsScrollOffset = (prefs[Keys.SONGS_SCROLL_OFFSET] ?: 0).coerceAtLeast(0),
+            albumsScrollIndex = (prefs[Keys.ALBUMS_SCROLL_INDEX] ?: 0).coerceAtLeast(0),
+            albumsScrollOffset = (prefs[Keys.ALBUMS_SCROLL_OFFSET] ?: 0).coerceAtLeast(0),
+            artistsScrollIndex = (prefs[Keys.ARTISTS_SCROLL_INDEX] ?: 0).coerceAtLeast(0),
+            artistsScrollOffset = (prefs[Keys.ARTISTS_SCROLL_OFFSET] ?: 0).coerceAtLeast(0),
+            videosScrollIndex = (prefs[Keys.VIDEOS_SCROLL_INDEX] ?: 0).coerceAtLeast(0),
+            videosScrollOffset = (prefs[Keys.VIDEOS_SCROLL_OFFSET] ?: 0).coerceAtLeast(0),
             lastTrackUri = prefs[Keys.LAST_TRACK_URI]?.takeIf { it.isNotBlank() },
             lastPositionMs = prefs[Keys.LAST_POSITION_MS] ?: 0L
         )
@@ -279,6 +316,20 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun addAudioTreeUri(treeUri: String) {
+        context.tempoDataStore.edit { prefs ->
+            val current = prefs[Keys.SAVED_AUDIO_TREES] ?: emptySet()
+            prefs[Keys.SAVED_AUDIO_TREES] = current + treeUri
+        }
+    }
+
+    suspend fun removeAudioTreeUri(treeUri: String) {
+        context.tempoDataStore.edit { prefs ->
+            val current = prefs[Keys.SAVED_AUDIO_TREES] ?: emptySet()
+            prefs[Keys.SAVED_AUDIO_TREES] = current - treeUri
+        }
+    }
+
     suspend fun addVideoTreeUri(treeUri: String) {
         context.tempoDataStore.edit { prefs ->
             val current = prefs[Keys.SAVED_VIDEO_TREES] ?: emptySet()
@@ -290,6 +341,42 @@ class PreferencesRepository(private val context: Context) {
         context.tempoDataStore.edit { prefs ->
             val current = prefs[Keys.SAVED_VIDEO_TREES] ?: emptySet()
             prefs[Keys.SAVED_VIDEO_TREES] = current - treeUri
+        }
+    }
+
+    suspend fun setHasSeenMissingCoverPrompt(seen: Boolean) {
+        context.tempoDataStore.edit { it[Keys.SEEN_MISSING_COVER_PROMPT] = seen }
+    }
+
+    suspend fun setHasSeenMissingLyricsPrompt(seen: Boolean) {
+        context.tempoDataStore.edit { it[Keys.SEEN_MISSING_LYRICS_PROMPT] = seen }
+    }
+
+    suspend fun saveSongsScroll(index: Int, offset: Int) {
+        context.tempoDataStore.edit {
+            it[Keys.SONGS_SCROLL_INDEX] = index.coerceAtLeast(0)
+            it[Keys.SONGS_SCROLL_OFFSET] = offset.coerceAtLeast(0)
+        }
+    }
+
+    suspend fun saveAlbumsScroll(index: Int, offset: Int) {
+        context.tempoDataStore.edit {
+            it[Keys.ALBUMS_SCROLL_INDEX] = index.coerceAtLeast(0)
+            it[Keys.ALBUMS_SCROLL_OFFSET] = offset.coerceAtLeast(0)
+        }
+    }
+
+    suspend fun saveArtistsScroll(index: Int, offset: Int) {
+        context.tempoDataStore.edit {
+            it[Keys.ARTISTS_SCROLL_INDEX] = index.coerceAtLeast(0)
+            it[Keys.ARTISTS_SCROLL_OFFSET] = offset.coerceAtLeast(0)
+        }
+    }
+
+    suspend fun saveVideosScroll(index: Int, offset: Int) {
+        context.tempoDataStore.edit {
+            it[Keys.VIDEOS_SCROLL_INDEX] = index.coerceAtLeast(0)
+            it[Keys.VIDEOS_SCROLL_OFFSET] = offset.coerceAtLeast(0)
         }
     }
 

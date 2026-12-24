@@ -162,9 +162,15 @@ interface TempoDao {
     @Query("SELECT * FROM imported_audio ORDER BY addedAt DESC")
     fun observeImportedAudio(): Flow<List<ImportedAudioEntity>>
 
+    @Query("SELECT * FROM imported_audio")
+    suspend fun getImportedAudioOnce(): List<ImportedAudioEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertImportedAudio(items: List<ImportedAudioEntity>)
 
     @Query("DELETE FROM imported_audio WHERE uri = :uri")
     suspend fun deleteImportedAudio(uri: String)
+
+    @Query("DELETE FROM imported_audio WHERE uri IN (:uris)")
+    suspend fun deleteImportedAudioByUris(uris: List<String>)
 }

@@ -70,6 +70,8 @@ class TempoPlaybackService : MediaSessionService() {
     private lateinit var deckB: ExoPlayer
     private lateinit var processorA: TempoEffectsAudioProcessor
     private lateinit var processorB: TempoEffectsAudioProcessor
+    private lateinit var sessionPlayerA: SessionRoutingPlayer
+    private lateinit var sessionPlayerB: SessionRoutingPlayer
     private lateinit var sessionPlayer: SessionRoutingPlayer
     private lateinit var audioManager: AudioManager
     private lateinit var prefsRepo: PreferencesRepository
@@ -117,6 +119,7 @@ class TempoPlaybackService : MediaSessionService() {
 
     private val activePlayer: ExoPlayer get() = if (activeDeckIsA) deckA else deckB
     private val standbyPlayer: ExoPlayer get() = if (activeDeckIsA) deckB else deckA
+    private val activeProcessor: TempoEffectsAudioProcessor get() = if (activeDeckIsA) processorA else processorB
     private val standbyProcessor: TempoEffectsAudioProcessor get() = if (activeDeckIsA) processorB else processorA
 
     private val noisyReceiver = object : BroadcastReceiver() {
@@ -187,16 +190,19 @@ class TempoPlaybackService : MediaSessionService() {
 
     private fun trackGainMultiplier(track: Track? = queueCoordinator.currentTrack): Float {
         if (currentVideo != null || track == null || !PlaybackEngineBridge.loudnessNormalizationEnabled) return 1f
-        return PlaybackEngineBridge.trackNormalizationGainProvider?.invoke(track.uri)?.coerceIn(0.5f, 1.0f) ?: 1f
+        return PlaybackEngineBridge.trackNormalizationGainProvider?.invoke(track.uri)?.coerceIn(0.5f, 2.0f) ?: 1f
     }
 
+    /** ExoPlayer volume strictly manages sleep fade + transient ducking (0..1); loudness boost runs pre-limiter in DSP. */
     private fun effectiveVolume(track: Track? = queueCoordinator.currentTrack): Float {
-        return (sleepGainMultiplier * duckGainMultiplier * trackGainMultiplier(track)).coerceIn(0f, 1f)
+        activeProcessor.setNormalizationGain(trackGainMultiplier(track))
+        return (sleepGainMultiplier * duckGainMultiplier).coerceIn(0f, 1f)
     }
 
     fun refreshActiveVolume() {
+        activeProcessor.setNormalizationGain(trackGainMultiplier())
         if (!isCrossfading) {
-            activePlayer.volume = effectiveVolume()
+            activePlayer.volume = (sleepGainMultiplier * duckGainMultiplier).coerceIn(0f, 1f)
         }
     }
 
@@ -232,12 +238,22 @@ class TempoPlaybackService : MediaSessionService() {
         observeIntelligencePreferences()
         ensureNotificationChannel()
 
-        processorA = TempoEffectsAudioProcessor { energy ->
-            if (activeDeckIsA) PlaybackEngineBridge.updateEnergy(energy)
-        }
-        processorB = TempoEffectsAudioProcessor { energy ->
-            if (!activeDeckIsA) PlaybackEngineBridge.updateEnergy(energy)
-        }
+        processorA = TempoEffectsAudioProcessor(
+            onEnergySample = { energy ->
+                if (activeDeckIsA) PlaybackEngineBridge.updateEnergy(energy)
+            },
+            onVisualizerBands = { bands ->
+                if (activeDeckIsA) PlaybackEngineBridge.updateVisualizerBands(bands)
+            }
+        )
+        processorB = TempoEffectsAudioProcessor(
+            onEnergySample = { energy ->
+                if (!activeDeckIsA) PlaybackEngineBridge.updateEnergy(energy)
+            },
+            onVisualizerBands = { bands ->
+                if (!activeDeckIsA) PlaybackEngineBridge.updateVisualizerBands(bands)
+            }
+        )
 
         deckA = buildDeckPlayer(processorA).also { it.addListener(deckAListener) }
         deckB = buildDeckPlayer(processorB).also { it.addListener(deckBListener) }
@@ -246,7 +262,9 @@ class TempoPlaybackService : MediaSessionService() {
         ContextCompat.registerReceiver(this, noisyReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         noisyReceiverRegistered = true
 
-        sessionPlayer = SessionRoutingPlayer(deckA)
+        sessionPlayerA = SessionRoutingPlayer(deckA)
+        sessionPlayerB = SessionRoutingPlayer(deckB)
+        sessionPlayer = sessionPlayerA
 
         val sessionActivityIntent = PendingIntent.getActivity(
             this,
@@ -330,6 +348,7 @@ class TempoPlaybackService : MediaSessionService() {
             prefsRepo.preferences.collect { prefs ->
                 PlaybackEngineBridge.loudnessNormalizationEnabled = prefs.loudnessNormalizationEnabled
                 PlaybackEngineBridge.smartCrossfadeEnabled = prefs.smartCrossfadeEnabled
+                PlaybackEngineBridge.trueShuffleEnabled = prefs.trueShuffleEnabled
                 if (prefs.equalizer != equalizerParams) {
                     applyEqualizer(prefs.equalizer)
                 }
@@ -436,7 +455,7 @@ class TempoPlaybackService : MediaSessionService() {
             ): AudioSink {
                 return DefaultAudioSink.Builder(context)
                     .setAudioProcessors(arrayOf(processor))
-                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableFloatOutput(false)
                     .setEnableAudioTrackPlaybackParams(false)
                     .build()
             }
@@ -844,6 +863,7 @@ class TempoPlaybackService : MediaSessionService() {
         PlaybackEngineBridge.updateCrossfadeProgress(0f)
         PlaybackEngineBridge.updatePosition(0L)
         PlaybackEngineBridge.updateEnergy(0f)
+        PlaybackEngineBridge.updateVisualizerBands(FloatArray(TempoDspMath.SimpleFftBars.BAND_COUNT))
         PlaybackEngineBridge.updateState { PlaybackSnapshot() }
         runCatching {
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -1069,8 +1089,8 @@ class TempoPlaybackService : MediaSessionService() {
 
         crossfadeJob?.cancel()
         crossfadeJob = serviceScope.launch {
-            val outGainBase = trackGainMultiplier(outgoingTrack)
-            val inGainBase = trackGainMultiplier(nextTrack)
+            activeProcessor.setNormalizationGain(trackGainMultiplier(outgoingTrack))
+            standbyProcessor.setNormalizationGain(trackGainMultiplier(nextTrack))
             var lastTickMs = System.currentTimeMillis()
             while (true) {
                 val now = System.currentTimeMillis()
@@ -1081,8 +1101,8 @@ class TempoPlaybackService : MediaSessionService() {
                     crossfadeElapsedMs += delta
                     val progress = (crossfadeElapsedMs.toFloat() / crossfadeDurationMs.toFloat()).coerceIn(0f, 1f)
                     val (outGain, inGain) = TempoDspMath.equalPowerGains(progress)
-                    outgoing.volume = outGain * sleepGainMultiplier * duckGainMultiplier * outGainBase
-                    incoming.volume = inGain * sleepGainMultiplier * duckGainMultiplier * inGainBase
+                    outgoing.volume = (outGain * sleepGainMultiplier * duckGainMultiplier).coerceIn(0f, 1f)
+                    incoming.volume = (inGain * sleepGainMultiplier * duckGainMultiplier).coerceIn(0f, 1f)
                     PlaybackEngineBridge.updateCrossfadeProgress(progress)
                     if (progress >= 1f) break
                 }
@@ -1190,7 +1210,11 @@ class TempoPlaybackService : MediaSessionService() {
 
     private fun rebindSession(player: ExoPlayer) {
         PlaybackEngineBridge.activePlayerRef = player
-        sessionPlayer.swapWrappedPlayer(player)
+        val target = if (player === deckA) sessionPlayerA else sessionPlayerB
+        if (sessionPlayer !== target) {
+            sessionPlayer = target
+            mediaSession?.player = target
+        }
     }
 
     private fun syncPlaybackSnapshot(
@@ -1221,13 +1245,9 @@ class TempoPlaybackService : MediaSessionService() {
     /**
      * Single MediaSession Player wrapper routing notification, lock-screen, Bluetooth, and
      * external MediaController commands through Tempo's dual-deck queue & crossfade engine.
+     * Instances are cached once per deck to eliminate MediaSession churn during crossfades.
      */
     private inner class SessionRoutingPlayer(initialPlayer: Player) : ForwardingPlayer(initialPlayer) {
-        fun swapWrappedPlayer(newPlayer: ExoPlayer) {
-            if (wrappedPlayer !== newPlayer) {
-                mediaSession?.player = SessionRoutingPlayer(newPlayer).also { sessionPlayer = it }
-            }
-        }
 
         override fun getAvailableCommands(): Player.Commands {
             return super.getAvailableCommands().buildUpon()

@@ -15,6 +15,7 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * Artwork-derived color palette + pre-blurred ambient backdrop bitmap
@@ -30,7 +31,8 @@ data class ArtworkPalette(
     val shadow: Color,
     val backdropTop: Color,
     val backdropBottom: Color,
-    val blurredBackdrop: ImageBitmap? = null
+    val blurredBackdrop: ImageBitmap? = null,
+    val isMonochrome: Boolean = false
 )
 
 object ArtworkColorExtractor {
@@ -40,10 +42,11 @@ object ArtworkColorExtractor {
         primary = accent,
         secondary = secondary,
         glow = accent,
-        shadow = accent,
-        backdropTop = accent,
-        backdropBottom = secondary,
-        blurredBackdrop = null
+        shadow = Color.Black,
+        backdropTop = Color.Black,
+        backdropBottom = Color.Black,
+        blurredBackdrop = null,
+        isMonochrome = false
     )
 
     suspend fun extract(
@@ -68,12 +71,45 @@ object ArtworkColorExtractor {
         return extracted
     }
 
+    suspend fun extractFromBytes(
+        cacheKey: String,
+        bytes: ByteArray?,
+        fallbackPrimary: Color,
+        fallbackSecondary: Color
+    ): ArtworkPalette {
+        if (bytes == null || bytes.isEmpty()) return fallback(fallbackPrimary, fallbackSecondary)
+        cache[cacheKey]?.let { return it }
+
+        val extracted = withContext(Dispatchers.IO) {
+            runCatching {
+                val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@runCatching null
+                val scaled = if (max(bitmap.width, bitmap.height) > 160) {
+                    val scale = 160f / max(bitmap.width, bitmap.height)
+                    Bitmap.createScaledBitmap(
+                        bitmap,
+                        (bitmap.width * scale).toInt().coerceAtLeast(1),
+                        (bitmap.height * scale).toInt().coerceAtLeast(1),
+                        true
+                    ).also { if (!bitmap.isRecycled) bitmap.recycle() }
+                } else {
+                    bitmap
+                }
+                val palette = computeFromBitmap(scaled, fallbackPrimary, fallbackSecondary)
+                if (!scaled.isRecycled) scaled.recycle()
+                palette
+            }.getOrNull()
+        } ?: return fallback(fallbackPrimary, fallbackSecondary)
+
+        cache[cacheKey] = extracted
+        return extracted
+    }
+
     private val customBgCache = ConcurrentHashMap<String, ImageBitmap>()
 
     /**
      * Decodes and blurs a user-selected background image off the main thread.
-     * Supports Android 9 (API 28) through Android 16+ with user-controlled [blurRadius]
-     * clamped to at least [minBlur] so UI text stays legible everywhere.
+     * Calibrated: 0dp is 100% sharp (unblurred). Low values (1-5dp) are truly gentle
+     * without aggressive downsampling so 1% does not look like 6% blur!
      */
     suspend fun loadBlurredBackground(
         context: Context,
@@ -83,7 +119,33 @@ object ArtworkColorExtractor {
     ): ImageBitmap? {
         if (imageUri.isNullOrBlank()) return null
         val safeBlur = blurRadius.coerceIn(minBlur.coerceAtLeast(0f), 60f)
-        val quantized = if (safeBlur < 0.5f) 0 else (safeBlur / 2f).toInt().coerceAtLeast(1) * 2
+        if (safeBlur < 0.5f) {
+            val cacheKey = "${imageUri}__sharp"
+            customBgCache[cacheKey]?.let { return it }
+            val sharp = withContext(Dispatchers.IO) {
+                runCatching {
+                    val uri = Uri.parse(imageUri)
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    context.contentResolver.openInputStream(uri)?.use {
+                        BitmapFactory.decodeStream(it, null, bounds)
+                    }
+                    var sample = 1
+                    val maxDim = max(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+                    while (maxDim / sample > 1080) sample *= 2
+                    val opts = BitmapFactory.Options().apply {
+                        inSampleSize = sample
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                    }
+                    context.contentResolver.openInputStream(uri)?.use {
+                        BitmapFactory.decodeStream(it, null, opts)
+                    }?.asImageBitmap()
+                }.getOrNull()
+            } ?: return null
+            customBgCache[cacheKey] = sharp
+            return sharp
+        }
+
+        val quantized = (safeBlur * 2f).roundToInt()
         val cacheKey = "${imageUri}__b$quantized"
         customBgCache[cacheKey]?.let { return it }
 
@@ -94,7 +156,8 @@ object ArtworkColorExtractor {
                 context.contentResolver.openInputStream(uri)?.use {
                     BitmapFactory.decodeStream(it, null, bounds)
                 }
-                val targetMaxEdge = if (quantized == 0) 960 else 480
+                // Adaptive target edge so subtle blur (1-6dp) maintains high fidelity
+                val targetMaxEdge = if (safeBlur <= 6f) 720 else if (safeBlur <= 16f) 480 else 240
                 val maxDim = max(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
                 var sample = 1
                 while (maxDim / sample > targetMaxEdge) sample *= 2
@@ -106,20 +169,16 @@ object ArtworkColorExtractor {
                     BitmapFactory.decodeStream(it, null, opts)
                 } ?: return@runCatching null
 
-                if (quantized == 0) {
-                    return@runCatching decoded.asImageBitmap()
-                }
+                val scale = targetMaxEdge.toFloat() / max(decoded.width, decoded.height).coerceAtLeast(1).toFloat()
+                val tw = (decoded.width * scale).toInt().coerceAtLeast(48)
+                val th = (decoded.height * scale).toInt().coerceAtLeast(48)
+                val scaledBmp = Bitmap.createScaledBitmap(decoded, tw, th, true)
+                if (scaledBmp !== decoded && !decoded.isRecycled) decoded.recycle()
 
-                // Scale proportionally to max edge 180px for silky fast 3-pass Gaussian-like blur
-                val scale = 180f / max(decoded.width, decoded.height).coerceAtLeast(1).toFloat()
-                val tw = (decoded.width * scale).toInt().coerceIn(48, 180)
-                val th = (decoded.height * scale).toInt().coerceIn(48, 180)
-                val small = Bitmap.createScaledBitmap(decoded, tw, th, true)
-                if (small !== decoded && !decoded.isRecycled) decoded.recycle()
-
-                val boxRadius = ((safeBlur / 60f) * 14f).toInt().coerceIn(1, 14)
-                val out = applyBoxBlur(small, boxRadius, passes = 3)
-                if (out !== small && !small.isRecycled) small.recycle()
+                val boxRadius = if (safeBlur <= 3f) 1 else ((safeBlur / 60f) * 12f).toInt().coerceIn(1, 12)
+                val passes = if (safeBlur <= 2f) 1 else if (safeBlur <= 8f) 2 else 3
+                val out = applyBoxBlur(scaledBmp, boxRadius, passes = passes)
+                if (out !== scaledBmp && !scaledBmp.isRecycled) scaledBmp.recycle()
                 out.asImageBitmap()
             }.getOrNull()
         } ?: return null
@@ -175,7 +234,6 @@ object ArtworkColorExtractor {
     }
 
     private fun decodeSmallBitmap(context: Context, uri: Uri): Bitmap? {
-        // 1. Primary path: ContentResolver (handles content://, file://, android.resource://)
         val fromStream = runCatching {
             val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             context.contentResolver.openInputStream(uri)?.use { stream ->
@@ -194,7 +252,6 @@ object ArtworkColorExtractor {
             }
         }.getOrNull()
 
-        // 2. Fallback for raw android.resource:// IDs opened via Resources directly
         val fromRes = fromStream ?: runCatching {
             if (uri.scheme == "android.resource") {
                 val resId = uri.lastPathSegment?.toIntOrNull()
@@ -208,7 +265,6 @@ object ArtworkColorExtractor {
             } else null
         }.getOrNull()
 
-        // 3. Fallback for embedded audio artwork
         val raw = fromRes ?: runCatching {
             val mmr = MediaMetadataRetriever()
             try {
@@ -245,6 +301,8 @@ object ArtworkColorExtractor {
         var sumG = 0f
         var sumB = 0f
         var totalPixels = 0
+        var totalSatSum = 0f
+        var satPixels = 0
 
         val w = bitmap.width
         val h = bitmap.height
@@ -267,6 +325,11 @@ object ArtworkColorExtractor {
             val sat = hsl[1]
             val lum = hsl[2]
 
+            if (lum in 0.05f..0.95f) {
+                totalSatSum += sat
+                satPixels++
+            }
+
             if (lum < 0.08f || lum > 0.94f) continue
             val lumWeight = 1f - kotlin.math.abs(lum - 0.50f) * 1.3f
             val weight = (sat * 2.1f + 0.15f) * lumWeight.coerceAtLeast(0.12f)
@@ -277,9 +340,30 @@ object ArtworkColorExtractor {
             bucketB[idx] += b * weight
         }
 
+        val avgSat = if (satPixels > 0) totalSatSum / satPixels else 0f
         val sortedBuckets = (0 until bucketCount)
             .filter { bucketWeight[it] > 0f }
             .sortedByDescending { bucketWeight[it] }
+
+        // Detect monochrome, black & white, or dark low-saturation covers (e.g. Polo G "THE GOAT")
+        val isMonochrome = avgSat < 0.14f || (sortedBuckets.isEmpty() && avgSat < 0.22f)
+
+        if (isMonochrome) {
+            val silverPrimary = Color(0xFFF1F5F9)
+            val slateSecondary = Color(0xFF94A3B8)
+            val pitchBlack = Color(0xFF000000)
+            val blurred = createSmoothBlurredBackdrop(bitmap)
+            return ArtworkPalette(
+                primary = silverPrimary,
+                secondary = slateSecondary,
+                glow = Color(0x15FFFFFF),
+                shadow = pitchBlack,
+                backdropTop = pitchBlack,
+                backdropBottom = pitchBlack,
+                blurredBackdrop = blurred.asImageBitmap(),
+                isMonochrome = true
+            )
+        }
 
         val dominantColor = if (sortedBuckets.isNotEmpty()) {
             val i = sortedBuckets[0]
@@ -332,20 +416,15 @@ object ArtworkColorExtractor {
             ColorUtils.blendARGB(colorToArgb(dominantColor), colorToArgb(secondaryColor), 0.30f)
         )
 
-        val shadowHsl = FloatArray(3)
-        ColorUtils.colorToHSL(colorToArgb(dominantColor), shadowHsl)
-        shadowHsl[2] = shadowHsl[2].coerceIn(0.16f, 0.38f)
-        val shadowColor = Color(ColorUtils.HSLToColor(shadowHsl))
+        val shadowColor = Color(0xFF000000)
 
+        // Subdued top backdrop gradient tone; pure black bottom
         val topHsl = FloatArray(3)
         ColorUtils.colorToHSL(colorToArgb(dominantColor), topHsl)
-        topHsl[2] = topHsl[2].coerceIn(0.20f, 0.38f)
+        topHsl[1] = (topHsl[1] * 0.35f).coerceIn(0f, 0.35f)
+        topHsl[2] = (topHsl[2] * 0.20f).coerceIn(0.01f, 0.08f)
         val backdropTop = Color(ColorUtils.HSLToColor(topHsl))
-
-        val botHsl = FloatArray(3)
-        ColorUtils.colorToHSL(colorToArgb(secondaryColor), botHsl)
-        botHsl[2] = botHsl[2].coerceIn(0.14f, 0.30f)
-        val backdropBottom = Color(ColorUtils.HSLToColor(botHsl))
+        val backdropBottom = Color(0xFF000000)
 
         val blurred = createSmoothBlurredBackdrop(bitmap)
 
@@ -356,7 +435,8 @@ object ArtworkColorExtractor {
             shadow = shadowColor,
             backdropTop = backdropTop,
             backdropBottom = backdropBottom,
-            blurredBackdrop = blurred.asImageBitmap()
+            blurredBackdrop = blurred.asImageBitmap(),
+            isMonochrome = false
         )
     }
 

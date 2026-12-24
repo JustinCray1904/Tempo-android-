@@ -19,7 +19,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         VideoPlaylistEntity::class,
         VideoPlaylistItemEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class TempoDatabase : RoomDatabase() {
@@ -85,6 +85,14 @@ abstract class TempoDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `imported_audio` ADD COLUMN `sizeBytes` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `imported_audio` ADD COLUMN `lastModifiedMs` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `imported_audio` ADD COLUMN `sourceTreeUri` TEXT")
+            }
+        }
+
         fun getInstance(context: Context): TempoDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -92,7 +100,7 @@ abstract class TempoDatabase : RoomDatabase() {
                     TempoDatabase::class.java,
                     "tempo_local.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

@@ -11,7 +11,15 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import coil.Coil
+import com.example.data.artwork.CoverArtFetchResult
+import com.example.data.artwork.CoverArtFetcher
+import com.example.data.cache.TempoAssetCache
 import com.example.data.local.AppPreferences
+import com.example.data.lyrics.LyricsFetchResult
+import com.example.data.lyrics.LyricsRepository
+import com.example.data.lyrics.TrackLyrics
+import com.example.data.model.AudioSortOrder
+import com.example.util.FuzzySearch
 import com.example.data.media.AudioImportReport
 import com.example.data.media.TrackDetailsInfo
 import com.example.data.model.Album
@@ -140,6 +148,33 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     private val _showSleepTimerSheet = MutableStateFlow(false)
     val showSleepTimerSheet: StateFlow<Boolean> = _showSleepTimerSheet.asStateFlow()
 
+    private val assetCache = TempoAssetCache(context)
+    private val lyricsRepository = LyricsRepository(context, assetCache)
+    private val coverArtFetcher = CoverArtFetcher(context, assetCache)
+    private val _currentLyrics = MutableStateFlow<TrackLyrics?>(null)
+    val currentLyrics: StateFlow<TrackLyrics?> = _currentLyrics.asStateFlow()
+
+    private val _isLyricsLoading = MutableStateFlow(false)
+    val isLyricsLoading: StateFlow<Boolean> = _isLyricsLoading.asStateFlow()
+
+    private val _currentCoverBytes = MutableStateFlow<ByteArray?>(null)
+    val currentCoverBytes: StateFlow<ByteArray?> = _currentCoverBytes.asStateFlow()
+
+    private val _isCoverFetching = MutableStateFlow(false)
+    val isCoverFetching: StateFlow<Boolean> = _isCoverFetching.asStateFlow()
+
+    private val _showLyricsView = MutableStateFlow(false)
+    val showLyricsView: StateFlow<Boolean> = _showLyricsView.asStateFlow()
+
+    private val _showLyricsSearchDialog = MutableStateFlow(false)
+    val showLyricsSearchDialog: StateFlow<Boolean> = _showLyricsSearchDialog.asStateFlow()
+
+    private val _isLibraryLoaded = MutableStateFlow(false)
+    val isLibraryLoaded: StateFlow<Boolean> = _isLibraryLoaded.asStateFlow()
+
+    private val _audioSortOrder = MutableStateFlow(AudioSortOrder.TITLE_ASC)
+    val audioSortOrder: StateFlow<AudioSortOrder> = _audioSortOrder.asStateFlow()
+
     private val _pendingCustomBgPreviewUri = MutableStateFlow<Uri?>(null)
     val pendingCustomBgPreviewUri: StateFlow<Uri?> = _pendingCustomBgPreviewUri.asStateFlow()
 
@@ -186,6 +221,7 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     val playback: StateFlow<PlaybackSnapshot> = PlaybackEngineBridge.state
     val positionMs: StateFlow<Long> = PlaybackEngineBridge.positionMs
     val audioEnergy: StateFlow<Float> = PlaybackEngineBridge.audioEnergy
+    val visualizerBands: StateFlow<FloatArray> = PlaybackEngineBridge.visualizerBands
     val crossfadeProgress: StateFlow<Float> = PlaybackEngineBridge.crossfadeProgress
 
     val videoSnapshot: StateFlow<VideoPlaybackSnapshot> = videoController.state
@@ -198,6 +234,15 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         started = SharingStarted.Eagerly,
         initialValue = AppPreferences()
     )
+
+    val savedAudioFolders: StateFlow<List<Pair<String, String>>> = preferences
+        .map { prefs ->
+            prefs.savedAudioTreeUris
+                .map { uri -> uri to repository.resolveTreeDisplayName(uri) }
+                .sortedBy { it.second.lowercase() }
+        }
+        .flowOn(Dispatchers.IO)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val savedVideoFolders: StateFlow<List<Pair<String, String>>> = preferences
         .map { prefs ->
@@ -232,6 +277,12 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         initialValue = emptyList()
     )
 
+    val favorites: StateFlow<Set<String>> = repository.favorites.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptySet()
+    )
+
     /**
      * Loads immediately from Room cache (`cachedDeviceAudioTracks`) + imported SAF tracks
      * without waiting for a cold MediaStore scan, excluding favorites so ❤️ toggles never block.
@@ -241,6 +292,9 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         repository.importedAudioTracks,
         _hiddenTrackUris
     ) { cached, imported, hidden ->
+        if (!_isLibraryLoaded.value) {
+            _isLibraryLoaded.value = true
+        }
         val seenUris = HashSet<String>()
         val merged = ArrayList<Track>(cached.size + imported.size)
         for (t in cached) {
@@ -285,18 +339,41 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     val filteredStackedTracks: StateFlow<List<StackedTrack>> = combine(
         stackedLibrary,
         _searchQuery,
-        _selectedMoodFilter
-    ) { stacked, query, mood ->
-        val q = query.trim().lowercase()
-        if (q.isEmpty() && mood == SmartMoodCategory.ALL) return@combine stacked
-        stacked.filter { item ->
-            val moodMatch = if (mood == SmartMoodCategory.ALL) true else item.mood == mood
-            val queryMatch = q.isEmpty() ||
-                item.primary.title.lowercase().contains(q) ||
-                item.primary.artist.lowercase().contains(q) ||
-                item.primary.album.lowercase().contains(q) ||
-                item.relatedRemixes.any { it.title.lowercase().contains(q) }
-            moodMatch && queryMatch
+        _selectedMoodFilter,
+        _audioSortOrder,
+        smartStats
+    ) { stacked, query, mood, sortOrder, stats ->
+        val q = query.trim()
+        val moodFiltered = if (mood == SmartMoodCategory.ALL) stacked else stacked.filter { it.mood == mood }
+
+        val searchFiltered = if (q.isEmpty()) {
+            moodFiltered
+        } else {
+            moodFiltered.mapNotNull { item ->
+                val titleScore = FuzzySearch.score(q, item.primary.title)
+                val artistScore = FuzzySearch.score(q, item.primary.artist)
+                val albumScore = FuzzySearch.score(q, item.primary.album)
+                val remixScore = item.relatedRemixes.maxOfOrNull { FuzzySearch.score(q, it.title) } ?: 0
+                val bestScore = maxOf(titleScore, artistScore, albumScore, remixScore)
+                if (bestScore > 0) item to bestScore else null
+            }
+                .sortedByDescending { it.second }
+                .map { it.first }
+        }
+
+        if (q.isNotEmpty()) {
+            searchFiltered
+        } else {
+            when (sortOrder) {
+                AudioSortOrder.TITLE_ASC -> searchFiltered.sortedBy { it.primary.title.lowercase() }
+                AudioSortOrder.TITLE_DESC -> searchFiltered.sortedByDescending { it.primary.title.lowercase() }
+                AudioSortOrder.ARTIST_ASC -> searchFiltered.sortedBy { it.primary.artist.lowercase() }
+                AudioSortOrder.DATE_ADDED_DESC -> searchFiltered.sortedByDescending { it.primary.dateAdded }
+                AudioSortOrder.DURATION_DESC -> searchFiltered.sortedByDescending { it.primary.durationMs }
+                AudioSortOrder.MOST_PLAYED -> searchFiltered.sortedByDescending {
+                    stats.statsByHash[hashForTrack(it.primary)]?.playCount ?: 0
+                }
+            }
         }
     }
         .flowOn(Dispatchers.Default)
@@ -434,6 +511,7 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
             preferences.collect { p ->
                 PlaybackEngineBridge.loudnessNormalizationEnabled = p.loudnessNormalizationEnabled
                 PlaybackEngineBridge.smartCrossfadeEnabled = p.smartCrossfadeEnabled
+                PlaybackEngineBridge.trueShuffleEnabled = p.trueShuffleEnabled
                 PlaybackEngineBridge.refreshActiveVolume()
             }
         }
@@ -461,9 +539,28 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                             while (recentArtistsPlayed.size > 6) recentArtistsPlayed.removeFirst()
                         }
                         lastTrackedUri = track.uri
+                        val trackHash = hashForTrack(track)
+                        // Strictly local/encrypted cache only on track change (zero automatic network fetches)
+                        viewModelScope.launch(Dispatchers.IO) {
+                            val cachedLyrics = lyricsRepository.getLyrics(
+                                track = track,
+                                contentHash = trackHash,
+                                forceRefresh = false,
+                                allowNetwork = false
+                            )
+                            val cachedCover = if (track.albumArtUri.isNullOrBlank()) {
+                                coverArtFetcher.getCachedCoverBytes(trackHash)
+                            } else null
+                            if (playback.value.currentTrack?.uri == track.uri) {
+                                _currentLyrics.value = cachedLyrics
+                                _currentCoverBytes.value = cachedCover
+                            }
+                        }
                     }
                 } else {
                     lastTrackedUri = null
+                    _currentLyrics.value = null
+                    _currentCoverBytes.value = null
                     _audioContextHint.value = AudioContextIntelligence.inspectAudioContext(context, null)
                 }
             }
@@ -525,6 +622,7 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                     vibeEdges = snapshot.vibeEdges,
                     moodByHash = moodMap,
                     profiles = profileMap,
+                    statsByHash = snapshot.statsByHash,
                     hashFor = ::hashForTrack
                 )
             }
@@ -611,16 +709,186 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     fun setShowQueueSheet(show: Boolean) { _showQueueSheet.value = show }
     fun setShowSleepTimerSheet(show: Boolean) { _showSleepTimerSheet.value = show }
 
+    fun setAudioSortOrder(order: AudioSortOrder) {
+        _audioSortOrder.value = order
+    }
+
+    fun toggleLyricsView() {
+        val next = !_showLyricsView.value
+        _showLyricsView.value = next
+        if (next && _currentLyrics.value == null) {
+            playback.value.currentTrack?.let { loadLyricsForTrack(it) }
+        }
+    }
+
+    fun setShowLyricsView(show: Boolean) {
+        _showLyricsView.value = show
+        if (show && _currentLyrics.value == null) {
+            playback.value.currentTrack?.let { loadLyricsForTrack(it) }
+        }
+    }
+
+    fun setShowLyricsSearchDialog(show: Boolean) {
+        _showLyricsSearchDialog.value = show
+    }
+
+    fun loadLyricsForTrack(
+        track: Track,
+        forceRefresh: Boolean = false,
+        allowNetwork: Boolean = false,
+        overrideArtist: String? = null,
+        overrideTitle: String? = null
+    ) {
+        viewModelScope.launch {
+            _isLyricsLoading.value = true
+            val result = lyricsRepository.getLyricsResult(
+                track = track,
+                contentHash = hashForTrack(track),
+                forceRefresh = forceRefresh,
+                allowNetwork = allowNetwork,
+                overrideArtist = overrideArtist,
+                overrideTitle = overrideTitle
+            )
+            when (result) {
+                is LyricsFetchResult.Success -> {
+                    _currentLyrics.value = result.lyrics
+                    if (allowNetwork) {
+                        emitToast("Lyrics saved offline.")
+                    }
+                }
+                is LyricsFetchResult.Offline -> {
+                    emitToast(result.message)
+                }
+                is LyricsFetchResult.NotFound -> {
+                    if (allowNetwork || forceRefresh) {
+                        _currentLyrics.value = null
+                        emitToast(result.message)
+                    }
+                }
+            }
+            _isLyricsLoading.value = false
+        }
+    }
+
+    fun importLyricsFromUri(uri: Uri) {
+        val track = playback.value.currentTrack ?: return
+        viewModelScope.launch {
+            _isLyricsLoading.value = true
+            val imported = lyricsRepository.importLyricsFromUri(track, hashForTrack(track), uri)
+            _isLyricsLoading.value = false
+            if (imported != null) {
+                _currentLyrics.value = imported
+                markSeenMissingLyricsPrompt()
+                emitToast("Lyrics imported offline.")
+            } else {
+                emitToast("Could not read lyrics file.")
+            }
+        }
+    }
+
+    fun clearCurrentLyrics() {
+        val track = playback.value.currentTrack ?: return
+        viewModelScope.launch {
+            lyricsRepository.clearLyrics(track, hashForTrack(track))
+            _currentLyrics.value = null
+            emitToast("Lyrics cleared")
+        }
+    }
+
+    fun fetchCoverArtForCurrentTrack(forceRefresh: Boolean = false) {
+        val track = playback.value.currentTrack ?: return
+        viewModelScope.launch {
+            _isCoverFetching.value = true
+            val hash = hashForTrack(track)
+            if (forceRefresh) {
+                coverArtFetcher.clearCover(hash)
+            }
+            when (val res = coverArtFetcher.fetchAndCacheCover(track, hash)) {
+                is CoverArtFetchResult.Success -> {
+                    if (playback.value.currentTrack?.uri == track.uri) {
+                        _currentCoverBytes.value = res.jpegBytes
+                    }
+                    emitToast("Cover art saved from ${res.sourceLabel}.")
+                }
+                is CoverArtFetchResult.Offline -> emitToast(res.message)
+                is CoverArtFetchResult.NotFound -> emitToast(res.message)
+            }
+            _isCoverFetching.value = false
+        }
+    }
+
+    fun clearCoverArtForCurrentTrack() {
+        val track = playback.value.currentTrack ?: return
+        viewModelScope.launch {
+            coverArtFetcher.clearCover(hashForTrack(track))
+            _currentCoverBytes.value = null
+            emitToast("Fetched cover removed.")
+        }
+    }
+
+    fun clearAllFetchedLyrics() {
+        viewModelScope.launch {
+            val count = lyricsRepository.clearAllLyrics()
+            _currentLyrics.value = null
+            emitToast(if (count > 0) "Cleared $count cached lyric file(s)." else "No cached lyrics to clear.")
+        }
+    }
+
+    fun clearAllFetchedCovers() {
+        viewModelScope.launch {
+            val count = coverArtFetcher.clearAllFetchedCovers()
+            _currentCoverBytes.value = null
+            emitToast(if (count > 0) "Cleared $count fetched cover(s)." else "No fetched covers to clear.")
+        }
+    }
+
+    fun markSeenMissingCoverPrompt() {
+        viewModelScope.launch { repository.preferencesRepository.setHasSeenMissingCoverPrompt(true) }
+    }
+
+    fun markSeenMissingLyricsPrompt() {
+        viewModelScope.launch { repository.preferencesRepository.setHasSeenMissingLyricsPrompt(true) }
+    }
+
+    fun saveSongsScroll(index: Int, offset: Int) {
+        viewModelScope.launch { repository.preferencesRepository.saveSongsScroll(index, offset) }
+    }
+
+    fun saveAlbumsScroll(index: Int, offset: Int) {
+        viewModelScope.launch { repository.preferencesRepository.saveAlbumsScroll(index, offset) }
+    }
+
+    fun saveArtistsScroll(index: Int, offset: Int) {
+        viewModelScope.launch { repository.preferencesRepository.saveArtistsScroll(index, offset) }
+    }
+
+    fun saveVideosScroll(index: Int, offset: Int) {
+        viewModelScope.launch { repository.preferencesRepository.saveVideosScroll(index, offset) }
+    }
+
+    fun removeSavedAudioFolder(treeUri: String) {
+        viewModelScope.launch {
+            repository.removeSavedAudioFolder(treeUri)
+            emitToast("Audio folder removed.")
+        }
+    }
+
     // Permissions & Quiet Startup Delta Sync vs Explicit Rescan
     fun quietSyncOnStartup(audioGranted: Boolean, videoGrantedOrPartial: Boolean, videoPartialOnly: Boolean = false) {
         _hasAudioPermission.value = audioGranted
         _hasVideoPermission.value = videoGrantedOrPartial
         _partialVideoPermission.value = videoPartialOnly
 
-        if (audioGranted && !quietAudioSyncedOnce) {
+        if (!quietAudioSyncedOnce) {
             quietAudioSyncedOnce = true
             viewModelScope.launch {
-                runCatching { repository.reconcileDeviceAudioDelta() }
+                if (audioGranted) {
+                    runCatching { repository.reconcileDeviceAudioDelta() }
+                }
+                if (repository.preferencesRepository.current().savedAudioTreeUris.isNotEmpty()) {
+                    runCatching { repository.reconcileSavedAudioTreesDelta() }
+                }
+                _isLibraryLoaded.value = true
             }
         }
         if ((videoGrantedOrPartial || preferences.value.savedVideoTreeUris.isNotEmpty()) && !quietVideoSyncedOnce) {

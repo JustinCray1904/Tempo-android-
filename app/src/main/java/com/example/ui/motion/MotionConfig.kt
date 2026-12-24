@@ -33,43 +33,43 @@ data class MotionConfig(
 ) {
     fun <T> sheetSpec(): FiniteAnimationSpec<T> = when {
         performanceModeEnabled || effectiveIntensity == AnimationIntensity.REDUCED ->
-            tween(durationMillis = 150, easing = FastOutSlowInEasing)
+            tween(durationMillis = 120, easing = FastOutSlowInEasing)
         effectiveIntensity == AnimationIntensity.SUBTLE ->
-            spring(dampingRatio = 0.90f, stiffness = Spring.StiffnessMedium)
+            tween(durationMillis = 160, easing = FastOutSlowInEasing)
         else ->
-            spring(dampingRatio = 0.78f, stiffness = 360f)
+            spring(dampingRatio = 0.86f, stiffness = 620f)
     }
 
     fun <T> artworkSpec(): FiniteAnimationSpec<T> = when {
         performanceModeEnabled || effectiveIntensity == AnimationIntensity.REDUCED ->
-            tween(durationMillis = 120)
+            tween(durationMillis = 90, easing = FastOutSlowInEasing)
         effectiveIntensity == AnimationIntensity.SUBTLE ->
-            spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMediumLow)
+            tween(durationMillis = 140, easing = FastOutSlowInEasing)
         else ->
-            spring(dampingRatio = 0.72f, stiffness = 310f)
+            spring(dampingRatio = 0.82f, stiffness = 540f)
     }
 
     fun <T> pillSpec(): FiniteAnimationSpec<T> = when {
         performanceModeEnabled || effectiveIntensity == AnimationIntensity.REDUCED ->
-            tween(durationMillis = 100)
+            tween(durationMillis = 80, easing = FastOutSlowInEasing)
         effectiveIntensity == AnimationIntensity.SUBTLE ->
-            spring(dampingRatio = 0.90f, stiffness = 500f)
+            tween(durationMillis = 120, easing = FastOutSlowInEasing)
         else ->
-            spring(dampingRatio = 0.76f, stiffness = 420f)
+            spring(dampingRatio = 0.84f, stiffness = 700f)
     }
 
     fun <T> pressSpec(): FiniteAnimationSpec<T> = when {
         performanceModeEnabled || effectiveIntensity == AnimationIntensity.REDUCED ->
-            tween(durationMillis = 60)
+            tween(durationMillis = 50)
         else ->
-            spring(dampingRatio = 0.68f, stiffness = 620f)
+            spring(dampingRatio = 0.78f, stiffness = 850f)
     }
 
     val tabTransitionDurationMs: Int
         get() = when {
-            performanceModeEnabled || effectiveIntensity == AnimationIntensity.REDUCED -> 110
-            effectiveIntensity == AnimationIntensity.SUBTLE -> 200
-            else -> 280
+            performanceModeEnabled || effectiveIntensity == AnimationIntensity.REDUCED -> 90
+            effectiveIntensity == AnimationIntensity.SUBTLE -> 140
+            else -> 180
         }
 
     fun tick(haptics: HapticFeedback) {

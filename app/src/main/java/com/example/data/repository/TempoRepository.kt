@@ -230,12 +230,113 @@ class TempoRepository(private val context: Context) {
 
     suspend fun importAudioFolder(treeUri: Uri): AudioImportReport = withContext(Dispatchers.IO) {
         takePersistableRead(treeUri)
-        val scan = scanner.scanDocumentTreeForAudio(treeUri)
-        val report = importAudioUris(scan.uris)
-        report.copy(
+        val treeStr = treeUri.toString()
+        preferencesRepository.addAudioTreeUri(treeStr)
+        val scan = scanner.scanDocumentTreeForAudioEntries(treeUri)
+        val existingByUri = dao.getImportedAudioOnce().associateBy { it.uri }
+        val toUpsert = mutableListOf<com.example.data.local.ImportedAudioEntity>()
+        var failed = 0
+        var firstReason: String? = null
+        for (entry in scan.entries) {
+            try {
+                val prev = existingByUri[entry.uri.toString()]
+                val meta = if (prev != null &&
+                    prev.sizeBytes == entry.sizeBytes &&
+                    prev.lastModifiedMs == entry.lastModifiedMs &&
+                    prev.durationMs > 0L
+                ) {
+                    prev.copy(sourceTreeUri = treeStr)
+                } else {
+                    scanner.extractAudioMetadata(
+                        uri = entry.uri,
+                        sourceTreeUri = treeStr,
+                        sizeOverride = entry.sizeBytes,
+                        lastModifiedOverride = entry.lastModifiedMs,
+                        mimeOverride = entry.mimeType
+                    )
+                }
+                if (meta != null) {
+                    toUpsert.add(meta)
+                } else {
+                    failed++
+                    if (firstReason == null) firstReason = "Unreadable audio metadata"
+                }
+            } catch (e: Exception) {
+                failed++
+                if (firstReason == null) firstReason = e.message ?: "Access denied"
+            }
+        }
+        if (toUpsert.isNotEmpty()) {
+            dao.upsertImportedAudio(toUpsert)
+        }
+        AudioImportReport(
+            importedCount = toUpsert.size,
+            failedCount = failed,
+            failureSampleReason = firstReason,
             hitFileLimit = scan.hitFileLimit,
             hitDepthLimit = scan.hitDepthLimit
         )
+    }
+
+    /**
+     * Quietly reconciles all saved SAF audio folder trees: skips unchanged (uri, sizeBytes, lastModifiedMs),
+     * extracts metadata only for new/modified files, and deletes stale entries removed from disk.
+     */
+    suspend fun reconcileSavedAudioTreesDelta(): Int = withContext(Dispatchers.IO) {
+        val savedTrees = preferencesRepository.current().savedAudioTreeUris
+        if (savedTrees.isEmpty()) return@withContext 0
+        val existing = dao.getImportedAudioOnce()
+        val existingByUri = existing.associateBy { it.uri }
+        val toUpsert = mutableListOf<com.example.data.local.ImportedAudioEntity>()
+        val activeTreeUris = hashSetOf<String>()
+
+        for (treeStr in savedTrees) {
+            val treeUri = runCatching { Uri.parse(treeStr) }.getOrNull() ?: continue
+            val scan = scanner.scanDocumentTreeForAudioEntries(treeUri)
+            for (entry in scan.entries) {
+                val uriStr = entry.uri.toString()
+                activeTreeUris.add(uriStr)
+                val prev = existingByUri[uriStr]
+                if (prev != null &&
+                    prev.sizeBytes == entry.sizeBytes &&
+                    prev.lastModifiedMs == entry.lastModifiedMs &&
+                    prev.durationMs > 0L
+                ) {
+                    if (prev.sourceTreeUri != treeStr) {
+                        toUpsert.add(prev.copy(sourceTreeUri = treeStr))
+                    }
+                } else {
+                    val fresh = scanner.extractAudioMetadata(
+                        uri = entry.uri,
+                        sourceTreeUri = treeStr,
+                        sizeOverride = entry.sizeBytes,
+                        lastModifiedOverride = entry.lastModifiedMs,
+                        mimeOverride = entry.mimeType
+                    )
+                    if (fresh != null) toUpsert.add(fresh)
+                }
+            }
+        }
+
+        val staleUris = existing.filter {
+            it.sourceTreeUri != null && (it.sourceTreeUri !in savedTrees || it.uri !in activeTreeUris)
+        }.map { it.uri }
+
+        if (staleUris.isNotEmpty()) {
+            dao.deleteImportedAudioByUris(staleUris)
+        }
+        if (toUpsert.isNotEmpty()) {
+            dao.upsertImportedAudio(toUpsert)
+        }
+        toUpsert.size
+    }
+
+    suspend fun removeSavedAudioFolder(treeUri: String) = withContext(Dispatchers.IO) {
+        preferencesRepository.removeAudioTreeUri(treeUri)
+        val staleUris = dao.getImportedAudioOnce().filter { it.sourceTreeUri == treeUri }.map { it.uri }
+        if (staleUris.isNotEmpty()) {
+            dao.deleteImportedAudioByUris(staleUris)
+        }
     }
 
     /**

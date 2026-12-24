@@ -393,7 +393,9 @@ class TempoCoreUnitTest {
         assertEquals(6f, ai.computeNormalizationGainDb(0.02f), 0.001f)
         assertEquals(-6f, ai.computeNormalizationGainDb(0.90f), 0.001f)
         val linear = ai.dbToLinearGain(6f)
-        assertTrue("Expected safe non-clipping linear gain, got $linear", linear in 0.5f..1.0f)
+        assertTrue("Expected -6..+6 dB pre-limiter linear gain, got $linear", linear in 0.5f..2.0f)
+        val limited = com.example.playback.TempoDspMath.softLimit(0.8f * linear)
+        assertTrue("Limiter must keep boosted peak < 1.0, got $limited", limited < 1.0f)
 
         assertEquals(0L, ai.smartCrossfadeMs(configuredSeconds = 0, outgoingTailIsQuiet = false))
         assertEquals(0L, ai.smartCrossfadeMs(configuredSeconds = 6, outgoingTailIsQuiet = true))

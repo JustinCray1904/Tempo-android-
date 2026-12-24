@@ -117,9 +117,19 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.border
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.Sort
+import com.example.data.model.AudioSortOrder
 import com.example.intelligence.SmartMoodCategory
 import com.example.intelligence.StackedTrack
 import com.example.intelligence.TrackListenStats
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import com.example.ui.theme.LocalTempoPalette
 import com.example.ui.theme.MonoTimeStyle
 
@@ -135,14 +145,26 @@ fun MusicScreen(
     currentTrackUri: String?,
     isPlaying: Boolean,
     isScanning: Boolean,
+    isLibraryLoaded: Boolean = true,
     searchQuery: String,
     audioModActive: Boolean,
     bottomContentPadding: Dp,
     selectedMood: SmartMoodCategory = SmartMoodCategory.ALL,
+    sortOrder: AudioSortOrder = AudioSortOrder.TITLE_ASC,
     mostPlayed: Pair<Track, TrackListenStats>? = null,
     forgottenGems: List<Track> = emptyList(),
+    songsScrollIndex: Int = 0,
+    songsScrollOffset: Int = 0,
+    albumsScrollIndex: Int = 0,
+    albumsScrollOffset: Int = 0,
+    artistsScrollIndex: Int = 0,
+    artistsScrollOffset: Int = 0,
+    onSaveSongsScroll: (Int, Int) -> Unit = { _, _ -> },
+    onSaveAlbumsScroll: (Int, Int) -> Unit = { _, _ -> },
+    onSaveArtistsScroll: (Int, Int) -> Unit = { _, _ -> },
     onSelectSubTab: (MusicSubTab) -> Unit,
     onSelectMood: (SmartMoodCategory) -> Unit = {},
+    onSelectSortOrder: (AudioSortOrder) -> Unit = {},
     onSearchChange: (String) -> Unit,
     onScanMusic: () -> Unit,
     onImportFiles: () -> Unit,
@@ -172,6 +194,8 @@ fun MusicScreen(
     var detailsTrack by remember { mutableStateOf<Track?>(null) }
     var setAsTrack by remember { mutableStateOf<Track?>(null) }
     var versionsSheetStacked by remember { mutableStateOf<StackedTrack?>(null) }
+    var showFilterSheet by remember { mutableStateOf(false) }
+    var showSortSheet by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -297,7 +321,21 @@ fun MusicScreen(
             testTagPrefix = "music_tab"
         )
 
-        if (tracks.isEmpty() && searchQuery.isEmpty() && selectedMood == SmartMoodCategory.ALL) {
+        if (!isLibraryLoaded && tracks.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(bottom = bottomContentPadding),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(
+                    color = palette.primary,
+                    strokeWidth = 2.5.dp,
+                    modifier = Modifier.size(30.dp)
+                )
+            }
+        } else if (tracks.isEmpty() && searchQuery.isEmpty() && selectedMood == SmartMoodCategory.ALL) {
             MusicEmptyState(
                 isScanning = isScanning,
                 bottomContentPadding = bottomContentPadding,
@@ -337,12 +375,17 @@ fun MusicScreen(
                         tracks = tracks,
                         stackedByUri = stackedByUri,
                         selectedMood = selectedMood,
+                        sortOrder = sortOrder,
                         mostPlayed = if (searchQuery.isEmpty()) mostPlayed else null,
                         forgottenGems = if (searchQuery.isEmpty()) forgottenGems else emptyList(),
                         currentTrackUri = currentTrackUri,
                         isPlaying = isPlaying,
                         bottomContentPadding = bottomContentPadding,
-                        onSelectMood = onSelectMood,
+                        initialScrollIndex = songsScrollIndex,
+                        initialScrollOffset = songsScrollOffset,
+                        onSaveScroll = onSaveSongsScroll,
+                        onOpenFilter = { showFilterSheet = true },
+                        onOpenSort = { showSortSheet = true },
                         onPlayTracks = onPlayTracks,
                         onTrueShuffle = onTrueShuffle,
                         onDjFlow = onDjFlow,
@@ -367,11 +410,17 @@ fun MusicScreen(
                     MusicSubTab.ALBUMS -> AlbumsGrid(
                         albums = albums,
                         bottomContentPadding = bottomContentPadding,
+                        initialScrollIndex = albumsScrollIndex,
+                        initialScrollOffset = albumsScrollOffset,
+                        onSaveScroll = onSaveAlbumsScroll,
                         onSelectAlbum = { selectedAlbum = it }
                     )
                     MusicSubTab.ARTISTS -> ArtistsList(
                         artists = artists,
                         bottomContentPadding = bottomContentPadding,
+                        initialScrollIndex = artistsScrollIndex,
+                        initialScrollOffset = artistsScrollOffset,
+                        onSaveScroll = onSaveArtistsScroll,
                         onSelectArtist = { selectedArtist = it }
                     )
                 }
@@ -657,6 +706,187 @@ fun MusicScreen(
             }
         )
     }
+
+    // Filter Bottom Sheet (mood & context categories moved out of horizontal chip row)
+    if (showFilterSheet) {
+        val moodCounts = remember(stackedTracks) {
+            val counts = mutableMapOf<SmartMoodCategory, Int>()
+            counts[SmartMoodCategory.ALL] = stackedTracks.size
+            for (item in stackedTracks) {
+                counts[item.mood] = (counts[item.mood] ?: 0) + 1
+            }
+            counts
+        }
+        ModalBottomSheet(
+            onDismissRequest = { showFilterSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = palette.sheetSurface,
+            modifier = Modifier.testTag("music_filter_sheet")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Filter Library",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = palette.inkPrimary
+                    )
+                    if (selectedMood != SmartMoodCategory.ALL) {
+                        TextButton(
+                            onClick = {
+                                onSelectMood(SmartMoodCategory.ALL)
+                                showFilterSheet = false
+                            },
+                            modifier = Modifier.testTag("music_filter_reset_button")
+                        ) {
+                            Text("Reset", color = palette.primary)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                SmartMoodCategory.entries.forEach { mood ->
+                    val active = selectedMood == mood
+                    val count = moodCounts[mood] ?: 0
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (active) palette.primaryContainer else palette.surfaceHigh.copy(alpha = 0.45f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (active) palette.primary.copy(alpha = 0.55f) else palette.borderSubtle
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                motion.tick(haptics)
+                                onSelectMood(mood)
+                                showFilterSheet = false
+                            }
+                            .testTag("filter_option_${mood.name.lowercase()}")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = mood.label,
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+                                ),
+                                color = if (active) palette.primary else palette.inkPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (count > 0 && mood == SmartMoodCategory.ALL) {
+                                Text(
+                                    text = "$count",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.inkMuted
+                                )
+                                Spacer(Modifier.width(8.dp))
+                            } else if (active && count > 0) {
+                                Text(
+                                    text = "$count",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.primary
+                                )
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            if (active) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "Selected",
+                                    tint = palette.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Sort Bottom Sheet
+    if (showSortSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showSortSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = palette.sheetSurface,
+            modifier = Modifier.testTag("music_sort_sheet")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Sort Songs",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = palette.inkPrimary
+                )
+                Spacer(Modifier.height(4.dp))
+                AudioSortOrder.entries.forEach { order ->
+                    val active = sortOrder == order
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (active) palette.primaryContainer else palette.surfaceHigh.copy(alpha = 0.45f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (active) palette.primary.copy(alpha = 0.55f) else palette.borderSubtle
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                motion.tick(haptics)
+                                onSelectSortOrder(order)
+                                showSortSheet = false
+                            }
+                            .testTag("sort_option_${order.name.lowercase()}")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = order.label,
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+                                ),
+                                color = if (active) palette.primary else palette.inkPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (active) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "Selected",
+                                    tint = palette.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -684,12 +914,17 @@ private fun SongsList(
     tracks: List<Track>,
     stackedByUri: Map<String, StackedTrack>,
     selectedMood: SmartMoodCategory,
+    sortOrder: AudioSortOrder,
     mostPlayed: Pair<Track, TrackListenStats>?,
     forgottenGems: List<Track>,
     currentTrackUri: String?,
     isPlaying: Boolean,
     bottomContentPadding: Dp,
-    onSelectMood: (SmartMoodCategory) -> Unit,
+    initialScrollIndex: Int = 0,
+    initialScrollOffset: Int = 0,
+    onSaveScroll: (Int, Int) -> Unit = { _, _ -> },
+    onOpenFilter: () -> Unit,
+    onOpenSort: () -> Unit,
     onPlayTracks: (List<Track>, Int) -> Unit,
     onTrueShuffle: (List<Track>) -> Unit,
     onDjFlow: (List<Track>) -> Unit,
@@ -708,8 +943,20 @@ private fun SongsList(
     val palette = LocalTempoPalette.current
     val heroTrack = mostPlayed?.first
     val heroStats = mostPlayed?.second
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = initialScrollIndex,
+        initialFirstVisibleItemScrollOffset = initialScrollOffset
+    )
+    @OptIn(FlowPreview::class)
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+            .distinctUntilChanged()
+            .debounce(300L)
+            .collect { (idx, off) -> onSaveScroll(idx, off) }
+    }
 
     LazyColumn(
+        state = listState,
         contentPadding = PaddingValues(
             start = 16.dp,
             end = 16.dp,
@@ -733,37 +980,86 @@ private fun SongsList(
             }
         }
 
-        // Smart Mood filter chips
-        item(key = "smart_mood_chips") {
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(vertical = 2.dp)
+        // Compact Filter & Sort pill buttons row
+        item(key = "filter_sort_bar") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                lazyItems(SmartMoodCategory.entries) { mood ->
-                    val active = selectedMood == mood
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (active) palette.primary else palette.surface,
-                        border = BorderStroke(1.dp, palette.cardBorderBrush(if (active) palette.primary else null)),
+                val filterActive = selectedMood != SmartMoodCategory.ALL
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (filterActive) palette.primaryContainer else palette.surface,
+                    border = BorderStroke(
+                        1.dp,
+                        palette.cardBorderBrush(if (filterActive) palette.primary else null)
+                    ),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .weight(1f)
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable { onOpenFilter() }
+                        .testTag("music_filter_button")
+                ) {
+                    Row(
                         modifier = Modifier
-                            .height(38.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable { onSelectMood(mood) }
-                            .testTag("mood_chip_${mood.name.lowercase()}")
+                            .fillMaxSize()
+                            .padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.padding(horizontal = 14.dp)
-                        ) {
-                            Text(
-                                text = mood.label,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
-                                ),
-                                color = if (active) palette.onPrimary else palette.inkSecondary,
-                                maxLines = 1
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Rounded.FilterList,
+                            contentDescription = "Filter",
+                            tint = if (filterActive) palette.primary else palette.inkSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (filterActive) "Filter: ${selectedMood.label}" else "Filter",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = if (filterActive) FontWeight.SemiBold else FontWeight.Medium
+                            ),
+                            color = if (filterActive) palette.primary else palette.inkPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = palette.surface,
+                    border = BorderStroke(1.dp, palette.cardBorderBrush()),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .weight(1f)
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable { onOpenSort() }
+                        .testTag("music_sort_button")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Sort,
+                            contentDescription = "Sort",
+                            tint = palette.inkSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = sortOrder.label,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                            color = palette.inkPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
@@ -1275,10 +1571,25 @@ fun TrackRowCard(
 private fun AlbumsGrid(
     albums: List<Album>,
     bottomContentPadding: Dp,
+    initialScrollIndex: Int = 0,
+    initialScrollOffset: Int = 0,
+    onSaveScroll: (Int, Int) -> Unit = { _, _ -> },
     onSelectAlbum: (Album) -> Unit
 ) {
     val palette = LocalTempoPalette.current
+    val gridState = rememberLazyGridState(
+        initialFirstVisibleItemIndex = initialScrollIndex,
+        initialFirstVisibleItemScrollOffset = initialScrollOffset
+    )
+    @OptIn(FlowPreview::class)
+    LaunchedEffect(gridState) {
+        snapshotFlow { gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset }
+            .distinctUntilChanged()
+            .debounce(300L)
+            .collect { (idx, off) -> onSaveScroll(idx, off) }
+    }
     LazyVerticalGrid(
+        state = gridState,
         columns = GridCells.Adaptive(minSize = 156.dp),
         contentPadding = PaddingValues(
             start = 16.dp,
@@ -1334,10 +1645,25 @@ private fun AlbumsGrid(
 private fun ArtistsList(
     artists: List<Artist>,
     bottomContentPadding: Dp,
+    initialScrollIndex: Int = 0,
+    initialScrollOffset: Int = 0,
+    onSaveScroll: (Int, Int) -> Unit = { _, _ -> },
     onSelectArtist: (Artist) -> Unit
 ) {
     val palette = LocalTempoPalette.current
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = initialScrollIndex,
+        initialFirstVisibleItemScrollOffset = initialScrollOffset
+    )
+    @OptIn(FlowPreview::class)
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+            .distinctUntilChanged()
+            .debounce(300L)
+            .collect { (idx, off) -> onSaveScroll(idx, off) }
+    }
     LazyColumn(
+        state = listState,
         contentPadding = PaddingValues(
             start = 16.dp,
             end = 16.dp,

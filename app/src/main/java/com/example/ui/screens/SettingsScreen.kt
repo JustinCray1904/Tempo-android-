@@ -102,6 +102,7 @@ fun SettingsScreen(
     bottomContentPadding: Dp,
     equalizer: EqualizerParams = prefs.equalizer,
     visualizerStrength: Float = prefs.visualizerStrength,
+    savedAudioFolders: List<Pair<String, String>> = emptyList(),
     savedVideoFolders: List<Pair<String, String>> = emptyList(),
     onSetThemeMode: (TempoThemeMode) -> Unit,
     onSetAccentColor: (TempoAccentColor) -> Unit,
@@ -119,11 +120,14 @@ fun SettingsScreen(
     onOpenEqualizer: () -> Unit = {},
     onRescanMusic: () -> Unit,
     onImportMusicFolder: () -> Unit,
+    onRemoveAudioFolder: (String) -> Unit = {},
     onImportMusicFiles: () -> Unit,
     onAddVideoFolder: () -> Unit = {},
     onRemoveVideoFolder: (String) -> Unit = {},
     onAddVideos: () -> Unit,
     onClearCache: () -> Unit,
+    onClearFetchedLyrics: () -> Unit = {},
+    onClearFetchedCovers: () -> Unit = {},
     onReplayTutorial: () -> Unit,
     onSetLoudnessNormalization: (Boolean) -> Unit,
     onSetContextAwareAudioMod: (Boolean) -> Unit,
@@ -185,35 +189,30 @@ fun SettingsScreen(
                             .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        SunMoonSliderToggle(
-                            selectedMode = prefs.themeMode,
-                            onSlideToDark = { onSetThemeMode(TempoThemeMode.DARK) },
-                            onSlideToLight = { onSetThemeMode(TempoThemeMode.LIGHT) },
-                            modifier = Modifier.testTag("settings_sun_moon_slider")
+                        val themeOptions = listOf(
+                            TempoThemeMode.LIGHT to "Light",
+                            TempoThemeMode.DARK to "Dark",
+                            TempoThemeMode.SYSTEM to "System",
+                            TempoThemeMode.LIQUID_GLASS to "Glass"
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            ThemePreviewTile(
-                                mode = TempoThemeMode.SYSTEM,
-                                selected = prefs.themeMode == TempoThemeMode.SYSTEM,
-                                onClick = {
-                                    motion.confirm(haptics)
-                                    onSetThemeMode(TempoThemeMode.SYSTEM)
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
-                            ThemePreviewTile(
-                                mode = TempoThemeMode.LIQUID_GLASS,
-                                selected = prefs.themeMode == TempoThemeMode.LIQUID_GLASS,
-                                onClick = {
-                                    motion.confirm(haptics)
-                                    onSetThemeMode(TempoThemeMode.LIQUID_GLASS)
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
+                        val selectedIdx = themeOptions.indexOfFirst { it.first == prefs.themeMode }.coerceAtLeast(0)
+                        SlidingCapsuleControl(
+                            options = themeOptions.map { it.second },
+                            selectedIndex = selectedIdx,
+                            onSelect = { idx ->
+                                motion.confirm(haptics)
+                                onSetThemeMode(themeOptions[idx].first)
+                            },
+                            activePillColor = palette.primaryContainer,
+                            modifier = Modifier.testTag("settings_theme_capsule")
+                        )
+                        Text(
+                            text = prefs.themeMode.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.inkMuted,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
 
                     SettingsDivider()
@@ -635,10 +634,48 @@ fun SettingsScreen(
                         icon = Icons.Rounded.FolderOpen,
                         iconTint = palette.inkSecondary,
                         title = "Import music folder",
-                        valueLabel = "Zero-permission folder access",
-                        valueColor = palette.inkMuted,
-                        onClick = onImportMusicFolder
+                        valueLabel = if (savedAudioFolders.isEmpty()) "Zero-permission folder access"
+                        else "${savedAudioFolders.size} audio folder(s) linked",
+                        valueColor = if (savedAudioFolders.isEmpty()) palette.inkMuted else palette.primary,
+                        onClick = onImportMusicFolder,
+                        testTag = "settings_add_audio_folder_row"
                     )
+                    savedAudioFolders.forEach { (treeUri, label) ->
+                        SettingsDivider()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 24.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Folder,
+                                contentDescription = null,
+                                tint = palette.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.inkPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = { onRemoveAudioFolder(treeUri) },
+                                modifier = Modifier.testTag("remove_audio_folder_${treeUri.hashCode()}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Remove audio folder $label",
+                                    tint = palette.inkMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
                     SettingsDivider()
                     SimpleValueActionRow(
                         icon = Icons.Rounded.LibraryMusic,
@@ -715,6 +752,26 @@ fun SettingsScreen(
                             onClick = onRescanMusic
                         )
                     }
+                    SettingsDivider()
+                    SimpleValueActionRow(
+                        icon = Icons.Rounded.CleaningServices,
+                        iconTint = palette.inkSecondary,
+                        title = "Clear fetched lyrics",
+                        valueLabel = "Remove encrypted offline lyrics",
+                        valueColor = palette.inkMuted,
+                        onClick = onClearFetchedLyrics,
+                        testTag = "settings_clear_lyrics_row"
+                    )
+                    SettingsDivider()
+                    SimpleValueActionRow(
+                        icon = Icons.Rounded.Image,
+                        iconTint = palette.inkSecondary,
+                        title = "Clear fetched covers",
+                        valueLabel = "Keep embedded local artwork",
+                        valueColor = palette.inkMuted,
+                        onClick = onClearFetchedCovers,
+                        testTag = "settings_clear_covers_row"
+                    )
                     SettingsDivider()
                     SimpleValueActionRow(
                         icon = Icons.Rounded.CleaningServices,

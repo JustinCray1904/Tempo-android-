@@ -37,6 +37,20 @@ data class FolderScanResult(
     val hitDepthLimit: Boolean = false
 )
 
+data class SafAudioEntry(
+    val uri: Uri,
+    val sizeBytes: Long,
+    val lastModifiedMs: Long,
+    val mimeType: String
+)
+
+data class AudioFolderScanResult(
+    val entries: List<SafAudioEntry>,
+    val folderLabel: String,
+    val hitFileLimit: Boolean = false,
+    val hitDepthLimit: Boolean = false
+)
+
 data class SafVideoEntry(
     val uri: Uri,
     val folderName: String,
@@ -261,14 +275,24 @@ class LocalMediaScanner(private val context: Context) {
         lastModifiedMs = track.lastModifiedMs
     )
 
-    suspend fun extractAudioMetadata(uri: Uri): ImportedAudioEntity? = withContext(Dispatchers.IO) {
-        val displayName = queryDisplayName(uri) ?: uri.lastPathSegment?.substringAfterLast('/') ?: "Imported Audio"
-        val cleanName = displayName.substringBeforeLast('.')
+    suspend fun extractAudioMetadata(
+        uri: Uri,
+        sourceTreeUri: String? = null,
+        sizeOverride: Long? = null,
+        lastModifiedOverride: Long? = null,
+        mimeOverride: String? = null
+    ): ImportedAudioEntity? = withContext(Dispatchers.IO) {
+        val (displayName, queriedSize) = queryNameAndSize(uri)
+        val safeName = displayName ?: uri.lastPathSegment?.substringAfterLast('/') ?: "Imported Audio"
+        val cleanName = safeName.substringBeforeLast('.')
         var title = cleanName
         var artist = "Local File"
         var album = "Imported"
         var durationMs = 0L
-        val mime = context.contentResolver.getType(uri) ?: "audio/*"
+        val mime = mimeOverride?.takeIf { it.isNotBlank() }
+            ?: context.contentResolver.getType(uri)
+            ?: "audio/*"
+        val sizeBytes = sizeOverride?.takeIf { it > 0L } ?: queriedSize
 
         val retriever = MediaMetadataRetriever()
         try {
@@ -295,7 +319,10 @@ class LocalMediaScanner(private val context: Context) {
             artist = artist,
             album = album,
             durationMs = durationMs,
-            mimeType = mime
+            mimeType = mime,
+            sizeBytes = sizeBytes,
+            lastModifiedMs = lastModifiedOverride ?: 0L,
+            sourceTreeUri = sourceTreeUri
         )
     }
 
@@ -350,29 +377,31 @@ class LocalMediaScanner(private val context: Context) {
         )
     }
 
-    suspend fun scanDocumentTreeForAudio(treeUri: Uri): FolderScanResult = withContext(Dispatchers.IO) {
-        val results = mutableListOf<Uri>()
+    suspend fun scanDocumentTreeForAudioEntries(treeUri: Uri): AudioFolderScanResult = withContext(Dispatchers.IO) {
+        val results = mutableListOf<SafAudioEntry>()
+        val folderLabel = resolveTreeDisplayName(treeUri)
         var hitFileLimit = false
         var hitDepthLimit = false
         try {
             val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
-            val flags = collectAudioFromFolder(treeUri, rootDocId, results, depth = 0)
+            val flags = collectAudioEntriesFromFolder(treeUri, rootDocId, results, depth = 0)
             hitFileLimit = flags.first
             hitDepthLimit = flags.second
         } catch (_: Exception) {
             // Ignore inaccessible folders gracefully
         }
-        FolderScanResult(
-            uris = results,
+        AudioFolderScanResult(
+            entries = results,
+            folderLabel = folderLabel,
             hitFileLimit = hitFileLimit,
             hitDepthLimit = hitDepthLimit
         )
     }
 
-    private fun collectAudioFromFolder(
+    private fun collectAudioEntriesFromFolder(
         treeUri: Uri,
         documentId: String,
-        out: MutableList<Uri>,
+        out: MutableList<SafAudioEntry>,
         depth: Int
     ): Pair<Boolean, Boolean> {
         if (out.size >= MAX_FOLDER_FILES) return true to false
@@ -383,7 +412,9 @@ class LocalMediaScanner(private val context: Context) {
         val projection = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_MIME_TYPE,
-            DocumentsContract.Document.COLUMN_DISPLAY_NAME
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED
         )
         context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
             while (cursor.moveToNext()) {
@@ -394,16 +425,34 @@ class LocalMediaScanner(private val context: Context) {
                 val childId = cursor.getString(0) ?: continue
                 val mime = cursor.getString(1).orEmpty()
                 val name = cursor.getString(2).orEmpty().lowercase()
+                val sizeBytes = if (!cursor.isNull(3)) cursor.getLong(3).coerceAtLeast(0L) else 0L
+                val lastMod = if (!cursor.isNull(4)) cursor.getLong(4).coerceAtLeast(0L) else 0L
                 if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                    val sub = collectAudioFromFolder(treeUri, childId, out, depth + 1)
+                    val sub = collectAudioEntriesFromFolder(treeUri, childId, out, depth + 1)
                     hitFile = hitFile || sub.first
                     hitDepth = hitDepth || sub.second
                 } else if (mime.startsWith("audio/") || AUDIO_EXTENSIONS.any { name.endsWith(it) }) {
-                    out.add(DocumentsContract.buildDocumentUriUsingTree(treeUri, childId))
+                    out.add(
+                        SafAudioEntry(
+                            uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId),
+                            sizeBytes = sizeBytes,
+                            lastModifiedMs = lastMod,
+                            mimeType = mime.ifBlank { "audio/*" }
+                        )
+                    )
                 }
             }
         }
         return hitFile to hitDepth
+    }
+
+    suspend fun scanDocumentTreeForAudio(treeUri: Uri): FolderScanResult = withContext(Dispatchers.IO) {
+        val result = scanDocumentTreeForAudioEntries(treeUri)
+        FolderScanResult(
+            uris = result.entries.map { it.uri },
+            hitFileLimit = result.hitFileLimit,
+            hitDepthLimit = result.hitDepthLimit
+        )
     }
 
     fun resolveTreeDisplayName(treeUri: Uri): String {

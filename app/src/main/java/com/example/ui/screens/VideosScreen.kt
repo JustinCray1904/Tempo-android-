@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
@@ -54,8 +55,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -90,22 +89,24 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.VideoItem
 import com.example.data.model.VideoPlaylistSummary
+import com.example.data.model.VideoSortOrder
 import com.example.data.model.VideoSubTab
 import com.example.data.model.formatDuration
 import com.example.data.model.formatFileSize
+import com.example.util.FuzzySearch
 import com.example.ui.components.SearchableMultiPickerSheet
 import com.example.ui.components.SelectableMediaRow
 import com.example.ui.components.SlidingCapsuleControl
 import com.example.ui.components.TempoBreathingEmptyEmblem
 import com.example.ui.motion.tempoPressScale
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import com.example.ui.theme.LocalTempoPalette
 import com.example.ui.theme.MonoBadgeStyle
-
-private enum class VideoSortMode(val label: String) {
-    NEWEST("Newest"),
-    NAME("Name"),
-    DURATION("Duration")
-}
 
 @Composable
 fun VideosScreen(
@@ -114,6 +115,10 @@ fun VideosScreen(
     videoPlaylists: List<VideoPlaylistSummary>,
     bottomContentPadding: Dp,
     isPartialVideoPermission: Boolean = false,
+    isLibraryLoaded: Boolean = true,
+    videosScrollIndex: Int = 0,
+    videosScrollOffset: Int = 0,
+    onSaveVideosScroll: (Int, Int) -> Unit = { _, _ -> },
     onSelectSubTab: (VideoSubTab) -> Unit,
     onPickVideoFolder: () -> Unit,
     onPickVideosPhotoPicker: () -> Unit,
@@ -130,7 +135,7 @@ fun VideosScreen(
 ) {
     val palette = LocalTempoPalette.current
     var searchQuery by remember { mutableStateOf("") }
-    var sortMode by remember { mutableStateOf(VideoSortMode.NEWEST) }
+    var sortMode by remember { mutableStateOf(VideoSortOrder.DATE_DESC) }
     var searchOpen by remember { mutableStateOf(false) }
     var addMenuOpen by remember { mutableStateOf(false) }
 
@@ -145,14 +150,30 @@ fun VideosScreen(
     var pickerForPlaylist by remember { mutableStateOf<VideoPlaylistSummary?>(null) }
 
     val sortedVideos = remember(videos, searchQuery, sortMode) {
-        val q = searchQuery.trim().lowercase()
-        val matched = if (q.isEmpty()) videos else videos.filter {
-            it.title.lowercase().contains(q) || it.folderName.lowercase().contains(q)
+        val q = searchQuery.trim()
+        val matched = if (q.isEmpty()) {
+            videos
+        } else {
+            videos.mapNotNull { video ->
+                val best = maxOf(
+                    FuzzySearch.score(q, video.title),
+                    FuzzySearch.score(q, video.folderName)
+                )
+                if (best > 0) video to best else null
+            }
+                .sortedByDescending { it.second }
+                .map { it.first }
         }
-        when (sortMode) {
-            VideoSortMode.NEWEST -> matched.sortedByDescending { it.addedAt }
-            VideoSortMode.NAME -> matched.sortedBy { it.title.lowercase() }
-            VideoSortMode.DURATION -> matched.sortedByDescending { it.durationMs }
+        if (q.isNotEmpty()) {
+            matched
+        } else {
+            when (sortMode) {
+                VideoSortOrder.NAME_ASC -> matched.sortedBy { it.title.lowercase() }
+                VideoSortOrder.DATE_DESC -> matched.sortedByDescending { it.addedAt }
+                VideoSortOrder.DURATION_DESC -> matched.sortedByDescending { it.durationMs }
+                VideoSortOrder.DURATION_ASC -> matched.sortedBy { it.durationMs }
+                VideoSortOrder.SIZE_DESC -> matched.sortedByDescending { it.sizeBytes }
+            }
         }
     }
 
@@ -346,7 +367,21 @@ fun VideosScreen(
             }
         }
 
-        if (videos.isEmpty() && videoPlaylists.isEmpty()) {
+        if (!isLibraryLoaded && videos.isEmpty() && videoPlaylists.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(bottom = bottomContentPadding),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(
+                    color = palette.secondary,
+                    strokeWidth = 2.5.dp,
+                    modifier = Modifier.size(30.dp)
+                )
+            }
+        } else if (videos.isEmpty() && videoPlaylists.isEmpty()) {
             VideosEmptyState(
                 bottomContentPadding = bottomContentPadding,
                 onScanVideos = onScanVideos,
@@ -388,6 +423,9 @@ fun VideosScreen(
                             sortMode = sortMode,
                             onChangeSortMode = { sortMode = it },
                             bottomContentPadding = bottomContentPadding,
+                            initialScrollIndex = videosScrollIndex,
+                            initialScrollOffset = videosScrollOffset,
+                            onSaveScroll = onSaveVideosScroll,
                             onOpenFolder = { openedFolderName = it },
                             onCloseFolder = { openedFolderName = null },
                             onLoadThumbnailUri = onLoadThumbnailUri,
@@ -621,9 +659,12 @@ fun VideosScreen(
 private fun VideosFolderOrGridPage(
     videos: List<VideoItem>,
     openedFolderName: String?,
-    sortMode: VideoSortMode,
-    onChangeSortMode: (VideoSortMode) -> Unit,
+    sortMode: VideoSortOrder,
+    onChangeSortMode: (VideoSortOrder) -> Unit,
     bottomContentPadding: Dp,
+    initialScrollIndex: Int = 0,
+    initialScrollOffset: Int = 0,
+    onSaveScroll: (Int, Int) -> Unit = { _, _ -> },
     onOpenFolder: (String) -> Unit,
     onCloseFolder: () -> Unit,
     onLoadThumbnailUri: suspend (String) -> String?,
@@ -714,10 +755,26 @@ private fun VideosFolderOrGridPage(
         }
 
         Column(modifier = Modifier.fillMaxSize()) {
-            SortChipsRow(sortMode = sortMode, onChangeSortMode = onChangeSortMode)
+            VideoSortControlRow(
+                countLabel = "${videos.size} ${if (videos.size == 1) "video" else "videos"}",
+                sortMode = sortMode,
+                onChangeSortMode = onChangeSortMode
+            )
             BoxWithConstraints(modifier = Modifier.weight(1f)) {
                 val columns = if (maxWidth < 600.dp) GridCells.Fixed(2) else GridCells.Adaptive(minSize = 190.dp)
+                val gridState = rememberLazyGridState(
+                    initialFirstVisibleItemIndex = initialScrollIndex,
+                    initialFirstVisibleItemScrollOffset = initialScrollOffset
+                )
+                @OptIn(FlowPreview::class)
+                LaunchedEffect(gridState) {
+                    snapshotFlow { gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset }
+                        .distinctUntilChanged()
+                        .debounce(300L)
+                        .collect { (idx, off) -> onSaveScroll(idx, off) }
+                }
                 LazyVerticalGrid(
+                    state = gridState,
                     columns = columns,
                     contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = bottomContentPadding),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -764,8 +821,8 @@ private sealed interface VlcGridEntry {
 @Composable
 private fun ShortsGridPage(
     shorts: List<VideoItem>,
-    sortMode: VideoSortMode,
-    onChangeSortMode: (VideoSortMode) -> Unit,
+    sortMode: VideoSortOrder,
+    onChangeSortMode: (VideoSortOrder) -> Unit,
     bottomContentPadding: Dp,
     onLoadThumbnailUri: suspend (String) -> String?,
     onPlayVideo: (VideoItem, Boolean) -> Unit,
@@ -802,7 +859,11 @@ private fun ShortsGridPage(
         }
     } else {
         Column(modifier = Modifier.fillMaxSize()) {
-            SortChipsRow(sortMode = sortMode, onChangeSortMode = onChangeSortMode)
+            VideoSortControlRow(
+                countLabel = "${shorts.size} ${if (shorts.size == 1) "short" else "shorts"}",
+                sortMode = sortMode,
+                onChangeSortMode = onChangeSortMode
+            )
             VideoTwoColumnGrid(
                 videos = shorts,
                 bottomContentPadding = bottomContentPadding,
@@ -1346,39 +1407,90 @@ private fun MosaicCell(
 }
 
 @Composable
-private fun SortChipsRow(
-    sortMode: VideoSortMode,
-    onChangeSortMode: (VideoSortMode) -> Unit
+private fun VideoSortControlRow(
+    countLabel: String,
+    sortMode: VideoSortOrder,
+    onChangeSortMode: (VideoSortOrder) -> Unit
 ) {
     val palette = LocalTempoPalette.current
+    var menuOpen by remember { mutableStateOf(false) }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        VideoSortMode.entries.forEach { mode ->
-            val selected = sortMode == mode
-            FilterChip(
-                selected = selected,
-                onClick = { onChangeSortMode(mode) },
-                label = { Text(mode.label, style = MaterialTheme.typography.labelMedium) },
+        Text(
+            text = countLabel,
+            style = MaterialTheme.typography.labelMedium,
+            color = palette.inkMuted
+        )
+
+        Box {
+            Surface(
+                onClick = { menuOpen = true },
                 shape = RoundedCornerShape(999.dp),
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = palette.secondaryContainer,
-                    selectedLabelColor = palette.secondary,
-                    containerColor = palette.surface,
-                    labelColor = palette.inkSecondary
-                ),
-                border = FilterChipDefaults.filterChipBorder(
-                    enabled = true,
-                    selected = selected,
-                    borderColor = palette.border,
-                    selectedBorderColor = palette.secondary.copy(alpha = 0.5f)
-                ),
-                modifier = Modifier.testTag("video_sort_${mode.name.lowercase()}")
-            )
+                color = palette.surface,
+                border = BorderStroke(1.dp, palette.border),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("video_sort_button")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Sort,
+                        contentDescription = "Sort videos",
+                        tint = palette.secondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = sortMode.label,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = palette.inkPrimary,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            DropdownMenu(
+                expanded = menuOpen,
+                onDismissRequest = { menuOpen = false },
+                containerColor = palette.sheetSurface
+            ) {
+                VideoSortOrder.entries.forEach { mode ->
+                    val selected = mode == sortMode
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = mode.label,
+                                color = if (selected) palette.secondary else palette.inkPrimary,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                            )
+                        },
+                        trailingIcon = {
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "Selected",
+                                    tint = palette.secondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        },
+                        onClick = {
+                            menuOpen = false
+                            onChangeSortMode(mode)
+                        },
+                        modifier = Modifier.testTag("video_sort_${mode.name.lowercase()}")
+                    )
+                }
+            }
         }
     }
 }

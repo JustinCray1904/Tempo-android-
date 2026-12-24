@@ -8,14 +8,14 @@ import androidx.compose.ui.graphics.lerp
 import com.example.data.model.TempoAccentColor
 import com.example.data.model.TempoThemeMode
 
-// Obsidian Studio Dark Base Tokens
-val ObsidianVoid = Color(0xFF0A0A0D)
-val ObsidianSurface = Color(0xFF14141A)
-val ObsidianSurfaceRaised = Color(0xFF1D1D26)
-val ObsidianSurfaceHigh = Color(0xFF252531)
-val ObsidianBorder = Color(0xFF2A2A36)
-val ObsidianBorderSubtle = Color(0xFF1E1E28)
-val ObsidianGlass = Color(0xF015151D)
+// Obsidian Studio Dark Base Tokens (True OLED Pitch Black)
+val ObsidianVoid = Color(0xFF000000)
+val ObsidianSurface = Color(0xFF111116)
+val ObsidianSurfaceRaised = Color(0xFF191920)
+val ObsidianSurfaceHigh = Color(0xFF22222C)
+val ObsidianBorder = Color(0xFF262632)
+val ObsidianBorderSubtle = Color(0xFF1A1A22)
+val ObsidianGlass = Color(0xF0101014)
 
 // Warm Amber Gold Accent (Tempo Brand default)
 val AmberPrimary = Color(0xFFF5A623)

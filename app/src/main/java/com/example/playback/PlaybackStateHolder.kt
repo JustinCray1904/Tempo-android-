@@ -50,6 +50,9 @@ object PlaybackEngineBridge {
     private val _audioEnergy = MutableStateFlow(0f)
     val audioEnergy: StateFlow<Float> = _audioEnergy.asStateFlow()
 
+    private val _visualizerBands = MutableStateFlow(FloatArray(TempoDspMath.SimpleFftBars.BAND_COUNT))
+    val visualizerBands: StateFlow<FloatArray> = _visualizerBands.asStateFlow()
+
     private val _crossfadeProgress = MutableStateFlow(0f)
     val crossfadeProgress: StateFlow<Float> = _crossfadeProgress.asStateFlow()
 
@@ -101,6 +104,10 @@ object PlaybackEngineBridge {
         _audioEnergy.value = next
     }
 
+    internal fun updateVisualizerBands(bands: FloatArray) {
+        _visualizerBands.value = bands
+    }
+
     internal fun updateCrossfadeProgress(progress: Float) {
         _crossfadeProgress.value = progress.coerceIn(0f, 1f)
     }
@@ -125,6 +132,7 @@ object PlaybackEngineBridge {
         } else {
             _positionMs.value = 0L
             _audioEnergy.value = 0f
+            _visualizerBands.value = FloatArray(TempoDspMath.SimpleFftBars.BAND_COUNT)
             _crossfadeProgress.value = 0f
             _state.value = PlaybackSnapshot()
         }
@@ -224,6 +232,9 @@ object PlaybackEngineBridge {
 
     @Volatile
     var loudnessNormalizationEnabled: Boolean = true
+
+    @Volatile
+    var trueShuffleEnabled: Boolean = true
 
     fun refreshActiveVolume() {
         serviceInstance?.refreshActiveVolume()

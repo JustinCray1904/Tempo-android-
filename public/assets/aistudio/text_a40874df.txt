@@ -1,0 +1,56 @@
+You are auditing an existing offline Android music player called "Tempo" (Kotlin, Jetpack Compose, Media3 ExoPlayer, Room, DataStore).
+Do NOT suggest or add any Vault / Anonymous Mode features. Do NOT rewrite working code unnecessarily—focus strictly on verifying, identifying bugs/gaps, and producing an actionable fix list with exact file names, line numbers, and minimal drop-in patches.
+
+Audit the entire codebase against every requirement below and output a concise status table (PASS / PARTIAL / MISSING / BUG) followed by exact findings and fixes:
+
+### 1. Core Algorithm Wiring & DSP Audit
+- **True Shuffle wiring**: Verify whether `PlaybackQueueCoordinator.setQueue(...)` and `setShuffleEnabled(true)` use `SmartQueueEngine.trueShuffle(...)` (with artist cooldown) when `PlaybackEngineBridge.trueShuffleEnabled` is true, rather than falling back to plain Kotlin `.shuffled(random)`. Verify `trueShuffleEnabled` is synced from `PreferencesRepository` on startup and toggle.
+- **Empty harmonic profile fallback (`SmartQueueEngine.kt`)**: Verify `buildDjFlowResult()` and `buildVibeRadioQueue()` check `profiles[hash]?.takeIf { it.hasKnownData }` before falling back to `estimateHarmonicProfile(...)` so cleaned titles are still re-parsed when a saved `AudioAnalysisEntry` has null `bpm` and `camelotKey`.
+- **Full Loudness Normalization**: Check whether `AudioContextIntelligence.dbToLinearGain()` and `TempoPlaybackService.trackGainMultiplier()` still clamp gain to `0.5f..1.0f` (cut-only). Verify whether quiet-track gain boost (e.g. `0.5f..2.0f` / `-6 dB..+6 dB`) is applied inside `TempoEffectsAudioProcessor` BEFORE the soft-knee limiter (`TempoDspMath.softLimit`), while ExoPlayer's `player.volume` handles only `sleepGainMultiplier * duckGainMultiplier`.
+- **Vibe Graph & Learning**: Verify `TempoPlaybackService` records `A -> B` transitions via `reportTransition()`, `SmartStatsEngine` distinguishes early skips (<15%), outro skips (85–96%), and completions (>=75%), and check whether `buildVibeRadioQueue` factors in `totalScore` / `earlySkips` or still allows heavily skipped tracks.
+
+### 2. Cold-Start Flash & Folder-Scoped Delta Indexing (Match Tempo PC)
+- **Eliminate "Your offline library is ready" cold-start flash**: Verify `TempoViewModel` exposes `isLibraryLoaded: StateFlow<Boolean>` initialized to `false`, flipped to `true` only after Room's FIRST emission arrives (`cachedDeviceAudioTracks` + `importedAudioTracks`). Verify `MusicScreen` (and `VideosScreen`) never render the empty-state onboarding screen while `!isLibraryLoaded`.
+- **Audio folder watchlist (`savedAudioTreeUris`)**: Verify `PreferencesRepository.kt` persists `savedAudioTreeUris: Set<String>` (mirroring `savedVideoTreeUris`) with add/remove setters and Settings UI.
+- **Quiet delta sync for audio & video**: Verify `ImportedAudioEntity` (and Room migration) stores `sizeBytes`, `lastModifiedMs`, and `sourceTreeUri`. Confirm startups emit cached Room rows immediately and run a quiet background delta sync comparing `(uri, sizeBytes, lastModifiedMs)`—skipping unchanged files, removing deleted/missing entries, and extracting metadata ONLY for new/modified files.
+- **Indexed search**: Verify music and video search strictly query the cached in-memory `StateFlow` / Room index (`stackedLibrary` / `videos`) and NEVER trigger `MediaStore` or SAF folder scans.
+
+### 3. Live Earbuds & Wired Earphones Detection + Animations
+- Verify `AudioRouteMonitor` uses `AudioManager.registerAudioDeviceCallback(...)` to detect live connect/disconnect events for Bluetooth (`A2DP`, `SCO`, `BLE_HEADSET`, `BLE_SPEAKER`) and Wired (`WIRED_HEADPHONES`, `WIRED_HEADSET`, `USB_HEADSET`).
+- Verify `AudioRouteEvent` (`Connected` / `Disconnected`) auto-dismisses after ~2.6 seconds.
+- Verify the root-level `AudioRouteOverlay` sits above all screens:
+  - **Connected**: Spring-animated centered popup card with device name & icon.
+  - **Disconnected**: Top Dynamic Island-style pill (`statusBarsPadding()`) showing `"<Device> disconnected • Paused"`.
+- Verify callbacks are properly unregistered on lifecycle teardown (no memory leaks).
+
+### 4. Persistent Scroll Position
+- Verify `LazyListState` / `LazyGridState` for Songs, Albums, Artists, and Videos are hoisted above tab switches so switching tabs preserves exact scroll position.
+- Verify scroll indices/offsets are persisted in `PreferencesRepository.kt` via debounced `snapshotFlow` (e.g. `debounce(300L)`) so positions survive app restarts.
+
+### 5. Encrypted `.tempo` Cache for Online Lyrics & Cover Art
+- Verify `AndroidManifest.xml` includes `INTERNET` and `ACCESS_NETWORK_STATE`.
+- Verify `TempoCryptoStore` uses **AES-256-GCM** backed by **Android Keystore** (`[12-byte IV][ciphertext + GCM tag]`) with no hardcoded keys.
+- Verify `TempoAssetCache` stores files keyed by `contentHash` (NOT file path/URI) using the `.tempo` extension:
+  - `filesDir/lyrics/{contentHash}.tempo`
+  - `filesDir/artwork/{contentHash}.tempo`
+- Verify decrypted cover bytes are decoded in memory for Coil (never written decrypted to disk).
+- Verify an `isOnline(context)` check (`NET_CAPABILITY_INTERNET` + `NET_CAPABILITY_VALIDATED`) gates all network calls and emits `"Not connected to the internet"` when offline.
+- Verify **LRCLIB** fetcher (`/api/get` with `User-Agent: TempoAndroid/1.0`, fallback to `/api/search`) saves both synced LRC and plain lyrics.
+- Verify **Cover Art** fallback order: Local embedded/MediaStore -> `.tempo` cache -> **iTunes Search API** (`600x600`) -> **YouTube thumbnail** (11-char ID in raw filename if present, else scrape first `videoId`, `maxresdefault.jpg` with `hqdefault.jpg` fallback, center-cropped to 1:1 square).
+- Verify per-track **Refetch / Clear** actions exist for both Lyrics and Cover, plus global **Clear fetched lyrics** / **Clear fetched covers** in Settings.
+
+### 6. First-Time-Only Prompts for Missing Cover & Missing Lyrics
+- Verify `hasSeenMissingCoverPrompt` and `hasSeenMissingLyricsPrompt` exist in `PreferencesRepository.kt`.
+- Confirm the **Missing Cover** inline banner shows ONLY once when opening a track with no cover art and `!hasSeenMissingCoverPrompt`, with **Find** (checks `isOnline`) and **X** actions.
+- Confirm the **Missing Lyrics** card shows ONLY once when opening Lyrics with no cached lyrics and `!hasSeenMissingLyricsPrompt`, with **Pick File** (`ActivityResultContracts.OpenDocument()` importing `.lrc`/`.txt` into `.tempo`) and **Search Online** (checks `isOnline` -> LRCLIB).
+
+### 7. Permission-Free Reactive Circular Audio Visualizer
+- Verify `android.media.audiofx.Visualizer` and `RECORD_AUDIO` permission are NOT used anywhere.
+- Verify `SimpleFftBars` (256-sample Hann-windowed radix-2 FFT outputting 32 smoothed frequency bands) runs in `TempoEffectsAudioProcessor.kt` in **BOTH** the fast pass-through branch (normal songs) and the DSP-active branch (Audio Mod / EQ).
+- Verify `visualizerBands: StateFlow<FloatArray>` is emitted on `PlaybackEngineBridge` without blocking or allocating excessively on the audio thread.
+- Verify `CircularCoverVisualizer` wraps the circular cover art cleanly, obeys `liveVisualizerEnabled` and `visualizerStrength`, and stops animating when paused.
+
+### Output Format
+1. **Audit Summary Table**: Feature | Status (`PASS` / `PARTIAL` / `MISSING` / `BUG`) | File(s) | Notes
+2. **Critical Bugs / Leaks / Race Conditions** (if any, including crossfade `SessionRoutingPlayer` churn, `AudioDeviceCallback` leaks, or main-thread I/O).
+3. **Minimal Fix Patches** for every `PARTIAL`, `MISSING`, or `BUG` item, in priority order.

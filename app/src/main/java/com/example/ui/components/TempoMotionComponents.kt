@@ -125,37 +125,29 @@ fun TempoAppBackdrop(
         return
     }
 
-    // 2. Non-Liquid-Glass themes tinted dynamically by playing song artwork colors (if any)
+    // 2. Non-Liquid-Glass themes: keep Dark mode true OLED pitch black (#000000)
     if (!palette.isLiquidGlass) {
-        if (artworkPalette == null) {
+        if (artworkPalette == null || artworkPalette.isMonochrome) {
             Box(modifier = modifier.background(palette.background))
             return
         }
-        val tintStrength = if (palette.isLight) 0.24f else 0.42f
-        val topTint = androidx.compose.ui.graphics.lerp(palette.background, artworkPalette.primary, tintStrength * 0.65f)
-        val botTint = androidx.compose.ui.graphics.lerp(palette.background, artworkPalette.secondary, tintStrength * 0.55f)
-        Box(modifier = modifier.background(Brush.verticalGradient(listOf(topTint, palette.background, botTint)))) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val w = size.width
-                val h = size.height
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        listOf(artworkPalette.primary.copy(alpha = tintStrength * 0.85f), Color.Transparent),
-                        center = Offset(w * 0.18f, h * 0.10f),
-                        radius = w * 0.90f
-                    ),
-                    center = Offset(w * 0.18f, h * 0.10f),
-                    radius = w * 0.90f
-                )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        listOf(artworkPalette.secondary.copy(alpha = tintStrength * 0.65f), Color.Transparent),
-                        center = Offset(w * 0.86f, h * 0.78f),
-                        radius = w * 0.86f
-                    ),
-                    center = Offset(w * 0.86f, h * 0.78f),
-                    radius = w * 0.86f
-                )
+        val isDark = !palette.isLight
+        val tintStrength = if (isDark) 0.10f else 0.14f
+        Box(modifier = modifier.background(palette.background)) {
+            if (!isDark || motion.enableAmbientMesh) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val w = size.width
+                    val h = size.height
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            listOf(artworkPalette.primary.copy(alpha = tintStrength), Color.Transparent),
+                            center = Offset(w * 0.22f, h * 0.08f),
+                            radius = w * 0.72f
+                        ),
+                        center = Offset(w * 0.22f, h * 0.08f),
+                        radius = w * 0.72f
+                    )
+                }
             }
         }
         return
@@ -820,11 +812,13 @@ fun TempoArtwork(
     artUri: String?,
     contentDescription: String,
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 14.dp
+    cornerRadius: Dp = 14.dp,
+    artBytes: ByteArray? = null
 ) {
     val palette = LocalTempoPalette.current
+    val model: Any? = if (artBytes != null && artBytes.isNotEmpty()) artBytes else artUri
     AsyncImage(
-        model = artUri,
+        model = model,
         contentDescription = contentDescription,
         placeholder = painterResource(R.drawable.img_default_album_1798021021370),
         error = painterResource(R.drawable.img_default_album_1798021021370),

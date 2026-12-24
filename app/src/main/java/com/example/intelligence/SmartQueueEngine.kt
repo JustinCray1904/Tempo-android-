@@ -150,14 +150,15 @@ object SmartQueueEngine {
         if (pool.size <= 1) return DjFlowResult(listOf(seed), 0, pool.size)
 
         val seedHash = hashFor(seed)
-        val seedProfile = profiles[seedHash]
+        val seedProfile = profiles[seedHash]?.takeIf { it.hasKnownData }
             ?: estimateHarmonicProfile(seedHash, seed.title, seed.durationMs, SmartMoodCategory.MUSIC)
 
         var knownCount = if (seedProfile.hasKnownData) 1 else 0
         val others = pool.filterNot { it.uri == seed.uri }
         val scoredTail = others.map { t ->
             val h = hashFor(t)
-            val p = profiles[h] ?: estimateHarmonicProfile(h, t.title, t.durationMs, SmartMoodCategory.MUSIC)
+            val p = profiles[h]?.takeIf { it.hasKnownData }
+                ?: estimateHarmonicProfile(h, t.title, t.durationMs, SmartMoodCategory.MUSIC)
             if (p.hasKnownData) knownCount++
             Triple(t, p, djCompatibilityScore(seedProfile, p))
         }
@@ -218,11 +219,12 @@ object SmartQueueEngine {
         vibeEdges: Map<String, Map<String, Int>>,
         moodByHash: Map<String, SmartMoodCategory>,
         profiles: Map<String, HarmonicProfile>,
-        hashFor: (Track) -> String
+        hashFor: (Track) -> String,
+        statsByHash: Map<String, TrackListenStats> = emptyMap()
     ): List<Track> {
         val seedHash = hashFor(seed)
         val seedMood = moodByHash[seedHash] ?: TrackMetadataIntelligence.classifyMood(seed)
-        val seedProfile = profiles[seedHash]
+        val seedProfile = profiles[seedHash]?.takeIf { it.hasKnownData }
             ?: estimateHarmonicProfile(seedHash, seed.title, seed.durationMs, seedMood)
 
         val candidates = pool.filter { it.uri != seed.uri }
@@ -234,7 +236,7 @@ object SmartQueueEngine {
             val directEdge = outgoing[candHash] ?: 0
             val reverseEdge = vibeEdges[candHash]?.get(seedHash) ?: 0
             val candMood = moodByHash[candHash] ?: TrackMetadataIntelligence.classifyMood(cand)
-            val candProfile = profiles[candHash]
+            val candProfile = profiles[candHash]?.takeIf { it.hasKnownData }
                 ?: estimateHarmonicProfile(candHash, cand.title, cand.durationMs, candMood)
 
             var score = 0f
@@ -248,6 +250,13 @@ object SmartQueueEngine {
             }
             if (seedProfile.hasKnownData && candProfile.hasKnownData) {
                 score += djCompatibilityScore(seedProfile, candProfile) * 2.2f
+            }
+            val stats = statsByHash[candHash]
+            if (stats != null) {
+                score += stats.totalScore.coerceIn(-4f, 6f) * 0.35f
+                if (stats.earlySkips > stats.completions + 1 || stats.totalScore <= -2.0f) {
+                    score -= 3.5f
+                }
             }
             score
         }

@@ -42,6 +42,14 @@ import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -50,6 +58,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -431,6 +440,7 @@ fun NowPlayingScreen(
     playback: PlaybackSnapshot,
     positionMsFlow: StateFlow<Long>,
     audioEnergyFlow: StateFlow<Float>,
+    visualizerBandsFlow: StateFlow<FloatArray>? = null,
     crossfadeProgressFlow: StateFlow<Float>,
     audioModEnabled: Boolean,
     audioModLabel: String,
@@ -450,6 +460,24 @@ fun NowPlayingScreen(
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onToggleFavorite: () -> Unit,
+    isFavorite: Boolean = track.isFavorite,
+    coverArtBytes: ByteArray? = null,
+    isCoverFetching: Boolean = false,
+    hasSeenMissingCoverPrompt: Boolean = true,
+    onFindCoverArt: () -> Unit = {},
+    onRefetchCoverArt: () -> Unit = {},
+    onClearCoverArt: () -> Unit = {},
+    onDismissMissingCoverPrompt: () -> Unit = {},
+    lyrics: com.example.data.lyrics.TrackLyrics? = null,
+    isLyricsLoading: Boolean = false,
+    showLyricsView: Boolean = false,
+    hasSeenMissingLyricsPrompt: Boolean = true,
+    onToggleLyricsView: () -> Unit = {},
+    onClearLyrics: () -> Unit = {},
+    onOpenLyricsSearch: () -> Unit = {},
+    onRetryLyricsSearch: () -> Unit = {},
+    onPickLyricsFile: () -> Unit = {},
+    onDismissMissingLyricsPrompt: () -> Unit = {},
     onOpenAudioMod: () -> Unit,
     onOpenEqualizer: () -> Unit = {},
     onOpenQueue: () -> Unit,
@@ -462,19 +490,34 @@ fun NowPlayingScreen(
     val positionMs by positionMsFlow.collectAsStateWithLifecycle()
     val audioEnergy by audioEnergyFlow.collectAsStateWithLifecycle()
     val crossfadeProgress by crossfadeProgressFlow.collectAsStateWithLifecycle()
+    val visualizerBands = if (visualizerBandsFlow != null && playback.isPlaying && motion.enableVisualizer) {
+        visualizerBandsFlow.collectAsStateWithLifecycle().value
+    } else null
+    var overflowMenuOpen by remember { mutableStateOf(false) }
 
     var artPalette by androidx.compose.runtime.remember(track.id) {
         androidx.compose.runtime.mutableStateOf(
             com.example.ui.theme.ArtworkColorExtractor.fallback(palette.primary, palette.secondary)
         )
     }
-    androidx.compose.runtime.LaunchedEffect(track.albumArtUri, palette.primary, palette.secondary) {
-        artPalette = com.example.ui.theme.ArtworkColorExtractor.extract(
-            context = context,
-            artUri = track.albumArtUri,
-            fallbackPrimary = palette.primary,
-            fallbackSecondary = palette.secondary
-        )
+    androidx.compose.runtime.LaunchedEffect(track.albumArtUri, coverArtBytes, palette.primary, palette.secondary) {
+        artPalette = if (!track.albumArtUri.isNullOrBlank()) {
+            com.example.ui.theme.ArtworkColorExtractor.extract(
+                context = context,
+                artUri = track.albumArtUri,
+                fallbackPrimary = palette.primary,
+                fallbackSecondary = palette.secondary
+            )
+        } else if (coverArtBytes != null && coverArtBytes.isNotEmpty()) {
+            com.example.ui.theme.ArtworkColorExtractor.extractFromBytes(
+                cacheKey = "tempo_cover_${track.id}",
+                bytes = coverArtBytes,
+                fallbackPrimary = palette.primary,
+                fallbackSecondary = palette.secondary
+            )
+        } else {
+            com.example.ui.theme.ArtworkColorExtractor.fallback(palette.primary, palette.secondary)
+        }
     }
     val smoothArtPrimary by animateColorAsState(targetValue = artPalette.primary, label = "art_primary")
     val smoothArtSecondary by animateColorAsState(targetValue = artPalette.secondary, label = "art_secondary")
@@ -531,7 +574,11 @@ fun NowPlayingScreen(
                                 palette.background
                             )
                         } else {
-                            listOf(smoothBgTop, smoothBgBottom, Color(0xFF0A0A10))
+                            listOf(
+                                if (artPalette.isMonochrome) Color.Black else smoothBgTop,
+                                if (artPalette.isMonochrome) Color.Black else smoothBgBottom,
+                                Color.Black
+                            )
                         }
                     )
                 )
@@ -543,7 +590,7 @@ fun NowPlayingScreen(
                 bitmap = blurred,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                alpha = if (palette.isLight) 0.34f else if (palette.isLiquidGlass) 0.72f else 0.56f,
+                alpha = if (palette.isLight) 0.34f else if (artPalette.isMonochrome) 0.25f else if (palette.isLiquidGlass) 0.72f else 0.56f,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -559,6 +606,12 @@ fun NowPlayingScreen(
                                 Color.White.copy(alpha = 0.28f),
                                 Color.White.copy(alpha = 0.42f),
                                 Color.White.copy(alpha = 0.76f)
+                            )
+                        } else if (artPalette.isMonochrome) {
+                            listOf(
+                                Color.Black.copy(alpha = 0.55f),
+                                Color.Black.copy(alpha = 0.82f),
+                                Color.Black
                             )
                         } else if (palette.isLiquidGlass) {
                             listOf(
@@ -577,13 +630,15 @@ fun NowPlayingScreen(
                 )
         )
 
-        // Stationary ambient artwork-derived color blob glowing directly behind the circular cover
-        AmbientMeshBackdrop(
-            isPlaying = playback.isPlaying,
-            primaryGlow = smoothArtPrimary,
-            secondaryGlow = if (playback.isCrossfading) palette.secondary else smoothArtSecondary,
-            modifier = Modifier.fillMaxSize()
-        )
+        // Stationary ambient artwork-derived color blob (suppressed for monochrome art)
+        if (!artPalette.isMonochrome) {
+            AmbientMeshBackdrop(
+                isPlaying = playback.isPlaying,
+                primaryGlow = smoothArtPrimary,
+                secondaryGlow = if (playback.isCrossfading) palette.secondary else smoothArtSecondary,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
         Column(
             modifier = Modifier
@@ -645,64 +700,228 @@ fun NowPlayingScreen(
                     }
                 }
 
-                AnimatedFavoriteHeartButton(
-                    isFavorite = track.isFavorite,
-                    onToggle = onToggleFavorite,
-                    activeTint = smoothArtPrimary,
-                    inactiveTint = palette.inkSecondary,
-                    iconSize = 24.dp,
-                    modifier = Modifier.testTag("now_playing_fav_button")
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onToggleLyricsView,
+                        modifier = Modifier.testTag("now_playing_lyrics_toggle_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.TextFields,
+                            contentDescription = if (showLyricsView) "Show cover" else "Show lyrics",
+                            tint = if (showLyricsView) smoothArtPrimary else palette.inkSecondary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    AnimatedFavoriteHeartButton(
+                        isFavorite = isFavorite,
+                        onToggle = onToggleFavorite,
+                        activeTint = smoothArtPrimary,
+                        inactiveTint = palette.inkSecondary,
+                        iconSize = 24.dp,
+                        modifier = Modifier.testTag("now_playing_fav_button")
+                    )
+                    Box {
+                        IconButton(
+                            onClick = { overflowMenuOpen = true },
+                            modifier = Modifier.testTag("now_playing_overflow_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = "More track options",
+                                tint = palette.inkSecondary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = overflowMenuOpen,
+                            onDismissRequest = { overflowMenuOpen = false },
+                            containerColor = palette.sheetSurface
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Refetch cover art", color = palette.inkPrimary) },
+                                leadingIcon = { Icon(Icons.Rounded.Image, null, tint = smoothArtPrimary) },
+                                onClick = {
+                                    overflowMenuOpen = false
+                                    onRefetchCoverArt()
+                                }
+                            )
+                            if (coverArtBytes != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Clear fetched cover", color = palette.inkPrimary) },
+                                    leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = palette.inkSecondary) },
+                                    onClick = {
+                                        overflowMenuOpen = false
+                                        onClearCoverArt()
+                                    }
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Refetch lyrics", color = palette.inkPrimary) },
+                                leadingIcon = { Icon(Icons.Rounded.Refresh, null, tint = smoothArtPrimary) },
+                                onClick = {
+                                    overflowMenuOpen = false
+                                    onRetryLyricsSearch()
+                                }
+                            )
+                            if (lyrics != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Clear lyrics", color = palette.inkPrimary) },
+                                    leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = palette.inkSecondary) },
+                                    onClick = {
+                                        overflowMenuOpen = false
+                                        onClearLyrics()
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             Spacer(Modifier.weight(0.5f))
 
-            // Circular Artwork with live Radial Bar Visualizer & swipe-to-skip gesture
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(1f)
-                    .pointerInput(track.id) {
-                        detectHorizontalDragGestures(
-                            onDragEnd = {
-                                when {
-                                    artSwipeX < -120f -> {
-                                        motion.tick(haptics)
-                                        onSkipNext()
-                                    }
-                                    artSwipeX > 120f -> {
-                                        motion.tick(haptics)
-                                        onSkipPrevious()
-                                    }
+            if (showLyricsView) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(10f)
+                ) {
+                    NowPlayingLyricsCard(
+                        lyrics = lyrics,
+                        isLoading = isLyricsLoading,
+                        positionMs = positionMs,
+                        accentColor = smoothArtPrimary,
+                        onSeek = onSeek,
+                        onClose = onToggleLyricsView,
+                        onClearLyrics = onClearLyrics,
+                        onOpenSearchDialog = onOpenLyricsSearch,
+                        onRetrySearch = onRetryLyricsSearch,
+                        hasSeenMissingLyricsPrompt = hasSeenMissingLyricsPrompt,
+                        onPickLyricsFile = onPickLyricsFile,
+                        onDismissMissingLyricsPrompt = onDismissMissingLyricsPrompt,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            } else {
+                // One-time inline Missing Cover banner (Find / X)
+                val showMissingCoverBanner = track.albumArtUri.isNullOrBlank() &&
+                    (coverArtBytes == null || coverArtBytes.isEmpty()) &&
+                    !hasSeenMissingCoverPrompt
+                AnimatedVisibility(
+                    visible = showMissingCoverBanner,
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = smoothArtPrimary.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, smoothArtPrimary.copy(alpha = 0.40f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp)
+                            .testTag("missing_cover_prompt_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Image,
+                                contentDescription = null,
+                                tint = smoothArtPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Missing cover art?",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.inkPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (isCoverFetching) {
+                                CircularProgressIndicator(
+                                    color = smoothArtPrimary,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                            } else {
+                                androidx.compose.material3.TextButton(
+                                    onClick = {
+                                        onDismissMissingCoverPrompt()
+                                        onFindCoverArt()
+                                    },
+                                    modifier = Modifier.testTag("missing_cover_find_button")
+                                ) {
+                                    Text("Find", color = smoothArtPrimary, fontWeight = FontWeight.SemiBold)
                                 }
-                                artSwipeX = 0f
-                            },
-                            onDragCancel = { artSwipeX = 0f },
-                            onHorizontalDrag = { _, delta ->
-                                artSwipeX = (artSwipeX + delta).coerceIn(-180f, 180f)
                             }
-                        )
+                            IconButton(
+                                onClick = onDismissMissingCoverPrompt,
+                                modifier = Modifier.testTag("missing_cover_dismiss_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Dismiss cover art prompt",
+                                    tint = palette.inkMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
                     }
-                    .graphicsLayer {
-                        translationX = animatedArtSwipeX * 0.45f
-                        rotationZ = if (motion.enableSpringPhysics) animatedArtSwipeX * 0.02f else 0f
-                        alpha = 1f - (kotlin.math.abs(animatedArtSwipeX) / 520f).coerceIn(0f, 0.35f)
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                TempoRadialArtworkVisualizer(
-                    artUri = track.albumArtUri,
-                    contentDescription = "${track.title} cover art",
-                    isPlaying = playback.isPlaying,
-                    audioEnergy = audioEnergy,
-                    audioModEnabled = audioModEnabled,
-                    isCrossfading = playback.isCrossfading,
-                    visualizerStrength = visualizerStrength,
-                    artworkPrimary = smoothArtPrimary,
-                    artworkSecondary = smoothArtSecondary,
-                    artworkShadow = smoothArtShadow,
-                    modifier = Modifier.fillMaxSize()
-                )
+                }
+
+                // Circular Artwork with live FFT Radial Bar Visualizer & swipe-to-skip gesture
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(1f)
+                        .pointerInput(track.id) {
+                            detectHorizontalDragGestures(
+                                onDragEnd = {
+                                    when {
+                                        artSwipeX < -120f -> {
+                                            motion.tick(haptics)
+                                            onSkipNext()
+                                        }
+                                        artSwipeX > 120f -> {
+                                            motion.tick(haptics)
+                                            onSkipPrevious()
+                                        }
+                                    }
+                                    artSwipeX = 0f
+                                },
+                                onDragCancel = { artSwipeX = 0f },
+                                onHorizontalDrag = { _, delta ->
+                                    artSwipeX = (artSwipeX + delta).coerceIn(-180f, 180f)
+                                }
+                            )
+                        }
+                        .graphicsLayer {
+                            translationX = animatedArtSwipeX * 0.45f
+                            rotationZ = if (motion.enableSpringPhysics) animatedArtSwipeX * 0.02f else 0f
+                            alpha = 1f - (kotlin.math.abs(animatedArtSwipeX) / 520f).coerceIn(0f, 0.35f)
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    TempoRadialArtworkVisualizer(
+                        artUri = track.albumArtUri,
+                        contentDescription = "${track.title} cover art",
+                        isPlaying = playback.isPlaying,
+                        audioEnergy = audioEnergy,
+                        audioModEnabled = audioModEnabled,
+                        isCrossfading = playback.isCrossfading,
+                        visualizerStrength = visualizerStrength,
+                        visualizerBands = visualizerBands,
+                        artworkPrimary = smoothArtPrimary,
+                        artworkSecondary = smoothArtSecondary,
+                        artworkShadow = smoothArtShadow,
+                        coverArtBytes = coverArtBytes,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
 
             Spacer(Modifier.weight(0.6f))

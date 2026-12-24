@@ -116,8 +116,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.local.AppPreferences
 import com.example.data.model.MainTab
 import com.example.data.model.TempoThemeMode
+import com.example.playback.AudioRouteMonitor
 import com.example.playback.PlaybackEngineBridge
 import com.example.ui.TempoViewModel
+import com.example.ui.components.AudioRouteOverlay
 import com.example.ui.components.EqualizerSheet
 import com.example.ui.components.TempoAppBackdrop
 import com.example.ui.motion.LocalMotionConfig
@@ -194,7 +196,9 @@ private fun TempoApp(
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val videos by viewModel.videos.collectAsStateWithLifecycle()
     val videoPlaylists by viewModel.videoPlaylists.collectAsStateWithLifecycle()
+    val savedAudioFolders by viewModel.savedAudioFolders.collectAsStateWithLifecycle()
     val savedVideoFolders by viewModel.savedVideoFolders.collectAsStateWithLifecycle()
+    val isLibraryLoaded by viewModel.isLibraryLoaded.collectAsStateWithLifecycle()
     val playback by viewModel.playback.collectAsStateWithLifecycle()
     val videoSnapshot by viewModel.videoSnapshot.collectAsStateWithLifecycle()
     val videoExpanded by viewModel.videoExpanded.collectAsStateWithLifecycle()
@@ -218,6 +222,28 @@ private fun TempoApp(
     val dismissedContextPresetId by viewModel.dismissedContextPresetId.collectAsStateWithLifecycle()
     val pendingImportOverwrite by viewModel.pendingImportOverwrite.collectAsStateWithLifecycle()
     val partialVideoPermission by viewModel.partialVideoPermission.collectAsStateWithLifecycle()
+    val currentLyrics by viewModel.currentLyrics.collectAsStateWithLifecycle()
+    val isLyricsLoading by viewModel.isLyricsLoading.collectAsStateWithLifecycle()
+    val currentCoverBytes by viewModel.currentCoverBytes.collectAsStateWithLifecycle()
+    val isCoverFetching by viewModel.isCoverFetching.collectAsStateWithLifecycle()
+    val showLyricsView by viewModel.showLyricsView.collectAsStateWithLifecycle()
+    val showLyricsSearchDialog by viewModel.showLyricsSearchDialog.collectAsStateWithLifecycle()
+    val audioSortOrder by viewModel.audioSortOrder.collectAsStateWithLifecycle()
+    val favorites by viewModel.favorites.collectAsStateWithLifecycle()
+
+    // Live audio route monitor (Bluetooth / Wired / USB) with 400ms debounce and clean teardown
+    val audioRouteMonitor = remember(context) {
+        AudioRouteMonitor(
+            context = context,
+            isPlaybackActiveProvider = { PlaybackEngineBridge.state.value.isPlaying },
+            onAutoPause = { PlaybackEngineBridge.togglePlayPause() }
+        )
+    }
+    DisposableEffect(audioRouteMonitor) {
+        audioRouteMonitor.start()
+        onDispose { audioRouteMonitor.stop() }
+    }
+    val audioRouteEvent by audioRouteMonitor.currentEvent.collectAsStateWithLifecycle()
 
     val activeVideo = videoSnapshot.activeVideo
     val currentInPip by rememberUpdatedState(inPipMode)
@@ -365,6 +391,12 @@ private fun TempoApp(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) viewModel.importTempModFromUri(uri)
+    }
+
+    val importLyricsFileLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) viewModel.importLyricsFromUri(uri)
     }
 
     val requestAudioScan: () -> Unit = {
@@ -557,14 +589,26 @@ private fun TempoApp(
                                     currentTrackUri = playback.currentTrack?.uri,
                                     isPlaying = playback.isPlaying,
                                     isScanning = isScanning,
+                                    isLibraryLoaded = isLibraryLoaded,
                                     searchQuery = searchQuery,
                                     audioModActive = audioModState.params.enabled,
                                     bottomContentPadding = listBottomPadding,
                                     selectedMood = selectedMood,
+                                    sortOrder = audioSortOrder,
                                     mostPlayed = mostPlayed,
                                     forgottenGems = forgottenGems,
+                                    songsScrollIndex = prefs.songsScrollIndex,
+                                    songsScrollOffset = prefs.songsScrollOffset,
+                                    albumsScrollIndex = prefs.albumsScrollIndex,
+                                    albumsScrollOffset = prefs.albumsScrollOffset,
+                                    artistsScrollIndex = prefs.artistsScrollIndex,
+                                    artistsScrollOffset = prefs.artistsScrollOffset,
+                                    onSaveSongsScroll = viewModel::saveSongsScroll,
+                                    onSaveAlbumsScroll = viewModel::saveAlbumsScroll,
+                                    onSaveArtistsScroll = viewModel::saveArtistsScroll,
                                     onSelectSubTab = viewModel::selectMusicSubTab,
                                     onSelectMood = viewModel::selectMoodFilter,
+                                    onSelectSortOrder = viewModel::setAudioSortOrder,
                                     onSearchChange = viewModel::updateSearchQuery,
                                     onScanMusic = requestAudioScan,
                                     onImportFiles = { importAudioFilesLauncher.launch(arrayOf("audio/*")) },
@@ -610,6 +654,10 @@ private fun TempoApp(
                                     videoPlaylists = videoPlaylists,
                                     bottomContentPadding = listBottomPadding,
                                     isPartialVideoPermission = partialVideoPermission,
+                                    isLibraryLoaded = isLibraryLoaded,
+                                    videosScrollIndex = prefs.videosScrollIndex,
+                                    videosScrollOffset = prefs.videosScrollOffset,
+                                    onSaveVideosScroll = viewModel::saveVideosScroll,
                                     onSelectSubTab = viewModel::selectVideoSubTab,
                                     onPickVideoFolder = { importVideoFolderLauncher.launch(null) },
                                     onPickVideosPhotoPicker = {
@@ -652,6 +700,7 @@ private fun TempoApp(
                                     bottomContentPadding = listBottomPadding,
                                     equalizer = prefs.equalizer,
                                     visualizerStrength = prefs.visualizerStrength,
+                                    savedAudioFolders = savedAudioFolders,
                                     savedVideoFolders = savedVideoFolders,
                                     onSetThemeMode = viewModel::setThemeMode,
                                     onSetAccentColor = viewModel::setAccentColor,
@@ -669,6 +718,7 @@ private fun TempoApp(
                                     onOpenEqualizer = { viewModel.setShowEqualizerSheet(true) },
                                     onRescanMusic = requestAudioScan,
                                     onImportMusicFolder = { importAudioFolderLauncher.launch(null) },
+                                    onRemoveAudioFolder = viewModel::removeSavedAudioFolder,
                                     onImportMusicFiles = { importAudioFilesLauncher.launch(arrayOf("audio/*")) },
                                     onAddVideoFolder = { importVideoFolderLauncher.launch(null) },
                                     onRemoveVideoFolder = viewModel::removeSavedVideoFolder,
@@ -678,6 +728,8 @@ private fun TempoApp(
                                         )
                                     },
                                     onClearCache = viewModel::clearCache,
+                                    onClearFetchedLyrics = viewModel::clearAllFetchedLyrics,
+                                    onClearFetchedCovers = viewModel::clearAllFetchedCovers,
                                     onReplayTutorial = viewModel::replayTutorial,
                                     onSetLoudnessNormalization = viewModel::setLoudnessNormalization,
                                     onSetContextAwareAudioMod = viewModel::setContextAwareAudioMod,
@@ -811,6 +863,7 @@ private fun TempoApp(
                         playback = playback,
                         positionMsFlow = viewModel.positionMs,
                         audioEnergyFlow = viewModel.audioEnergy,
+                        visualizerBandsFlow = viewModel.visualizerBands,
                         crossfadeProgressFlow = viewModel.crossfadeProgress,
                         audioModEnabled = audioModState.params.enabled,
                         audioModLabel = audioModState.activePresetName,
@@ -830,6 +883,32 @@ private fun TempoApp(
                         onToggleShuffle = viewModel::toggleShuffle,
                         onCycleRepeat = viewModel::cycleRepeatMode,
                         onToggleFavorite = { viewModel.toggleFavorite(track) },
+                        isFavorite = favorites.contains(track.uri),
+                        coverArtBytes = currentCoverBytes,
+                        isCoverFetching = isCoverFetching,
+                        hasSeenMissingCoverPrompt = prefs.hasSeenMissingCoverPrompt,
+                        onFindCoverArt = { viewModel.fetchCoverArtForCurrentTrack(forceRefresh = false) },
+                        onRefetchCoverArt = { viewModel.fetchCoverArtForCurrentTrack(forceRefresh = true) },
+                        onClearCoverArt = viewModel::clearCoverArtForCurrentTrack,
+                        onDismissMissingCoverPrompt = viewModel::markSeenMissingCoverPrompt,
+                        lyrics = currentLyrics,
+                        isLyricsLoading = isLyricsLoading,
+                        showLyricsView = showLyricsView,
+                        hasSeenMissingLyricsPrompt = prefs.hasSeenMissingLyricsPrompt,
+                        onToggleLyricsView = viewModel::toggleLyricsView,
+                        onClearLyrics = viewModel::clearCurrentLyrics,
+                        onOpenLyricsSearch = { viewModel.setShowLyricsSearchDialog(true) },
+                        onRetryLyricsSearch = {
+                            viewModel.loadLyricsForTrack(
+                                track = track,
+                                forceRefresh = true,
+                                allowNetwork = true
+                            )
+                        },
+                        onPickLyricsFile = {
+                            importLyricsFileLauncher.launch(arrayOf("text/plain", "application/octet-stream", "*/*"))
+                        },
+                        onDismissMissingLyricsPrompt = viewModel::markSeenMissingLyricsPrompt,
                         onOpenAudioMod = { viewModel.setShowAudioModSheet(true) },
                         onOpenEqualizer = { viewModel.setShowEqualizerSheet(true) },
                         onOpenQueue = { viewModel.setShowQueueSheet(true) },
@@ -972,6 +1051,31 @@ private fun TempoApp(
                     onApply = { finalBlur -> viewModel.confirmCustomBgPreview(previewUri, finalBlur) }
                 )
             }
+
+            // Lyrics Search / Retry Query Dialog
+            if (showLyricsSearchDialog && playback.currentTrack != null) {
+                val currentTrack = playback.currentTrack!!
+                com.example.ui.screens.LyricsSearchDialog(
+                    initialTitle = currentTrack.title,
+                    initialArtist = currentTrack.artist,
+                    onDismiss = { viewModel.setShowLyricsSearchDialog(false) },
+                    onConfirm = { artist, title ->
+                        viewModel.loadLyricsForTrack(
+                            track = currentTrack,
+                            forceRefresh = true,
+                            allowNetwork = true,
+                            overrideArtist = artist,
+                            overrideTitle = title
+                        )
+                    }
+                )
+            }
+
+            // Root-level live Audio Route overlay (Connected card / Disconnected Dynamic Island pill)
+            AudioRouteOverlay(
+                event = audioRouteEvent,
+                onDismiss = audioRouteMonitor::dismiss
+            )
 
             // .tempmod Import Overwrite Confirmation
             pendingImportOverwrite?.let { pending ->

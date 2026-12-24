@@ -204,4 +204,154 @@ object TempoDspMath {
             return y
         }
     }
+
+    /**
+     * Zero-allocation 256-sample Hann-windowed radix-2 FFT producing 32 perceptually
+     * smoothed frequency bands (0f..1f). Emits at most once per [hopCount] samples
+     * (~30–40 fps at 44.1 / 48 kHz) so UI composition stays lightweight on Android 9+.
+     */
+    class SimpleFftBars(
+        private val hopCount: Int = DEFAULT_HOP_COUNT
+    ) {
+        private val ring = FloatArray(FFT_SIZE)
+        private val hann = FloatArray(FFT_SIZE) { i ->
+            (0.5 * (1.0 - cos(2.0 * PI * i / (FFT_SIZE - 1)))).toFloat()
+        }
+        private val real = FloatArray(FFT_SIZE)
+        private val imag = FloatArray(FFT_SIZE)
+        private val smoothed = FloatArray(BAND_COUNT)
+        private val bandEdges = IntArray(BAND_COUNT + 1).apply {
+            val halfBins = FFT_SIZE / 2
+            this[0] = 1
+            for (b in 1..BAND_COUNT) {
+                val frac = b.toDouble() / BAND_COUNT.toDouble()
+                val bin = (1.0 * (halfBins.toDouble() / 1.0).pow(frac)).toInt().coerceIn(this[b - 1] + 1, halfBins)
+                this[b] = bin
+            }
+            // Clamp monotonically so every band maps to at least one FFT bin
+            for (b in 1..BAND_COUNT) {
+                if (this[b] <= this[b - 1]) this[b] = (this[b - 1] + 1).coerceAtMost(halfBins)
+            }
+            this[BAND_COUNT] = halfBins
+        }
+
+        private var writePos = 0
+        private var samplesSinceEmit = 0
+
+        fun reset() {
+            ring.fill(0f)
+            real.fill(0f)
+            imag.fill(0f)
+            smoothed.fill(0f)
+            writePos = 0
+            samplesSinceEmit = 0
+        }
+
+        /**
+         * Feeds one mono PCM sample in -1f..1f. Invokes [onBandsReady] with a fresh
+         * 32-float snapshot strictly once per [hopCount] samples.
+         */
+        fun pushMonoSample(sample: Float, onBandsReady: ((FloatArray) -> Unit)?) {
+            ring[writePos] = sample.coerceIn(-1f, 1f)
+            writePos = (writePos + 1) and (FFT_SIZE - 1)
+            samplesSinceEmit++
+            if (samplesSinceEmit >= hopCount) {
+                samplesSinceEmit = 0
+                computeBands()
+                onBandsReady?.invoke(smoothed.copyOf())
+            }
+        }
+
+        /** Exposed for direct frame tests without requiring exact hop accumulation. */
+        internal fun currentBandsCopy(): FloatArray = smoothed.copyOf()
+
+        private fun computeBands() {
+            // Load ring buffer chronologically with Hann window
+            for (i in 0 until FFT_SIZE) {
+                val srcIdx = (writePos + i) and (FFT_SIZE - 1)
+                real[i] = ring[srcIdx] * hann[i]
+                imag[i] = 0f
+            }
+
+            // Bit-reversal permutation
+            var j = 0
+            for (i in 1 until FFT_SIZE) {
+                var bit = FFT_SIZE shr 1
+                while (j and bit != 0) {
+                    j = j xor bit
+                    bit = bit shr 1
+                }
+                j = j xor bit
+                if (i < j) {
+                    val tr = real[i]; real[i] = real[j]; real[j] = tr
+                    val ti = imag[i]; imag[i] = imag[j]; imag[j] = ti
+                }
+            }
+
+            // Iterative Cooley-Tukey radix-2 FFT
+            var len = 2
+            while (len <= FFT_SIZE) {
+                val half = len shr 1
+                val angle = -2.0 * PI / len
+                val wLenR = cos(angle).toFloat()
+                val wLenI = sin(angle).toFloat()
+                var start = 0
+                while (start < FFT_SIZE) {
+                    var wr = 1f
+                    var wi = 0f
+                    for (k in 0 until half) {
+                        val uIdx = start + k
+                        val vIdx = uIdx + half
+                        val ur = real[uIdx]
+                        val ui = imag[uIdx]
+                        val vr = real[vIdx] * wr - imag[vIdx] * wi
+                        val vi = real[vIdx] * wi + imag[vIdx] * wr
+                        real[uIdx] = ur + vr
+                        imag[uIdx] = ui + vi
+                        real[vIdx] = ur - vr
+                        imag[vIdx] = ui - vi
+                        val nextWr = wr * wLenR - wi * wLenI
+                        wi = wr * wLenI + wi * wLenR
+                        wr = nextWr
+                    }
+                    start += len
+                }
+                len = len shl 1
+            }
+
+            // Aggregate positive bins into 32 perceptual bands with attack/decay smoothing
+            val halfBins = FFT_SIZE / 2
+            val normScale = 2.0f / FFT_SIZE
+            for (b in 0 until BAND_COUNT) {
+                val startBin = bandEdges[b].coerceIn(1, halfBins - 1)
+                val endBin = bandEdges[b + 1].coerceIn(startBin + 1, halfBins)
+                var peakMag = 0f
+                var sumMag = 0f
+                var count = 0
+                for (bin in startBin until endBin) {
+                    val r = real[bin]
+                    val im = imag[bin]
+                    val mag = sqrt(r * r + im * im) * normScale
+                    sumMag += mag
+                    if (mag > peakMag) peakMag = mag
+                    count++
+                }
+                val avgMag = if (count > 0) sumMag / count else 0f
+                // Slight high-frequency perceptual tilt so treble bars stay lively
+                val tilt = 1.0f + (b.toFloat() / BAND_COUNT.toFloat()) * 1.6f
+                val target = ((peakMag * 0.55f + avgMag * 0.45f) * 3.8f * tilt).coerceIn(0f, 1f)
+                smoothed[b] = if (target > smoothed[b]) {
+                    smoothed[b] * 0.28f + target * 0.72f
+                } else {
+                    smoothed[b] * 0.76f + target * 0.24f
+                }
+            }
+        }
+
+        companion object {
+            const val FFT_SIZE = 256
+            const val BAND_COUNT = 32
+            const val DEFAULT_HOP_COUNT = 1024
+        }
+    }
 }
