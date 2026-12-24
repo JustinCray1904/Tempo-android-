@@ -69,6 +69,7 @@ import com.example.data.model.AudioModPreset
 import com.example.data.model.BuiltInPresets
 import com.example.ui.AudioModUiState
 import com.example.ui.components.SlidingCapsuleControl
+import com.example.ui.components.TempoModalBottomSheet
 import com.example.ui.icons.TempoIcons
 import com.example.ui.motion.LocalMotionConfig
 import com.example.ui.motion.tempoPressScale
@@ -110,12 +111,9 @@ fun AudioModSheet(
     var overwriteConfirmName by remember { mutableStateOf<String?>(null) }
     var selectedSection by remember { mutableIntStateOf(0) } // 0=Presets, 1=Tune, 2=Saved
 
-    ModalBottomSheet(
+    TempoModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = palette.sheetSurface,
-        scrimColor = Color.Black.copy(alpha = 0.56f),
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ) {
         Column(
             modifier = Modifier

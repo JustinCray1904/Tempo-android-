@@ -74,6 +74,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -317,6 +318,7 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         }
         merged.sortBy { it.title.lowercase() }
         _roomLoadedCount.value = merged.size
+        _isLibraryLoaded.value = true
         merged
     }
         .flowOn(Dispatchers.Default)
@@ -337,13 +339,30 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val stackedLibrary: StateFlow<List<StackedTrack>> = combine(
+        rawMergedTracks,
         organizedBaseLibrary,
         repository.favorites
-    ) { base, favs ->
-        base.map { item ->
-            val isFav = item.primary.uri in favs
-            if (item.primary.isFavorite == isFav) item
-            else item.copy(primary = item.primary.copy(isFavorite = isFav))
+    ) { raw, organized, favs ->
+        if (raw.isEmpty()) {
+            emptyList()
+        } else {
+            // Paint raw Room tracks immediately on cold start; swap in organized/stacked metadata as soon as background processing finishes
+            val source: List<StackedTrack> = if (organized.isNotEmpty()) {
+                organized
+            } else {
+                raw.map { track ->
+                    StackedTrack(
+                        primary = track,
+                        mood = SmartMoodCategory.ALL,
+                        qualityLabel = ""
+                    )
+                }
+            }
+            source.map { item ->
+                val isFav = item.primary.uri in favs
+                if (item.primary.isFavorite == isFav) item
+                else item.copy(primary = item.primary.copy(isFavorite = isFav))
+            }
         }
     }
         .flowOn(Dispatchers.Default)
@@ -476,6 +495,13 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun ensureServiceBound() {
+        val future = controllerFuture
+        if (PlaybackEngineBridge.serviceInstance == null && (future == null || future.isDone)) {
+            bindPlaybackService()
+        }
+    }
+
     private fun restoreInitialPreferences() {
         viewModelScope.launch {
             val prefs = repository.preferencesRepository.current()
@@ -535,8 +561,12 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         viewModelScope.launch {
-            rawMergedTracks.collect { tracks ->
-                intelligenceStore.indexTracks(tracks)
+            rawMergedTracks.collectLatest { tracks ->
+                if (tracks.isNotEmpty()) {
+                    // Defer heavy startup indexing until after cached tracks paint on screen
+                    delay(1500L)
+                    intelligenceStore.indexTracks(tracks)
+                }
             }
         }
 
@@ -586,17 +616,20 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Restore last played track & position (paused) immediately from Room cache
+        // Restore last played track & position (paused) immediately from Room cache once service is bound
         viewModelScope.launch {
-            organizedBaseLibrary.collect { library ->
-                if (!lastPlaybackRestored && library.isNotEmpty() && playback.value.currentTrack == null) {
+            PlaybackEngineBridge.serviceReady.first { it }
+            rawMergedTracks.collect { tracks ->
+                if (!lastPlaybackRestored && tracks.isNotEmpty() && playback.value.currentTrack == null) {
                     val prefs = repository.preferencesRepository.current()
                     val savedUri = prefs.lastTrackUri
                     if (prefs.resumeLastPosition && savedUri != null) {
-                        val tracks = library.map { it.primary }
                         val idx = tracks.indexOfFirst { it.uri == savedUri }
                         if (idx >= 0) {
                             lastPlaybackRestored = true
+                            PlaybackEngineBridge.setCrossfadeSeconds(prefs.crossfadeSeconds)
+                            PlaybackEngineBridge.setShuffleEnabled(prefs.shuffleEnabled)
+                            PlaybackEngineBridge.setRepeatMode(prefs.repeatMode)
                             PlaybackEngineBridge.playTracks(
                                 tracks = tracks,
                                 startIndex = idx,
@@ -616,24 +649,23 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                 .distinctUntilChanged { a, b ->
                     a.size == b.size && a.map { it.primary.uri } == b.map { it.primary.uri }
                 }
-                .collect { library ->
+                .collectLatest { library ->
+                    if (library.isEmpty()) return@collectLatest
+                    // Defer full library intelligence scan and encrypted .tempo cover hydration past initial paint
+                    delay(1500L)
                     intelligenceStore.scheduleLibraryScan(library)
-                    // Lazily hydrate cached encrypted covers strictly off main thread after cached library paints
-                    if (library.isNotEmpty()) {
-                        launch(Dispatchers.IO) {
-                            delay(250L)
-                            val existing = _fetchedCoversByHash.value
-                            val loaded = HashMap<String, ByteArray>()
-                            for (item in library) {
-                                val t = item.primary
-                                val hash = hashForTrack(t)
-                                if (hash in existing || !t.albumArtUri.isNullOrBlank()) continue
-                                val bytes = coverArtFetcher.getCachedCoverBytes(hash)
-                                if (bytes != null) loaded[hash] = bytes
-                            }
-                            if (loaded.isNotEmpty()) {
-                                _fetchedCoversByHash.value = _fetchedCoversByHash.value + loaded
-                            }
+                    withContext(Dispatchers.IO) {
+                        val existing = _fetchedCoversByHash.value
+                        val loaded = HashMap<String, ByteArray>()
+                        for (item in library) {
+                            val t = item.primary
+                            val hash = hashForTrack(t)
+                            if (hash in existing || !t.albumArtUri.isNullOrBlank()) continue
+                            val bytes = coverArtFetcher.getCachedCoverBytes(hash)
+                            if (bytes != null) loaded[hash] = bytes
+                        }
+                        if (loaded.isNotEmpty()) {
+                            _fetchedCoversByHash.value = _fetchedCoversByHash.value + loaded
                         }
                     }
                 }
@@ -1146,15 +1178,27 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         if (videoSnapshot.value.activeVideo != null) {
             closeVideoPlayer()
         }
+        ensureServiceBound()
         intelligenceStore.indexTracks(tracks)
         PlaybackEngineBridge.playTracks(tracks, startIndex, autoPlay = true)
     }
 
-    fun togglePlayPause() = PlaybackEngineBridge.togglePlayPause()
+    fun togglePlayPause() {
+        ensureServiceBound()
+        PlaybackEngineBridge.togglePlayPause()
+    }
+
     fun seekTo(ms: Long) = PlaybackEngineBridge.seekTo(ms)
     fun seekRelative(deltaMs: Long) = PlaybackEngineBridge.seekRelative(deltaMs)
-    fun skipNext() = PlaybackEngineBridge.skipNext()
-    fun skipPrevious() = PlaybackEngineBridge.skipPrevious()
+    fun skipNext() {
+        ensureServiceBound()
+        PlaybackEngineBridge.skipNext()
+    }
+
+    fun skipPrevious() {
+        ensureServiceBound()
+        PlaybackEngineBridge.skipPrevious()
+    }
     fun jumpToQueueIndex(index: Int) = PlaybackEngineBridge.jumpToQueueIndex(index)
     fun removeFromQueue(index: Int) = PlaybackEngineBridge.removeFromQueue(index)
     fun moveQueueItem(from: Int, to: Int) = PlaybackEngineBridge.moveQueueItem(from, to)

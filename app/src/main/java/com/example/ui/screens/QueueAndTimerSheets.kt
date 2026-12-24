@@ -53,6 +53,7 @@ import com.example.ui.components.AnimatedEqualizerBars
 import com.example.ui.components.SearchableMultiPickerSheet
 import com.example.ui.components.SelectableMediaRow
 import com.example.ui.components.TempoArtwork
+import com.example.ui.components.TempoModalBottomSheet
 import com.example.ui.theme.LocalTempoPalette
 import com.example.ui.theme.MonoTimeStyle
 
@@ -75,10 +76,9 @@ fun QueueSheet(
     var saveDialogOpen by remember { mutableStateOf(false) }
     var showAddTracksPicker by remember { mutableStateOf(false) }
 
-    ModalBottomSheet(
+    TempoModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = palette.sheetSurface
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ) {
         Column(modifier = Modifier.padding(horizontal = 20.dp).padding(bottom = 26.dp)) {
             Row(
@@ -267,9 +267,8 @@ fun SleepTimerSheet(
 ) {
     val palette = LocalTempoPalette.current
     val options = listOf(10, 15, 30, 45, 60, 90)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = palette.sheetSurface
+    TempoModalBottomSheet(
+        onDismissRequest = onDismiss
     ) {
         Column(modifier = Modifier.padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

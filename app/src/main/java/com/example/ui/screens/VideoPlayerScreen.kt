@@ -96,6 +96,7 @@ import com.example.data.model.formatDuration
 import com.example.playback.VideoPlaybackSnapshot
 import com.example.playback.VideoTrackOption
 import com.example.ui.components.TempoLiquidScrubber
+import com.example.ui.components.TempoModalBottomSheet
 import com.example.ui.theme.LocalTempoPalette
 import com.example.ui.theme.MonoBadgeStyle
 import kotlinx.coroutines.delay
@@ -688,10 +689,9 @@ private fun VideoTracksSelectorSheet(
 ) {
     val palette = LocalTempoPalette.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
+    TempoModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = palette.sheetSurface,
         contentColor = palette.inkPrimary
     ) {
         Column(

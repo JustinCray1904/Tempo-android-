@@ -291,32 +291,36 @@ object ArtworkColorExtractor {
         } else raw
     }
 
-    private fun computeFromBitmap(
+    internal fun computeFromBitmap(
         bitmap: Bitmap,
         fallbackPrimary: Color,
         fallbackSecondary: Color
     ): ArtworkPalette {
-        val bucketCount = 18
+        val bucketCount = 24
         val bucketWeight = FloatArray(bucketCount)
         val bucketR = FloatArray(bucketCount)
         val bucketG = FloatArray(bucketCount)
         val bucketB = FloatArray(bucketCount)
+        val bucketPixelCount = IntArray(bucketCount)
 
         // Separate vibrant/lightVibrant/darkVibrant candidates for cleaner swatch selection
         val vibrantWeight = FloatArray(bucketCount)
         val vibrantR = FloatArray(bucketCount)
         val vibrantG = FloatArray(bucketCount)
         val vibrantB = FloatArray(bucketCount)
+        val vibrantCount = IntArray(bucketCount)
 
         val lightVibrantWeight = FloatArray(bucketCount)
         val lightVibrantR = FloatArray(bucketCount)
         val lightVibrantG = FloatArray(bucketCount)
         val lightVibrantB = FloatArray(bucketCount)
+        val lightVibrantCount = IntArray(bucketCount)
 
         val darkVibrantWeight = FloatArray(bucketCount)
         val darkVibrantR = FloatArray(bucketCount)
         val darkVibrantG = FloatArray(bucketCount)
         val darkVibrantB = FloatArray(bucketCount)
+        val darkVibrantCount = IntArray(bucketCount)
 
         val hsl = FloatArray(3)
         var sumR = 0f
@@ -327,6 +331,7 @@ object ArtworkColorExtractor {
         var totalLumSum = 0f
         var satPixels = 0
         var chromaticPixels = 0
+        var darkPixels = 0
 
         val w = bitmap.width
         val h = bitmap.height
@@ -351,59 +356,80 @@ object ArtworkColorExtractor {
             val lum = hsl[2]
             totalLumSum += lum
 
+            if (lum < 0.14f) darkPixels++
+
+            // Actual RGB channel spread prevents near-black/grey compression tint noise
+            // (e.g., RGB(8, 12, 8)) from inflating HSL saturation and picking phantom greens/browns.
+            val chroma = (max(max(r, g), b) - min(min(r, g), b)) / 255f
+            val isRealChromatic = chroma >= 0.10f && sat >= 0.18f && lum in 0.07f..0.92f
+
             if (lum in 0.03f..0.97f) {
-                totalSatSum += sat
+                totalSatSum += if (chroma >= 0.08f) sat else 0f
                 satPixels++
-                if (sat >= 0.16f && lum in 0.06f..0.90f) chromaticPixels++
+                if (isRealChromatic) chromaticPixels++
             }
 
-            // Keep moody/dark covers represented (only skip pure black/white clip extremes)
-            if (lum < 0.05f || lum > 0.94f) continue
-            // Weight by both presence and saturation so dominant subtle hues aren't drowned out
-            val satBoost = if (sat >= 0.18f) (sat * sat * 4.2f + 0.55f) else (sat * 0.70f + 0.06f)
-            val lumWeight = 1f - kotlin.math.abs(lum - 0.46f) * 1.15f
-            val weight = satBoost * lumWeight.coerceAtLeast(0.18f)
+            // Strictly accumulate genuine chromatic pixels into hue buckets
+            if (!isRealChromatic) continue
+
+            val satBoost = sat * sat * 3.8f + chroma * 1.4f + 0.35f
+            val lumWeight = 1f - kotlin.math.abs(lum - 0.50f) * 1.05f
+            val weight = satBoost * lumWeight.coerceAtLeast(0.22f)
             val idx = ((hue / (360f / bucketCount)).toInt()).coerceIn(0, bucketCount - 1)
             bucketWeight[idx] += weight
             bucketR[idx] += r * weight
             bucketG[idx] += g * weight
             bucketB[idx] += b * weight
+            bucketPixelCount[idx]++
 
-            if (sat >= 0.24f && lum in 0.26f..0.74f) {
+            if (sat >= 0.24f && lum in 0.26f..0.76f) {
                 vibrantWeight[idx] += weight * 1.35f
                 vibrantR[idx] += r * weight * 1.35f
                 vibrantG[idx] += g * weight * 1.35f
                 vibrantB[idx] += b * weight * 1.35f
-            } else if (sat >= 0.20f && lum > 0.74f && lum <= 0.90f) {
+                vibrantCount[idx]++
+            } else if (sat >= 0.18f && lum > 0.76f && lum <= 0.92f) {
                 lightVibrantWeight[idx] += weight
                 lightVibrantR[idx] += r * weight
                 lightVibrantG[idx] += g * weight
                 lightVibrantB[idx] += b * weight
-            } else if (sat >= 0.20f && lum >= 0.06f && lum < 0.26f) {
-                darkVibrantWeight[idx] += weight * 1.1f
-                darkVibrantR[idx] += r * weight * 1.1f
-                darkVibrantG[idx] += g * weight * 1.1f
-                darkVibrantB[idx] += b * weight * 1.1f
+                lightVibrantCount[idx]++
+            } else if (sat >= 0.22f && lum >= 0.08f && lum < 0.26f) {
+                darkVibrantWeight[idx] += weight * 1.05f
+                darkVibrantR[idx] += r * weight * 1.05f
+                darkVibrantG[idx] += g * weight * 1.05f
+                darkVibrantB[idx] += b * weight * 1.05f
+                darkVibrantCount[idx]++
             }
         }
 
         val avgSat = if (satPixels > 0) totalSatSum / satPixels else 0f
         val avgLum = if (totalPixels > 0) totalLumSum / totalPixels else 0.25f
+        val darkFraction = if (totalPixels > 0) darkPixels.toFloat() / totalPixels.toFloat() else 1f
         val chromaticRatio = if (satPixels > 0) chromaticPixels.toFloat() / satPixels.toFloat() else 0f
+        val isDarkDominant = darkFraction >= 0.45f || avgLum < 0.22f
+
+        val minPrimaryCount = max(4, (totalPixels * 0.008f).toInt())
+        val minSecondaryCount = max(5, (totalPixels * 0.015f).toInt())
+
         val sortedBuckets = (0 until bucketCount)
-            .filter { bucketWeight[it] > 0f }
+            .filter { bucketWeight[it] > 0f && bucketPixelCount[it] >= minPrimaryCount }
             .sortedByDescending { bucketWeight[it] }
 
         // Preserve luminous white/silver/grey tones on monochrome covers instead of flattening to dead black
-        val isMonochrome = chromaticRatio < 0.045f && avgSat < 0.11f
+        val isMonochrome = sortedBuckets.isEmpty() || (chromaticRatio < 0.03f && avgSat < 0.09f)
 
         if (isMonochrome) {
             val isBrightMono = avgLum >= 0.56f
             val primaryTone = if (isBrightMono) Color(0xFFF8FAFC) else Color(0xFFE5E7EB)
             val secondaryTone = if (isBrightMono) Color(0xFFCBD5E1) else Color(0xFF8A909B)
             val glowTone = if (isBrightMono) Color(0x66FFFFFF) else Color(0x48D1D5DB)
-            val topTone = if (isBrightMono) Color(0xFF474A52) else Color(0xFF282A30)
-            val botTone = if (isBrightMono) Color(0xFF141519) else Color(0xFF0B0C0F)
+            val topTone = when {
+                isBrightMono -> Color(0xFF474A52)
+                isDarkDominant -> Color(0xFF17181D)
+                else -> Color(0xFF282A30)
+            }
+            val botTone = if (isBrightMono) Color(0xFF141519) else Color(0xFF07080A)
             val blurred = createSmoothBlurredBackdrop(bitmap)
             return ArtworkPalette(
                 primary = primaryTone,
@@ -418,9 +444,20 @@ object ArtworkColorExtractor {
             )
         }
 
-        fun pickBestBucket(weights: FloatArray, rArr: FloatArray, gArr: FloatArray, bArr: FloatArray, minLum: Float, maxLum: Float, minSat: Float): Pair<Int, Color>? {
-            val bestIdx = (0 until bucketCount).maxByOrNull { weights[it] } ?: return null
-            if (weights[bestIdx] <= 0f) return null
+        fun pickBestBucket(
+            weights: FloatArray,
+            counts: IntArray,
+            rArr: FloatArray,
+            gArr: FloatArray,
+            bArr: FloatArray,
+            minLum: Float,
+            maxLum: Float,
+            minSat: Float,
+            minCount: Int
+        ): Pair<Int, Color>? {
+            val bestIdx = (0 until bucketCount)
+                .filter { counts[it] >= minCount && weights[it] > 0f }
+                .maxByOrNull { weights[it] } ?: return null
             val col = luminousColor(
                 rArr[bestIdx] / weights[bestIdx],
                 gArr[bestIdx] / weights[bestIdx],
@@ -432,47 +469,40 @@ object ArtworkColorExtractor {
             return bestIdx to col
         }
 
-        // Priority: vibrant -> dark vibrant (rich moody hues) -> light vibrant -> dominant bucket -> average lift
-        val primaryPick = pickBestBucket(vibrantWeight, vibrantR, vibrantG, vibrantB, 0.44f, 0.68f, 0.42f)
-            ?: pickBestBucket(darkVibrantWeight, darkVibrantR, darkVibrantG, darkVibrantB, 0.36f, 0.60f, 0.40f)
-            ?: pickBestBucket(lightVibrantWeight, lightVibrantR, lightVibrantG, lightVibrantB, 0.46f, 0.72f, 0.34f)
-            ?: pickBestBucket(bucketWeight, bucketR, bucketG, bucketB, 0.38f, 0.66f, 0.28f)
+        // Priority: vibrant -> light vibrant (pastels like pale blue/pink) -> dark vibrant -> dominant chromatic bucket
+        val primaryPick = pickBestBucket(vibrantWeight, vibrantCount, vibrantR, vibrantG, vibrantB, 0.44f, 0.78f, 0.30f, minPrimaryCount)
+            ?: pickBestBucket(lightVibrantWeight, lightVibrantCount, lightVibrantR, lightVibrantG, lightVibrantB, 0.52f, 0.84f, 0.22f, minPrimaryCount)
+            ?: pickBestBucket(darkVibrantWeight, darkVibrantCount, darkVibrantR, darkVibrantG, darkVibrantB, 0.36f, 0.62f, 0.30f, minPrimaryCount)
+            ?: pickBestBucket(bucketWeight, bucketPixelCount, bucketR, bucketG, bucketB, 0.38f, 0.78f, 0.24f, minPrimaryCount)
 
-        val dominantColor = primaryPick?.second ?: if (totalPixels > 0) {
-            luminousColor(
-                sumR / totalPixels,
-                sumG / totalPixels,
-                sumB / totalPixels,
-                minLum = 0.36f,
-                maxLum = 0.66f,
-                minSat = 0.24f
-            )
-        } else {
-            fallbackPrimary
-        }
+        val dominantColor = primaryPick?.second ?: fallbackPrimary
 
-        val primaryBucket = primaryPick?.first ?: sortedBuckets.firstOrNull() ?: 0
+        val primaryBucket = primaryPick?.first ?: sortedBuckets.first()
         val secondaryBucket = sortedBuckets.firstOrNull { b ->
             val d = kotlin.math.abs(b - primaryBucket)
-            min(d, bucketCount - d) >= 3 && bucketWeight[b] > 0f
-        } ?: sortedBuckets.firstOrNull { it != primaryBucket && bucketWeight[it] > 0f }
+            min(d, bucketCount - d) >= 3 && bucketPixelCount[b] >= minSecondaryCount &&
+                bucketWeight[b] >= bucketWeight[primaryBucket] * 0.22f
+        }
 
         val secondaryColor = if (secondaryBucket != null) {
             luminousColor(
                 bucketR[secondaryBucket] / bucketWeight[secondaryBucket],
                 bucketG[secondaryBucket] / bucketWeight[secondaryBucket],
                 bucketB[secondaryBucket] / bucketWeight[secondaryBucket],
-                minLum = 0.40f,
-                maxLum = 0.68f,
-                minSat = 0.36f
+                minLum = 0.42f,
+                maxLum = 0.82f,
+                minSat = 0.24f
             )
         } else {
-            val shiftHsl = FloatArray(3)
-            ColorUtils.colorToHSL(colorToArgb(dominantColor), shiftHsl)
-            shiftHsl[0] = (shiftHsl[0] + 42f) % 360f
-            shiftHsl[1] = shiftHsl[1].coerceAtLeast(0.42f)
-            shiftHsl[2] = shiftHsl[2].coerceIn(0.42f, 0.66f)
-            Color(ColorUtils.HSLToColor(shiftHsl))
+            // Single-hue cover (e.g., black + red/pink/pale-blue): keep the EXACT hue without rotating +42°
+            val companionHsl = FloatArray(3)
+            ColorUtils.colorToHSL(colorToArgb(dominantColor), companionHsl)
+            companionHsl[2] = if (companionHsl[2] >= 0.64f) {
+                (companionHsl[2] - 0.14f).coerceAtLeast(0.40f)
+            } else {
+                (companionHsl[2] + 0.16f).coerceAtMost(0.78f)
+            }
+            Color(ColorUtils.HSLToColor(companionHsl))
         }
 
         val glowColor = Color(
@@ -481,17 +511,24 @@ object ArtworkColorExtractor {
 
         val shadowColor = Color(0xFF000000)
 
-        // Rich atmospheric backdrop tones (avoid collapsing moody covers into dead black)
+        // Keep dark/black-dominant covers anchored in true black/charcoal instead of saturated brown/maroon
         val topHsl = FloatArray(3)
         ColorUtils.colorToHSL(colorToArgb(dominantColor), topHsl)
-        topHsl[1] = (topHsl[1] * 0.56f).coerceIn(0.14f, 0.58f)
-        topHsl[2] = (topHsl[2] * 0.36f).coerceIn(0.08f, 0.22f)
-        val backdropTop = Color(ColorUtils.HSLToColor(topHsl))
-
         val botHsl = FloatArray(3)
         ColorUtils.colorToHSL(colorToArgb(secondaryColor), botHsl)
-        botHsl[1] = (botHsl[1] * 0.42f).coerceIn(0.08f, 0.44f)
-        botHsl[2] = (botHsl[2] * 0.16f).coerceIn(0.03f, 0.09f)
+
+        if (isDarkDominant) {
+            topHsl[1] = (topHsl[1] * 0.34f).coerceIn(0.08f, 0.32f)
+            topHsl[2] = (topHsl[2] * 0.18f).coerceIn(0.05f, 0.10f)
+            botHsl[1] = (botHsl[1] * 0.24f).coerceIn(0.04f, 0.20f)
+            botHsl[2] = 0.03f
+        } else {
+            topHsl[1] = (topHsl[1] * 0.56f).coerceIn(0.14f, 0.58f)
+            topHsl[2] = (topHsl[2] * 0.36f).coerceIn(0.08f, 0.22f)
+            botHsl[1] = (botHsl[1] * 0.42f).coerceIn(0.08f, 0.44f)
+            botHsl[2] = (botHsl[2] * 0.16f).coerceIn(0.03f, 0.09f)
+        }
+        val backdropTop = Color(ColorUtils.HSLToColor(topHsl))
         val backdropBottom = Color(ColorUtils.HSLToColor(botHsl))
 
         val blurred = createSmoothBlurredBackdrop(bitmap)

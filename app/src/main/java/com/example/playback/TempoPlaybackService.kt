@@ -180,6 +180,9 @@ class TempoPlaybackService : MediaSessionService() {
 
         val res = audioManager.requestAudioFocus(req)
         hasAudioFocus = res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        if (res == AudioManager.AUDIOFOCUS_REQUEST_DELAYED) {
+            resumeOnFocusGain = true
+        }
         return hasAudioFocus
     }
 
@@ -673,7 +676,11 @@ class TempoPlaybackService : MediaSessionService() {
                     queueCoordinator.jumpTo(nextIdx)
                     bumpPlayToken()
                     activePlayer.seekTo(nextIdx, 0L)
+                    if (activePlayer.playbackState == Player.STATE_IDLE) {
+                        activePlayer.prepare()
+                    }
                     activePlayer.volume = effectiveVolume(incoming)
+                    activePlayer.playWhenReady = true
                     activePlayer.play()
                     saveCurrentMusicPositionAsync(incoming?.uri, 0L)
                     PlaybackEngineBridge.updatePosition(0L)
@@ -686,9 +693,34 @@ class TempoPlaybackService : MediaSessionService() {
             activePlayer.seekTo(0L)
             bumpPlayToken()
         }
-        if (activePlayer.playbackState == Player.STATE_ENDED) {
+
+        if (currentVideo == null && activePlayer.mediaItemCount == 0 && !queueCoordinator.isEmpty) {
+            val idx = queueCoordinator.currentIndex.coerceIn(0, queueCoordinator.size - 1)
+            val track = queueCoordinator.activeQueue[idx]
+            val resumePos = PlaybackEngineBridge.positionMs.value.coerceAtLeast(0L)
+            if (crossfadeSeconds > 0) {
+                activePlayer.setMediaItem(track.toMediaItem(), resumePos)
+                activePlayer.repeatMode = if (queueCoordinator.repeatMode == RepeatMode.ONE) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+            } else {
+                activePlayer.setMediaItems(
+                    queueCoordinator.activeQueue.map { it.toMediaItem() },
+                    idx,
+                    resumePos
+                )
+                activePlayer.shuffleModeEnabled = false
+                activePlayer.repeatMode = queueCoordinator.repeatMode.toPlayerRepeatMode()
+            }
+            activePlayer.pauseAtEndOfMediaItems = sleepEndOfTrack
+            activePlayer.prepare()
+        } else if (activePlayer.playbackState == Player.STATE_IDLE) {
+            activePlayer.prepare()
+        } else if (activePlayer.playbackState == Player.STATE_ENDED) {
             activePlayer.seekTo(0L)
         }
+
+        activePlayer.volume = effectiveVolume()
+        rebindSession(activePlayer)
+        activePlayer.playWhenReady = true
         activePlayer.play()
         if (isCrossfading && crossfadePaused) {
             crossfadePaused = false

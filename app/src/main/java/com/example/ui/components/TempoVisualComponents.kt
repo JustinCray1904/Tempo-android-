@@ -472,9 +472,9 @@ fun TempoRadialArtworkVisualizer(
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val center = Offset(size.width / 2f, size.height / 2f)
                 val minSide = size.minDimension
-                val discRadius = minSide * 0.342f
-                val baseBarStart = discRadius + 3.5.dp.toPx()
-                val maxBarLen = (minSide / 2f) - baseBarStart - 4.dp.toPx()
+                val discRadius = minSide * 0.34f
+                val baseBarStart = discRadius + 10.dp.toPx()
+                val maxBarLen = ((minSide / 2f) - baseBarStart - 4.dp.toPx()).coerceAtLeast(10.dp.toPx())
 
                 if (motion.enableAmbientMesh) {
                     drawCircle(
@@ -493,11 +493,11 @@ fun TempoRadialArtworkVisualizer(
                     )
                 }
 
-                // 72 thin uniform radial bars hugging closely around the circular cover (Tempo PC style)
+                // 60 clean thicker radial bars with a 10dp breathing gap around the circular cover
                 val bands = visualizerBands
-                val barCount = 72
-                val strokeW = 2.0.dp.toPx()
-                val glowStrokeW = 4.6.dp.toPx()
+                val barCount = 60
+                val strokeW = 3.2.dp.toPx()
+                val glowStrokeW = 5.6.dp.toPx()
                 val bandCount = bands?.size ?: 0
 
                 for (i in 0 until barCount) {

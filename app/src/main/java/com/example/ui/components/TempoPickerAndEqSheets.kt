@@ -115,10 +115,9 @@ fun SearchableMultiPickerSheet(
         }
     }
 
-    ModalBottomSheet(
+    TempoModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = palette.sheetSurface,
         contentColor = palette.inkPrimary
     ) {
         Column(
@@ -326,10 +325,9 @@ fun EqualizerSheet(
     val accent = accentOverride ?: palette.primary
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    ModalBottomSheet(
+    TempoModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = palette.sheetSurface,
         contentColor = palette.inkPrimary
     ) {
         Column(

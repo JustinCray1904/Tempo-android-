@@ -94,6 +94,7 @@ import com.example.ui.components.AnimatedFavoriteHeartButton
 import com.example.ui.components.SlidingCapsuleControl
 import com.example.ui.components.TempoArtwork
 import com.example.ui.components.TempoBreathingEmptyEmblem
+import com.example.ui.components.TempoModalBottomSheet
 import com.example.ui.icons.TempoIcons
 import com.example.ui.motion.LocalMotionConfig
 import com.example.ui.motion.tempoPressScale
@@ -746,10 +747,9 @@ fun MusicScreen(
             }
             counts
         }
-        ModalBottomSheet(
+        TempoModalBottomSheet(
             onDismissRequest = { showFilterSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = palette.sheetSurface,
             modifier = Modifier.testTag("music_filter_sheet")
         ) {
             Column(
@@ -849,10 +849,9 @@ fun MusicScreen(
 
     // Sort Bottom Sheet
     if (showSortSheet) {
-        ModalBottomSheet(
+        TempoModalBottomSheet(
             onDismissRequest = { showSortSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = palette.sheetSurface,
             modifier = Modifier.testTag("music_sort_sheet")
         ) {
             Column(
@@ -1931,10 +1930,9 @@ private fun TrackCollectionSheet(
     onShufflePlay: () -> Unit
 ) {
     val palette = LocalTempoPalette.current
-    ModalBottomSheet(
+    TempoModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = palette.sheetSurface
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ) {
         Column(modifier = Modifier.padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2026,9 +2024,8 @@ internal fun AddToPlaylistSheet(
 ) {
     val palette = LocalTempoPalette.current
     var newName by remember { mutableStateOf("") }
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = palette.sheetSurface
+    TempoModalBottomSheet(
+        onDismissRequest = onDismiss
     ) {
         Column(modifier = Modifier.padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
             Text("Add to playlist", style = MaterialTheme.typography.titleLarge, color = palette.inkPrimary)

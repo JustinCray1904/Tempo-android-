@@ -33,12 +33,17 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -202,11 +207,20 @@ fun TempoAppBackdrop(
     }
 
     val transition = rememberInfiniteTransition(label = "liquid_glass_bg")
-    val breathe by transition.animateFloat(
+    val driftPhase by transition.animateFloat(
         initialValue = 0f,
-        targetValue = 1f,
+        targetValue = (2f * PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 12000, easing = LinearEasing),
+            animation = tween(durationMillis = 9500, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "glass_drift"
+    )
+    val breathe by transition.animateFloat(
+        initialValue = 0.90f,
+        targetValue = 1.14f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 5200, easing = LinearEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "glass_breathe"
@@ -218,34 +232,49 @@ fun TempoAppBackdrop(
         val w = size.width
         val h = size.height
 
+        val c1 = Offset(
+            x = w * (0.28f + 0.22f * cos(driftPhase)),
+            y = h * (0.18f + 0.14f * sin(driftPhase))
+        )
+        val r1 = w * 0.94f * breathe
         drawCircle(
             brush = Brush.radialGradient(
-                listOf(orbA.copy(alpha = 0.58f + 0.08f * breathe), Color.Transparent),
-                center = Offset(w * 0.16f, h * 0.12f),
-                radius = w * (0.94f + 0.04f * breathe)
+                listOf(orbA.copy(alpha = 0.68f), orbA.copy(alpha = 0.24f), Color.Transparent),
+                center = c1,
+                radius = r1
             ),
-            center = Offset(w * 0.16f, h * 0.12f),
-            radius = w * (0.94f + 0.04f * breathe)
+            center = c1,
+            radius = r1
         )
 
+        val c2 = Offset(
+            x = w * (0.76f - 0.24f * sin(driftPhase * 0.82f + 0.9f)),
+            y = h * (0.34f + 0.16f * cos(driftPhase * 0.82f))
+        )
+        val r2 = w * 0.88f * (2.04f - breathe)
         drawCircle(
             brush = Brush.radialGradient(
-                listOf(orbB.copy(alpha = 0.48f + 0.10f * (1f - breathe)), Color.Transparent),
-                center = Offset(w * 0.88f, h * 0.30f),
-                radius = w * 0.88f
+                listOf(orbB.copy(alpha = 0.58f), orbB.copy(alpha = 0.20f), Color.Transparent),
+                center = c2,
+                radius = r2
             ),
-            center = Offset(w * 0.88f, h * 0.30f),
-            radius = w * 0.88f
+            center = c2,
+            radius = r2
         )
 
+        val c3 = Offset(
+            x = w * (0.32f + 0.22f * sin(driftPhase * 1.15f + 2.1f)),
+            y = h * (0.78f - 0.16f * cos(driftPhase * 1.15f))
+        )
+        val r3 = w * 0.96f
         drawCircle(
             brush = Brush.radialGradient(
-                listOf(orbC.copy(alpha = 0.50f), Color.Transparent),
-                center = Offset(w * 0.24f, h * 0.82f),
-                radius = w * 0.96f
+                listOf(orbC.copy(alpha = 0.56f), orbC.copy(alpha = 0.18f), Color.Transparent),
+                center = c3,
+                radius = r3
             ),
-            center = Offset(w * 0.24f, h * 0.82f),
-            radius = w * 0.96f
+            center = c3,
+            radius = r3
         )
 
         // Frosted diagonal specular light veil across top-left rim
@@ -394,8 +423,9 @@ fun AmbientMeshBackdrop(
         return
     }
 
+    val targetAlpha = if (isPlaying) (baseAlpha + 0.14f).coerceAtMost(0.68f) else baseAlpha * 0.72f
     val glowAlpha by animateFloatAsState(
-        targetValue = if (isPlaying) baseAlpha else baseAlpha * 0.65f,
+        targetValue = targetAlpha,
         animationSpec = motion.artworkSpec(),
         label = "mesh_alpha"
     )
@@ -405,16 +435,16 @@ fun AmbientMeshBackdrop(
         initialValue = 0f,
         targetValue = (2f * PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isPlaying) 14000 else 24000, easing = LinearEasing),
+            animation = tween(durationMillis = if (isPlaying) 8500 else 15000, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "blob_drift"
     )
     val pulse by transition.animateFloat(
-        initialValue = 0.92f,
-        targetValue = 1.10f,
+        initialValue = 0.88f,
+        targetValue = 1.18f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isPlaying) 6800 else 11000, easing = LinearEasing),
+            animation = tween(durationMillis = if (isPlaying) 4800 else 8500, easing = LinearEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "blob_pulse"
@@ -423,17 +453,21 @@ fun AmbientMeshBackdrop(
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
-        val blendMid = androidx.compose.ui.graphics.lerp(primaryGlow, secondaryGlow, 0.45f)
+        val blendMid = androidx.compose.ui.graphics.lerp(primaryGlow, secondaryGlow, 0.48f)
 
-        // Blob 1: Primary fluid orb drifting smoothly across upper-center
+        // Blob 1: Primary fluid orb orbiting noticeably across the upper/mid backdrop
         val b1Center = Offset(
-            x = w * (0.42f + 0.16f * cos(driftPhase)),
-            y = h * (0.34f + 0.10f * sin(driftPhase))
+            x = w * (0.44f + 0.24f * cos(driftPhase)),
+            y = h * (0.34f + 0.15f * sin(driftPhase))
         )
-        val b1Radius = w * 0.92f * pulse
+        val b1Radius = w * 0.94f * pulse
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(primaryGlow.copy(alpha = glowAlpha), primaryGlow.copy(alpha = glowAlpha * 0.28f), Color.Transparent),
+                colors = listOf(
+                    primaryGlow.copy(alpha = glowAlpha),
+                    primaryGlow.copy(alpha = glowAlpha * 0.34f),
+                    Color.Transparent
+                ),
                 center = b1Center,
                 radius = b1Radius
             ),
@@ -441,15 +475,19 @@ fun AmbientMeshBackdrop(
             radius = b1Radius
         )
 
-        // Blob 2: Secondary liquid orb countering diagonally
+        // Blob 2: Secondary fluid orb sweeping diagonally in counter-phase
         val b2Center = Offset(
-            x = w * (0.76f - 0.18f * sin(driftPhase * 0.85f + 0.7f)),
-            y = h * (0.28f + 0.14f * cos(driftPhase * 0.85f))
+            x = w * (0.72f - 0.26f * sin(driftPhase * 0.82f + 0.9f)),
+            y = h * (0.30f + 0.18f * cos(driftPhase * 0.82f))
         )
-        val b2Radius = w * 0.82f * (2.02f - pulse)
+        val b2Radius = w * 0.86f * (2.06f - pulse)
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(secondaryGlow.copy(alpha = glowAlpha * 0.85f), secondaryGlow.copy(alpha = glowAlpha * 0.22f), Color.Transparent),
+                colors = listOf(
+                    secondaryGlow.copy(alpha = glowAlpha * 0.90f),
+                    secondaryGlow.copy(alpha = glowAlpha * 0.28f),
+                    Color.Transparent
+                ),
                 center = b2Center,
                 radius = b2Radius
             ),
@@ -457,15 +495,19 @@ fun AmbientMeshBackdrop(
             radius = b2Radius
         )
 
-        // Blob 3: Soft blended lower orb anchoring controls and lyrics
+        // Blob 3: Blended lower orb sweeping gently beneath controls and lyrics
         val b3Center = Offset(
-            x = w * (0.28f + 0.18f * sin(driftPhase + 2.1f)),
-            y = h * (0.72f - 0.10f * cos(driftPhase * 1.15f))
+            x = w * (0.32f + 0.24f * sin(driftPhase * 1.18f + 2.2f)),
+            y = h * (0.72f - 0.15f * cos(driftPhase * 1.18f))
         )
-        val b3Radius = w * 0.86f
+        val b3Radius = w * 0.90f
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(blendMid.copy(alpha = glowAlpha * 0.68f), Color.Transparent),
+                colors = listOf(
+                    blendMid.copy(alpha = glowAlpha * 0.78f),
+                    blendMid.copy(alpha = glowAlpha * 0.22f),
+                    Color.Transparent
+                ),
                 center = b3Center,
                 radius = b3Radius
             ),
@@ -1042,3 +1084,86 @@ fun TempoStatusBadge(
         )
     }
 }
+
+/**
+ * Shared Tempo bottom sheet with frosted translucent glass surface + 1.dp white top specular
+ * border on Liquid Glass theme across Android 9+ (API 28+) without blue bleed-through or flat black opacity.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TempoModalBottomSheet(
+    onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+    sheetState: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    contentColor: Color = LocalTempoPalette.current.inkPrimary,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val palette = LocalTempoPalette.current
+    val sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    val glassBacking = Color(0xBF1A1D24)
+    val glassScrim = Color(0x9E080A10)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismissRequest,
+        modifier = modifier,
+        sheetState = sheetState,
+        shape = sheetShape,
+        containerColor = if (palette.isLiquidGlass) glassBacking else palette.sheetSurface,
+        contentColor = contentColor,
+        scrimColor = if (palette.isLiquidGlass) glassScrim else Color.Black.copy(alpha = 0.52f),
+        dragHandle = null
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (palette.isLiquidGlass) {
+                        Modifier
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color.White.copy(alpha = 0.14f),
+                                        Color.White.copy(alpha = 0.06f),
+                                        Color.White.copy(alpha = 0.04f)
+                                    )
+                                )
+                            )
+                            .border(
+                                width = 1.dp,
+                                brush = Brush.linearGradient(
+                                    colors = listOf(
+                                        Color.White.copy(alpha = 0.56f),
+                                        Color.White.copy(alpha = 0.20f),
+                                        Color.Transparent
+                                    )
+                                ),
+                                shape = sheetShape
+                            )
+                    } else {
+                        Modifier
+                    }
+                )
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp, bottom = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 36.dp, height = 4.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (palette.isLiquidGlass) Color.White.copy(alpha = 0.45f)
+                                else palette.inkMuted.copy(alpha = 0.42f)
+                            )
+                    )
+                }
+                content()
+            }
+        }
+    }
+}
+

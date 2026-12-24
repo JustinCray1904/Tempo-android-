@@ -68,4 +68,52 @@ class ExampleRobolectricTest {
       repo.extractLyricsFromJson("""{"syncedLyrics":"[00:01.00] Synced line","plainLyrics":"Plain line"}""")
     )
   }
+
+  @Test
+  fun `artwork color extractor keeps monochrome covers greyscale despite dark tint noise`() {
+    val bmp = android.graphics.Bitmap.createBitmap(48, 48, android.graphics.Bitmap.Config.ARGB_8888)
+    for (y in 0 until 48) {
+      for (x in 0 until 48) {
+        val color = when {
+          y < 16 -> android.graphics.Color.rgb(8, 13, 8) // slight dark green compression noise
+          y < 32 -> android.graphics.Color.rgb(228, 228, 228)
+          else -> android.graphics.Color.rgb(12, 12, 14)
+        }
+        bmp.setPixel(x, y, color)
+      }
+    }
+    val palette = com.example.ui.theme.ArtworkColorExtractor.computeFromBitmap(
+      bmp,
+      androidx.compose.ui.graphics.Color(0xFFF5A623),
+      androidx.compose.ui.graphics.Color(0xFF2DD4BF)
+    )
+    bmp.recycle()
+    assertTrue("Expected monochrome cover detection", palette.isMonochrome)
+    assertTrue("Expected dark bottom backdrop", palette.backdropBottom.red < 0.1f && palette.backdropBottom.green < 0.1f)
+  }
+
+  @Test
+  fun `artwork color extractor preserves black base and exact single accent without green or brown hue drift`() {
+    val bmp = android.graphics.Bitmap.createBitmap(48, 48, android.graphics.Bitmap.Config.ARGB_8888)
+    for (y in 0 until 48) {
+      for (x in 0 until 48) {
+        val color = if (x in 16..31 && y in 16..31) {
+          android.graphics.Color.rgb(225, 32, 48) // crisp red center on black background
+        } else {
+          android.graphics.Color.rgb(8, 8, 10)
+        }
+        bmp.setPixel(x, y, color)
+      }
+    }
+    val palette = com.example.ui.theme.ArtworkColorExtractor.computeFromBitmap(
+      bmp,
+      androidx.compose.ui.graphics.Color(0xFFF5A623),
+      androidx.compose.ui.graphics.Color(0xFF2DD4BF)
+    )
+    bmp.recycle()
+    assertTrue("Expected red primary dominance", palette.primary.red > palette.primary.green * 1.8f && palette.primary.red > palette.primary.blue * 1.5f)
+    assertTrue("Expected companion hue to remain red-toned (no +42deg orange/green shift)", palette.secondary.red > palette.secondary.green * 1.4f)
+    assertTrue("Expected black/charcoal base backdrop on dark cover", palette.backdropTop.red < 0.16f && palette.backdropBottom.red < 0.08f)
+  }
 }
+
