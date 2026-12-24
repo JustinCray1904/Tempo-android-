@@ -244,6 +244,9 @@ class TempoPlaybackService : MediaSessionService() {
             },
             onVisualizerBands = { bands ->
                 if (activeDeckIsA) PlaybackEngineBridge.updateVisualizerBands(bands)
+            },
+            onQuietEndingDetected = {
+                serviceScope.launch { handleQuietEndingDetected(isDeckA = true) }
             }
         )
         processorB = TempoEffectsAudioProcessor(
@@ -252,6 +255,9 @@ class TempoPlaybackService : MediaSessionService() {
             },
             onVisualizerBands = { bands ->
                 if (!activeDeckIsA) PlaybackEngineBridge.updateVisualizerBands(bands)
+            },
+            onQuietEndingDetected = {
+                serviceScope.launch { handleQuietEndingDetected(isDeckA = false) }
             }
         )
 
@@ -1042,6 +1048,19 @@ class TempoPlaybackService : MediaSessionService() {
                     }
                 }
 
+                // Arm live trailing-silence RMS detector inside final 20s when crossfade is eligible
+                val canMonitorTail = player.isPlaying &&
+                    currentVideo == null &&
+                    crossfadeSeconds > 0 &&
+                    !isCrossfading &&
+                    !sleepEndOfTrack &&
+                    queueCoordinator.size > 1 &&
+                    queueCoordinator.repeatMode != RepeatMode.ONE &&
+                    dur >= 4_000L &&
+                    (dur - pos) in 1L..20_000L
+                activeProcessor.setTailSilenceDetectionEnabled(canMonitorTail)
+                standbyProcessor.setTailSilenceDetectionEnabled(false)
+
                 // Trigger equal-power dual-deck crossfade when eligible
                 if (player.isPlaying && currentVideo == null) {
                     val outgoing = queueCoordinator.currentTrack
@@ -1064,6 +1083,23 @@ class TempoPlaybackService : MediaSessionService() {
                 delay(if (player.isPlaying) 120L else 400L)
             }
         }
+    }
+
+    private fun handleQuietEndingDetected(isDeckA: Boolean) {
+        if (isDeckA != activeDeckIsA || currentVideo != null) return
+        val player = activePlayer
+        if (!player.isPlaying || isCrossfading) return
+        val dur = player.duration.coerceAtLeast(queueCoordinator.currentTrack?.durationMs ?: 0L)
+        val pos = player.currentPosition.coerceAtLeast(0L)
+        if (dur <= 0L || dur - pos > 20_500L) return
+        val xf = queueCoordinator.resolveImmediateCrossfadeTarget(
+            crossfadeSeconds = crossfadeSeconds,
+            durationMs = dur,
+            isCrossfading = isCrossfading,
+            sleepEndOfTrack = sleepEndOfTrack
+        ) ?: return
+        activeProcessor.setTailSilenceDetectionEnabled(false)
+        beginCrossfade(xf.first, xf.second)
     }
 
     private fun beginCrossfade(nextIdx: Int, durationMs: Long) {

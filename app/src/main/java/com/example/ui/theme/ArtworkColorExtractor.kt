@@ -32,11 +32,16 @@ data class ArtworkPalette(
     val backdropTop: Color,
     val backdropBottom: Color,
     val blurredBackdrop: ImageBitmap? = null,
-    val isMonochrome: Boolean = false
+    val isMonochrome: Boolean = false,
+    val contentZoom: Float = 1f
 )
 
 object ArtworkColorExtractor {
     private val cache = ConcurrentHashMap<String, ArtworkPalette>()
+
+    fun evict(cacheKey: String) {
+        cache.remove(cacheKey)
+    }
 
     fun fallback(accent: Color, secondary: Color): ArtworkPalette = ArtworkPalette(
         primary = accent,
@@ -46,7 +51,8 @@ object ArtworkColorExtractor {
         backdropTop = Color.Black,
         backdropBottom = Color.Black,
         blurredBackdrop = null,
-        isMonochrome = false
+        isMonochrome = false,
+        contentZoom = 1f
     )
 
     suspend fun extract(
@@ -290,11 +296,27 @@ object ArtworkColorExtractor {
         fallbackPrimary: Color,
         fallbackSecondary: Color
     ): ArtworkPalette {
-        val bucketCount = 12
+        val bucketCount = 18
         val bucketWeight = FloatArray(bucketCount)
         val bucketR = FloatArray(bucketCount)
         val bucketG = FloatArray(bucketCount)
         val bucketB = FloatArray(bucketCount)
+
+        // Separate vibrant/lightVibrant/darkVibrant candidates for cleaner swatch selection
+        val vibrantWeight = FloatArray(bucketCount)
+        val vibrantR = FloatArray(bucketCount)
+        val vibrantG = FloatArray(bucketCount)
+        val vibrantB = FloatArray(bucketCount)
+
+        val lightVibrantWeight = FloatArray(bucketCount)
+        val lightVibrantR = FloatArray(bucketCount)
+        val lightVibrantG = FloatArray(bucketCount)
+        val lightVibrantB = FloatArray(bucketCount)
+
+        val darkVibrantWeight = FloatArray(bucketCount)
+        val darkVibrantR = FloatArray(bucketCount)
+        val darkVibrantG = FloatArray(bucketCount)
+        val darkVibrantB = FloatArray(bucketCount)
 
         val hsl = FloatArray(3)
         var sumR = 0f
@@ -302,12 +324,15 @@ object ArtworkColorExtractor {
         var sumB = 0f
         var totalPixels = 0
         var totalSatSum = 0f
+        var totalLumSum = 0f
         var satPixels = 0
+        var chromaticPixels = 0
 
         val w = bitmap.width
         val h = bitmap.height
         val pixels = IntArray(w * h)
         bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        val letterboxZoom = detectLetterboxZoom(pixels, w, h)
 
         for (px in pixels) {
             val a = (px ushr 24) and 0xFF
@@ -324,107 +349,150 @@ object ArtworkColorExtractor {
             val hue = hsl[0]
             val sat = hsl[1]
             val lum = hsl[2]
+            totalLumSum += lum
 
-            if (lum in 0.05f..0.95f) {
+            if (lum in 0.03f..0.97f) {
                 totalSatSum += sat
                 satPixels++
+                if (sat >= 0.16f && lum in 0.06f..0.90f) chromaticPixels++
             }
 
-            if (lum < 0.08f || lum > 0.94f) continue
-            val lumWeight = 1f - kotlin.math.abs(lum - 0.50f) * 1.3f
-            val weight = (sat * 2.1f + 0.15f) * lumWeight.coerceAtLeast(0.12f)
-            val idx = ((hue / 30f).toInt()).coerceIn(0, bucketCount - 1)
+            // Keep moody/dark covers represented (only skip pure black/white clip extremes)
+            if (lum < 0.05f || lum > 0.94f) continue
+            // Weight by both presence and saturation so dominant subtle hues aren't drowned out
+            val satBoost = if (sat >= 0.18f) (sat * sat * 4.2f + 0.55f) else (sat * 0.70f + 0.06f)
+            val lumWeight = 1f - kotlin.math.abs(lum - 0.46f) * 1.15f
+            val weight = satBoost * lumWeight.coerceAtLeast(0.18f)
+            val idx = ((hue / (360f / bucketCount)).toInt()).coerceIn(0, bucketCount - 1)
             bucketWeight[idx] += weight
             bucketR[idx] += r * weight
             bucketG[idx] += g * weight
             bucketB[idx] += b * weight
+
+            if (sat >= 0.24f && lum in 0.26f..0.74f) {
+                vibrantWeight[idx] += weight * 1.35f
+                vibrantR[idx] += r * weight * 1.35f
+                vibrantG[idx] += g * weight * 1.35f
+                vibrantB[idx] += b * weight * 1.35f
+            } else if (sat >= 0.20f && lum > 0.74f && lum <= 0.90f) {
+                lightVibrantWeight[idx] += weight
+                lightVibrantR[idx] += r * weight
+                lightVibrantG[idx] += g * weight
+                lightVibrantB[idx] += b * weight
+            } else if (sat >= 0.20f && lum >= 0.06f && lum < 0.26f) {
+                darkVibrantWeight[idx] += weight * 1.1f
+                darkVibrantR[idx] += r * weight * 1.1f
+                darkVibrantG[idx] += g * weight * 1.1f
+                darkVibrantB[idx] += b * weight * 1.1f
+            }
         }
 
         val avgSat = if (satPixels > 0) totalSatSum / satPixels else 0f
+        val avgLum = if (totalPixels > 0) totalLumSum / totalPixels else 0.25f
+        val chromaticRatio = if (satPixels > 0) chromaticPixels.toFloat() / satPixels.toFloat() else 0f
         val sortedBuckets = (0 until bucketCount)
             .filter { bucketWeight[it] > 0f }
             .sortedByDescending { bucketWeight[it] }
 
-        // Detect monochrome, black & white, or dark low-saturation covers (e.g. Polo G "THE GOAT")
-        val isMonochrome = avgSat < 0.14f || (sortedBuckets.isEmpty() && avgSat < 0.22f)
+        // Preserve luminous white/silver/grey tones on monochrome covers instead of flattening to dead black
+        val isMonochrome = chromaticRatio < 0.045f && avgSat < 0.11f
 
         if (isMonochrome) {
-            val silverPrimary = Color(0xFFF1F5F9)
-            val slateSecondary = Color(0xFF94A3B8)
-            val pitchBlack = Color(0xFF000000)
+            val isBrightMono = avgLum >= 0.56f
+            val primaryTone = if (isBrightMono) Color(0xFFF8FAFC) else Color(0xFFE5E7EB)
+            val secondaryTone = if (isBrightMono) Color(0xFFCBD5E1) else Color(0xFF8A909B)
+            val glowTone = if (isBrightMono) Color(0x66FFFFFF) else Color(0x48D1D5DB)
+            val topTone = if (isBrightMono) Color(0xFF474A52) else Color(0xFF282A30)
+            val botTone = if (isBrightMono) Color(0xFF141519) else Color(0xFF0B0C0F)
             val blurred = createSmoothBlurredBackdrop(bitmap)
             return ArtworkPalette(
-                primary = silverPrimary,
-                secondary = slateSecondary,
-                glow = Color(0x15FFFFFF),
-                shadow = pitchBlack,
-                backdropTop = pitchBlack,
-                backdropBottom = pitchBlack,
+                primary = primaryTone,
+                secondary = secondaryTone,
+                glow = glowTone,
+                shadow = Color(0xFF000000),
+                backdropTop = topTone,
+                backdropBottom = botTone,
                 blurredBackdrop = blurred.asImageBitmap(),
-                isMonochrome = true
+                isMonochrome = true,
+                contentZoom = letterboxZoom
             )
         }
 
-        val dominantColor = if (sortedBuckets.isNotEmpty()) {
-            val i = sortedBuckets[0]
-            luminousColor(
-                bucketR[i] / bucketWeight[i],
-                bucketG[i] / bucketWeight[i],
-                bucketB[i] / bucketWeight[i],
-                minLum = 0.46f,
-                maxLum = 0.70f,
-                minSat = 0.42f
+        fun pickBestBucket(weights: FloatArray, rArr: FloatArray, gArr: FloatArray, bArr: FloatArray, minLum: Float, maxLum: Float, minSat: Float): Pair<Int, Color>? {
+            val bestIdx = (0 until bucketCount).maxByOrNull { weights[it] } ?: return null
+            if (weights[bestIdx] <= 0f) return null
+            val col = luminousColor(
+                rArr[bestIdx] / weights[bestIdx],
+                gArr[bestIdx] / weights[bestIdx],
+                bArr[bestIdx] / weights[bestIdx],
+                minLum = minLum,
+                maxLum = maxLum,
+                minSat = minSat
             )
-        } else if (totalPixels > 0) {
+            return bestIdx to col
+        }
+
+        // Priority: vibrant -> dark vibrant (rich moody hues) -> light vibrant -> dominant bucket -> average lift
+        val primaryPick = pickBestBucket(vibrantWeight, vibrantR, vibrantG, vibrantB, 0.44f, 0.68f, 0.42f)
+            ?: pickBestBucket(darkVibrantWeight, darkVibrantR, darkVibrantG, darkVibrantB, 0.36f, 0.60f, 0.40f)
+            ?: pickBestBucket(lightVibrantWeight, lightVibrantR, lightVibrantG, lightVibrantB, 0.46f, 0.72f, 0.34f)
+            ?: pickBestBucket(bucketWeight, bucketR, bucketG, bucketB, 0.38f, 0.66f, 0.28f)
+
+        val dominantColor = primaryPick?.second ?: if (totalPixels > 0) {
             luminousColor(
                 sumR / totalPixels,
                 sumG / totalPixels,
                 sumB / totalPixels,
-                minLum = 0.44f,
+                minLum = 0.36f,
                 maxLum = 0.66f,
-                minSat = 0.25f
+                minSat = 0.24f
             )
         } else {
             fallbackPrimary
         }
 
-        val primaryBucket = sortedBuckets.firstOrNull() ?: 0
-        val secondaryBucket = sortedBuckets.drop(1).firstOrNull { b ->
+        val primaryBucket = primaryPick?.first ?: sortedBuckets.firstOrNull() ?: 0
+        val secondaryBucket = sortedBuckets.firstOrNull { b ->
             val d = kotlin.math.abs(b - primaryBucket)
-            min(d, bucketCount - d) >= 2
-        } ?: sortedBuckets.getOrNull(1)
+            min(d, bucketCount - d) >= 3 && bucketWeight[b] > 0f
+        } ?: sortedBuckets.firstOrNull { it != primaryBucket && bucketWeight[it] > 0f }
 
-        val secondaryColor = if (secondaryBucket != null && bucketWeight[secondaryBucket] > 0f) {
+        val secondaryColor = if (secondaryBucket != null) {
             luminousColor(
                 bucketR[secondaryBucket] / bucketWeight[secondaryBucket],
                 bucketG[secondaryBucket] / bucketWeight[secondaryBucket],
                 bucketB[secondaryBucket] / bucketWeight[secondaryBucket],
-                minLum = 0.42f,
+                minLum = 0.40f,
                 maxLum = 0.68f,
-                minSat = 0.40f
+                minSat = 0.36f
             )
         } else {
             val shiftHsl = FloatArray(3)
             ColorUtils.colorToHSL(colorToArgb(dominantColor), shiftHsl)
-            shiftHsl[0] = (shiftHsl[0] + 45f) % 360f
-            shiftHsl[1] = shiftHsl[1].coerceAtLeast(0.45f)
-            shiftHsl[2] = shiftHsl[2].coerceIn(0.44f, 0.68f)
+            shiftHsl[0] = (shiftHsl[0] + 42f) % 360f
+            shiftHsl[1] = shiftHsl[1].coerceAtLeast(0.42f)
+            shiftHsl[2] = shiftHsl[2].coerceIn(0.42f, 0.66f)
             Color(ColorUtils.HSLToColor(shiftHsl))
         }
 
         val glowColor = Color(
-            ColorUtils.blendARGB(colorToArgb(dominantColor), colorToArgb(secondaryColor), 0.30f)
+            ColorUtils.blendARGB(colorToArgb(dominantColor), colorToArgb(secondaryColor), 0.35f)
         )
 
         val shadowColor = Color(0xFF000000)
 
-        // Subdued top backdrop gradient tone; pure black bottom
+        // Rich atmospheric backdrop tones (avoid collapsing moody covers into dead black)
         val topHsl = FloatArray(3)
         ColorUtils.colorToHSL(colorToArgb(dominantColor), topHsl)
-        topHsl[1] = (topHsl[1] * 0.35f).coerceIn(0f, 0.35f)
-        topHsl[2] = (topHsl[2] * 0.20f).coerceIn(0.01f, 0.08f)
+        topHsl[1] = (topHsl[1] * 0.56f).coerceIn(0.14f, 0.58f)
+        topHsl[2] = (topHsl[2] * 0.36f).coerceIn(0.08f, 0.22f)
         val backdropTop = Color(ColorUtils.HSLToColor(topHsl))
-        val backdropBottom = Color(0xFF000000)
+
+        val botHsl = FloatArray(3)
+        ColorUtils.colorToHSL(colorToArgb(secondaryColor), botHsl)
+        botHsl[1] = (botHsl[1] * 0.42f).coerceIn(0.08f, 0.44f)
+        botHsl[2] = (botHsl[2] * 0.16f).coerceIn(0.03f, 0.09f)
+        val backdropBottom = Color(ColorUtils.HSLToColor(botHsl))
 
         val blurred = createSmoothBlurredBackdrop(bitmap)
 
@@ -436,8 +504,68 @@ object ArtworkColorExtractor {
             backdropTop = backdropTop,
             backdropBottom = backdropBottom,
             blurredBackdrop = blurred.asImageBitmap(),
-            isMonochrome = false
+            isMonochrome = false,
+            contentZoom = letterboxZoom
         )
+    }
+
+    /**
+     * Detects baked-in black horizontal or vertical letterboxing bars (common on YouTube/VEVO thumbnails)
+     * and returns a subtle zoom multiplier so circular artwork fills edge-to-edge without black strips.
+     */
+    private fun detectLetterboxZoom(pixels: IntArray, w: Int, h: Int): Float {
+        if (w < 16 || h < 16) return 1f
+        fun isRowDark(y: Int): Boolean {
+            var dark = 0
+            val rowOff = y * w
+            val step = (w / 24).coerceAtLeast(1)
+            var sampled = 0
+            var x = 0
+            while (x < w) {
+                val c = pixels[rowOff + x]
+                val r = (c ushr 16) and 0xFF
+                val g = (c ushr 8) and 0xFF
+                val b = c and 0xFF
+                if (r < 22 && g < 22 && b < 22) dark++
+                sampled++
+                x += step
+            }
+            return sampled > 0 && dark.toFloat() / sampled.toFloat() >= 0.90f
+        }
+        fun isColDark(x: Int): Boolean {
+            var dark = 0
+            val step = (h / 24).coerceAtLeast(1)
+            var sampled = 0
+            var y = 0
+            while (y < h) {
+                val c = pixels[y * w + x]
+                val r = (c ushr 16) and 0xFF
+                val g = (c ushr 8) and 0xFF
+                val b = c and 0xFF
+                if (r < 22 && g < 22 && b < 22) dark++
+                sampled++
+                y += step
+            }
+            return sampled > 0 && dark.toFloat() / sampled.toFloat() >= 0.90f
+        }
+        val maxBand = (min(w, h) * 0.24f).toInt().coerceAtLeast(2)
+        var topDark = 0
+        while (topDark < maxBand && isRowDark(topDark)) topDark++
+        var botDark = 0
+        while (botDark < maxBand && isRowDark(h - 1 - botDark)) botDark++
+        var leftDark = 0
+        while (leftDark < maxBand && isColDark(leftDark)) leftDark++
+        var rightDark = 0
+        while (rightDark < maxBand && isColDark(w - 1 - rightDark)) rightDark++
+
+        val vFraction = (topDark + botDark).toFloat() / h.toFloat()
+        val hFraction = (leftDark + rightDark).toFloat() / w.toFloat()
+        val vBar = min(topDark, botDark).toFloat() / h.toFloat()
+        val hBar = min(leftDark, rightDark).toFloat() / w.toFloat()
+        val dominantBar = max(vBar, hBar)
+        val totalTrim = if (dominantBar >= 0.04f) max(vFraction, hFraction) else 0f
+        if (totalTrim < 0.08f) return 1f
+        return (1f / (1f - totalTrim.coerceAtMost(0.32f)) + 0.02f).coerceIn(1.0f, 1.38f)
     }
 
     /**

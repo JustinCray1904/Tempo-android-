@@ -59,9 +59,11 @@ data class AppPreferences(
     // Persisted SAF Folder Trees (Audio & Video Watchlists)
     val savedAudioTreeUris: Set<String> = emptySet(),
     val savedVideoTreeUris: Set<String> = emptySet(),
-    // First-Time-Only Discovery Prompts
+    // First-Time-Only Discovery Prompts & Splash
+    val hasSeenSplash: Boolean = false,
     val hasSeenMissingCoverPrompt: Boolean = false,
     val hasSeenMissingLyricsPrompt: Boolean = false,
+    val favoriteVideoIds: Set<String> = emptySet(),
     // Persisted Scroll Positions
     val songsScrollIndex: Int = 0,
     val songsScrollOffset: Int = 0,
@@ -124,8 +126,10 @@ class PreferencesRepository(private val context: Context) {
         val SAVED_AUDIO_TREES = stringSetPreferencesKey("saved_audio_tree_uris")
         val SAVED_VIDEO_TREES = stringSetPreferencesKey("saved_video_tree_uris")
 
+        val HAS_SEEN_SPLASH = booleanPreferencesKey("has_seen_splash")
         val SEEN_MISSING_COVER_PROMPT = booleanPreferencesKey("seen_missing_cover_prompt")
         val SEEN_MISSING_LYRICS_PROMPT = booleanPreferencesKey("seen_missing_lyrics_prompt")
+        val FAVORITE_VIDEO_IDS = stringSetPreferencesKey("favorite_video_ids")
 
         val SONGS_SCROLL_INDEX = intPreferencesKey("songs_scroll_index")
         val SONGS_SCROLL_OFFSET = intPreferencesKey("songs_scroll_offset")
@@ -190,8 +194,10 @@ class PreferencesRepository(private val context: Context) {
             djFlowEnabled = prefs[Keys.DJ_FLOW] ?: false,
             savedAudioTreeUris = prefs[Keys.SAVED_AUDIO_TREES] ?: emptySet(),
             savedVideoTreeUris = prefs[Keys.SAVED_VIDEO_TREES] ?: emptySet(),
+            hasSeenSplash = prefs[Keys.HAS_SEEN_SPLASH] ?: false,
             hasSeenMissingCoverPrompt = prefs[Keys.SEEN_MISSING_COVER_PROMPT] ?: false,
             hasSeenMissingLyricsPrompt = prefs[Keys.SEEN_MISSING_LYRICS_PROMPT] ?: false,
+            favoriteVideoIds = prefs[Keys.FAVORITE_VIDEO_IDS] ?: emptySet(),
             songsScrollIndex = (prefs[Keys.SONGS_SCROLL_INDEX] ?: 0).coerceAtLeast(0),
             songsScrollOffset = (prefs[Keys.SONGS_SCROLL_OFFSET] ?: 0).coerceAtLeast(0),
             albumsScrollIndex = (prefs[Keys.ALBUMS_SCROLL_INDEX] ?: 0).coerceAtLeast(0),
@@ -344,12 +350,31 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setHasSeenSplash(seen: Boolean) {
+        context.tempoDataStore.edit { it[Keys.HAS_SEEN_SPLASH] = seen }
+    }
+
     suspend fun setHasSeenMissingCoverPrompt(seen: Boolean) {
         context.tempoDataStore.edit { it[Keys.SEEN_MISSING_COVER_PROMPT] = seen }
     }
 
     suspend fun setHasSeenMissingLyricsPrompt(seen: Boolean) {
         context.tempoDataStore.edit { it[Keys.SEEN_MISSING_LYRICS_PROMPT] = seen }
+    }
+
+    suspend fun toggleFavoriteVideo(videoId: String): Boolean {
+        var isNowFav = false
+        context.tempoDataStore.edit { prefs ->
+            val current = prefs[Keys.FAVORITE_VIDEO_IDS] ?: emptySet()
+            if (videoId in current) {
+                prefs[Keys.FAVORITE_VIDEO_IDS] = current - videoId
+                isNowFav = false
+            } else {
+                prefs[Keys.FAVORITE_VIDEO_IDS] = current + videoId
+                isNowFav = true
+            }
+        }
+        return isNowFav
     }
 
     suspend fun saveSongsScroll(index: Int, offset: Int) {

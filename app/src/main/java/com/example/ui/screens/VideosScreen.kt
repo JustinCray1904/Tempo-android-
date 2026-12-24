@@ -30,6 +30,9 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
@@ -38,6 +41,8 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LibraryAdd
@@ -47,7 +52,9 @@ import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Sort
+import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
@@ -77,6 +84,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -102,9 +110,12 @@ import com.example.ui.motion.tempoPressScale
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.withContext
+import java.io.File
 import com.example.ui.theme.LocalTempoPalette
 import com.example.ui.theme.MonoBadgeStyle
 
@@ -118,6 +129,7 @@ fun VideosScreen(
     isLibraryLoaded: Boolean = true,
     videosScrollIndex: Int = 0,
     videosScrollOffset: Int = 0,
+    favoriteVideoIds: Set<String> = emptySet(),
     onSaveVideosScroll: (Int, Int) -> Unit = { _, _ -> },
     onSelectSubTab: (VideoSubTab) -> Unit,
     onPickVideoFolder: () -> Unit,
@@ -127,6 +139,10 @@ fun VideosScreen(
     onLoadThumbnailUri: suspend (String) -> String? = { null },
     onPlayVideo: (VideoItem, Boolean) -> Unit,
     onDeleteVideo: (String) -> Unit,
+    onDeleteVideoFile: (VideoItem) -> Unit = { onDeleteVideo(it.id) },
+    onToggleFavoriteVideo: (String) -> Unit = {},
+    onShareVideo: (VideoItem) -> Unit = {},
+    onPickSubtitles: (VideoItem) -> Unit = {},
     onCreateVideoPlaylist: (String, List<String>) -> Unit,
     onRenameVideoPlaylist: (Long, String) -> Unit,
     onDeleteVideoPlaylist: (Long) -> Unit,
@@ -144,6 +160,7 @@ fun VideosScreen(
 
     var infoVideo by remember { mutableStateOf<VideoItem?>(null) }
     var addToPlaylistVideo by remember { mutableStateOf<VideoItem?>(null) }
+    var deleteConfirmVideo by remember { mutableStateOf<VideoItem?>(null) }
     var createPlaylistOpen by remember { mutableStateOf(false) }
     var createPlaylistSeedIds by remember { mutableStateOf<List<String>>(emptyList()) }
     var renamePlaylistTarget by remember { mutableStateOf<VideoPlaylistSummary?>(null) }
@@ -419,6 +436,7 @@ fun VideosScreen(
                     VideoSubTab.VIDEOS -> {
                         VideosFolderOrGridPage(
                             videos = longVideos,
+                            favoriteVideoIds = favoriteVideoIds,
                             openedFolderName = openedFolderName,
                             sortMode = sortMode,
                             onChangeSortMode = { sortMode = it },
@@ -431,21 +449,28 @@ fun VideosScreen(
                             onLoadThumbnailUri = onLoadThumbnailUri,
                             onPlayVideo = onPlayVideo,
                             onAddToPlaylist = { addToPlaylistVideo = it },
+                            onToggleFavorite = onToggleFavoriteVideo,
+                            onPickSubtitles = onPickSubtitles,
+                            onShareVideo = onShareVideo,
                             onShowInfo = { infoVideo = it },
-                            onDeleteVideo = onDeleteVideo
+                            onDeleteVideo = { vid -> deleteConfirmVideo = vid }
                         )
                     }
                     VideoSubTab.SHORTS -> {
                         ShortsGridPage(
                             shorts = shortVideos,
+                            favoriteVideoIds = favoriteVideoIds,
                             sortMode = sortMode,
                             onChangeSortMode = { sortMode = it },
                             bottomContentPadding = bottomContentPadding,
                             onLoadThumbnailUri = onLoadThumbnailUri,
                             onPlayVideo = onPlayVideo,
                             onAddToPlaylist = { addToPlaylistVideo = it },
+                            onToggleFavorite = onToggleFavoriteVideo,
+                            onPickSubtitles = onPickSubtitles,
+                            onShareVideo = onShareVideo,
                             onShowInfo = { infoVideo = it },
-                            onDeleteVideo = onDeleteVideo,
+                            onDeleteVideo = { vid -> deleteConfirmVideo = vid },
                             onPickFolder = onPickVideoFolder
                         )
                     }
@@ -453,6 +478,7 @@ fun VideosScreen(
                         VideoPlaylistsPage(
                             playlists = videoPlaylists,
                             videosById = videosById,
+                            favoriteVideoIds = favoriteVideoIds,
                             openedPlaylistId = openedPlaylistId,
                             bottomContentPadding = bottomContentPadding,
                             onOpenPlaylist = { openedPlaylistId = it },
@@ -468,6 +494,9 @@ fun VideosScreen(
                             },
                             onRequestAddVideos = { pl -> pickerForPlaylist = pl },
                             onRemoveVideoFromPlaylist = onRemoveVideoFromPlaylist,
+                            onToggleFavorite = onToggleFavoriteVideo,
+                            onPickSubtitles = onPickSubtitles,
+                            onShareVideo = onShareVideo,
                             onLoadThumbnailUri = onLoadThumbnailUri,
                             onPlayVideo = onPlayVideo,
                             onShowInfo = { infoVideo = it }
@@ -653,11 +682,45 @@ fun VideosScreen(
             }
         )
     }
+
+    // Delete Video File Confirmation Dialog
+    deleteConfirmVideo?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteConfirmVideo = null },
+            containerColor = palette.sheetSurface,
+            title = {
+                Text("Delete Video?", color = palette.inkPrimary)
+            },
+            text = {
+                Text(
+                    text = "Permanently delete \"${target.title}\" from your device? This cannot be undone.",
+                    color = palette.inkSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteVideoFile(target)
+                        deleteConfirmVideo = null
+                    },
+                    modifier = Modifier.testTag("confirm_delete_video_button")
+                ) {
+                    Text("Delete", color = palette.error, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteConfirmVideo = null }) {
+                    Text("Cancel", color = palette.inkSecondary)
+                }
+            }
+        )
+    }
 }
 
 @Composable
 private fun VideosFolderOrGridPage(
     videos: List<VideoItem>,
+    favoriteVideoIds: Set<String>,
     openedFolderName: String?,
     sortMode: VideoSortOrder,
     onChangeSortMode: (VideoSortOrder) -> Unit,
@@ -670,8 +733,11 @@ private fun VideosFolderOrGridPage(
     onLoadThumbnailUri: suspend (String) -> String?,
     onPlayVideo: (VideoItem, Boolean) -> Unit,
     onAddToPlaylist: (VideoItem) -> Unit,
+    onToggleFavorite: (String) -> Unit,
+    onPickSubtitles: (VideoItem) -> Unit,
+    onShareVideo: (VideoItem) -> Unit,
     onShowInfo: (VideoItem) -> Unit,
-    onDeleteVideo: (String) -> Unit
+    onDeleteVideo: (VideoItem) -> Unit
 ) {
     val palette = LocalTempoPalette.current
 
@@ -717,10 +783,14 @@ private fun VideosFolderOrGridPage(
             }
             VideoTwoColumnGrid(
                 videos = folderVideos,
+                favoriteVideoIds = favoriteVideoIds,
                 bottomContentPadding = bottomContentPadding,
                 onLoadThumbnailUri = onLoadThumbnailUri,
                 onPlayVideo = onPlayVideo,
                 onAddToPlaylist = onAddToPlaylist,
+                onToggleFavorite = onToggleFavorite,
+                onPickSubtitles = onPickSubtitles,
+                onShareVideo = onShareVideo,
                 onShowInfo = onShowInfo,
                 onDeleteVideo = onDeleteVideo
             )
@@ -793,12 +863,16 @@ private fun VideosFolderOrGridPage(
                             )
                             is VlcGridEntry.SingleVideo -> VlcVideoGridCard(
                                 video = entry.video,
+                                isFavorite = entry.video.id in favoriteVideoIds,
                                 onLoadThumbnailUri = onLoadThumbnailUri,
                                 onPlay = { onPlayVideo(entry.video, true) },
                                 onPlayFromStart = { onPlayVideo(entry.video, false) },
                                 onAddToPlaylist = { onAddToPlaylist(entry.video) },
+                                onToggleFavorite = { onToggleFavorite(entry.video.id) },
+                                onPickSubtitles = { onPickSubtitles(entry.video) },
+                                onShare = { onShareVideo(entry.video) },
                                 onShowInfo = { onShowInfo(entry.video) },
-                                onDelete = { onDeleteVideo(entry.video.id) }
+                                onDelete = { onDeleteVideo(entry.video) }
                             )
                         }
                     }
@@ -821,14 +895,18 @@ private sealed interface VlcGridEntry {
 @Composable
 private fun ShortsGridPage(
     shorts: List<VideoItem>,
+    favoriteVideoIds: Set<String>,
     sortMode: VideoSortOrder,
     onChangeSortMode: (VideoSortOrder) -> Unit,
     bottomContentPadding: Dp,
     onLoadThumbnailUri: suspend (String) -> String?,
     onPlayVideo: (VideoItem, Boolean) -> Unit,
     onAddToPlaylist: (VideoItem) -> Unit,
+    onToggleFavorite: (String) -> Unit,
+    onPickSubtitles: (VideoItem) -> Unit,
+    onShareVideo: (VideoItem) -> Unit,
     onShowInfo: (VideoItem) -> Unit,
-    onDeleteVideo: (String) -> Unit,
+    onDeleteVideo: (VideoItem) -> Unit,
     onPickFolder: () -> Unit
 ) {
     val palette = LocalTempoPalette.current
@@ -866,10 +944,14 @@ private fun ShortsGridPage(
             )
             VideoTwoColumnGrid(
                 videos = shorts,
+                favoriteVideoIds = favoriteVideoIds,
                 bottomContentPadding = bottomContentPadding,
                 onLoadThumbnailUri = onLoadThumbnailUri,
                 onPlayVideo = onPlayVideo,
                 onAddToPlaylist = onAddToPlaylist,
+                onToggleFavorite = onToggleFavorite,
+                onPickSubtitles = onPickSubtitles,
+                onShareVideo = onShareVideo,
                 onShowInfo = onShowInfo,
                 onDeleteVideo = onDeleteVideo
             )
@@ -881,6 +963,7 @@ private fun ShortsGridPage(
 private fun VideoPlaylistsPage(
     playlists: List<VideoPlaylistSummary>,
     videosById: Map<String, VideoItem>,
+    favoriteVideoIds: Set<String>,
     openedPlaylistId: Long?,
     bottomContentPadding: Dp,
     onOpenPlaylist: (Long) -> Unit,
@@ -890,6 +973,9 @@ private fun VideoPlaylistsPage(
     onDeletePlaylist: (VideoPlaylistSummary) -> Unit,
     onRequestAddVideos: (VideoPlaylistSummary) -> Unit,
     onRemoveVideoFromPlaylist: (Long, String) -> Unit,
+    onToggleFavorite: (String) -> Unit,
+    onPickSubtitles: (VideoItem) -> Unit,
+    onShareVideo: (VideoItem) -> Unit,
     onLoadThumbnailUri: suspend (String) -> String?,
     onPlayVideo: (VideoItem, Boolean) -> Unit,
     onShowInfo: (VideoItem) -> Unit
@@ -945,12 +1031,16 @@ private fun VideoPlaylistsPage(
             } else {
                 VideoTwoColumnGrid(
                     videos = plVideos,
+                    favoriteVideoIds = favoriteVideoIds,
                     bottomContentPadding = bottomContentPadding,
                     onLoadThumbnailUri = onLoadThumbnailUri,
                     onPlayVideo = onPlayVideo,
                     onAddToPlaylist = { _ -> onRequestAddVideos(opened) },
+                    onToggleFavorite = onToggleFavorite,
+                    onPickSubtitles = onPickSubtitles,
+                    onShareVideo = onShareVideo,
                     onShowInfo = onShowInfo,
-                    onDeleteVideo = { vidId -> onRemoveVideoFromPlaylist(opened.id, vidId) },
+                    onDeleteVideo = { vid -> onRemoveVideoFromPlaylist(opened.id, vid.id) },
                     removeLabel = "Remove from Playlist"
                 )
             }
@@ -1060,13 +1150,17 @@ private fun VideoPlaylistsPage(
 @Composable
 private fun VideoTwoColumnGrid(
     videos: List<VideoItem>,
+    favoriteVideoIds: Set<String> = emptySet(),
     bottomContentPadding: Dp,
     onLoadThumbnailUri: suspend (String) -> String?,
     onPlayVideo: (VideoItem, Boolean) -> Unit,
     onAddToPlaylist: (VideoItem) -> Unit,
+    onToggleFavorite: (String) -> Unit = {},
+    onPickSubtitles: (VideoItem) -> Unit = {},
+    onShareVideo: (VideoItem) -> Unit = {},
     onShowInfo: (VideoItem) -> Unit,
-    onDeleteVideo: (String) -> Unit,
-    removeLabel: String = "Remove"
+    onDeleteVideo: (VideoItem) -> Unit,
+    removeLabel: String = "Delete"
 ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val columns = if (maxWidth < 600.dp) GridCells.Fixed(2) else GridCells.Adaptive(minSize = 190.dp)
@@ -1079,12 +1173,16 @@ private fun VideoTwoColumnGrid(
             items(videos, key = { it.id }) { video ->
                 VlcVideoGridCard(
                     video = video,
+                    isFavorite = video.id in favoriteVideoIds,
                     onLoadThumbnailUri = onLoadThumbnailUri,
                     onPlay = { onPlayVideo(video, true) },
                     onPlayFromStart = { onPlayVideo(video, false) },
                     onAddToPlaylist = { onAddToPlaylist(video) },
+                    onToggleFavorite = { onToggleFavorite(video.id) },
+                    onPickSubtitles = { onPickSubtitles(video) },
+                    onShare = { onShareVideo(video) },
                     onShowInfo = { onShowInfo(video) },
-                    onDelete = { onDeleteVideo(video.id) },
+                    onDelete = { onDeleteVideo(video) },
                     removeLabel = removeLabel
                 )
             }
@@ -1095,19 +1193,66 @@ private fun VideoTwoColumnGrid(
 @Composable
 private fun VlcVideoGridCard(
     video: VideoItem,
+    isFavorite: Boolean = false,
     onLoadThumbnailUri: suspend (String) -> String?,
     onPlay: () -> Unit,
     onPlayFromStart: () -> Unit,
     onAddToPlaylist: () -> Unit,
+    onToggleFavorite: () -> Unit = {},
+    onPickSubtitles: () -> Unit = {},
+    onShare: () -> Unit = {},
     onShowInfo: () -> Unit,
     onDelete: () -> Unit,
-    removeLabel: String = "Remove"
+    removeLabel: String = "Delete"
 ) {
+    val context = LocalContext.current
     val palette = LocalTempoPalette.current
     var menuOpen by remember { mutableStateOf(false) }
     val thumbUri by produceState(initialValue = video.thumbnailUri, key1 = video.uri) {
         if (value.isNullOrBlank()) {
             value = onLoadThumbnailUri(video.uri)
+        }
+    }
+    // Sample top-right quadrant luminance off-main-thread so the 3-dot icon is crisp on light and dark thumbnails
+    val topRightIsLight by produceState(initialValue = false, key1 = thumbUri) {
+        val raw = thumbUri ?: return@produceState
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                val bmp = when {
+                    raw.startsWith("content://") -> context.contentResolver.openInputStream(Uri.parse(raw))?.use {
+                        BitmapFactory.decodeStream(it, null, opts)
+                    }
+                    raw.startsWith("file://") -> Uri.parse(raw).path?.let { BitmapFactory.decodeFile(it, opts) }
+                    raw.startsWith("/") -> File(raw).takeIf { it.exists() }?.let { BitmapFactory.decodeFile(it.absolutePath, opts) }
+                    else -> null
+                } ?: return@runCatching false
+                try {
+                    val xStart = (bmp.width * 0.65f).toInt().coerceIn(0, (bmp.width - 1).coerceAtLeast(0))
+                    val yEnd = (bmp.height * 0.35f).toInt().coerceIn(1, bmp.height.coerceAtLeast(1))
+                    var lumSum = 0.0
+                    var count = 0
+                    val stepX = ((bmp.width - xStart) / 6).coerceAtLeast(1)
+                    val stepY = (yEnd / 6).coerceAtLeast(1)
+                    var y = 0
+                    while (y < yEnd) {
+                        var x = xStart
+                        while (x < bmp.width) {
+                            val px = bmp.getPixel(x, y)
+                            val r = (px ushr 16) and 0xFF
+                            val g = (px ushr 8) and 0xFF
+                            val b = px and 0xFF
+                            lumSum += (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
+                            count++
+                            x += stepX
+                        }
+                        y += stepY
+                    }
+                    count > 0 && (lumSum / count) > 0.62
+                } finally {
+                    if (!bmp.isRecycled) bmp.recycle()
+                }
+            }.getOrDefault(false)
         }
     }
 
@@ -1180,18 +1325,28 @@ private fun VlcVideoGridCard(
                 }
             }
 
-            // Top-right 3-dot overflow menu
+            // Top-right 3-dot overflow menu with adaptive luminance contrast pill
             Box(modifier = Modifier.align(Alignment.TopEnd)) {
+                val menuIconTint = if (topRightIsLight) Color.Black else Color.White
+                val menuPillBg = if (topRightIsLight) Color.White.copy(alpha = 0.42f) else Color.Black.copy(alpha = 0.36f)
                 IconButton(
                     onClick = { menuOpen = true },
                     modifier = Modifier.testTag("video_menu_${video.id}")
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MoreVert,
-                        contentDescription = "Video options",
-                        tint = Color.White,
-                        modifier = Modifier.size(19.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(menuPillBg),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = "Video options",
+                            tint = menuIconTint,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
                 DropdownMenu(
                     expanded = menuOpen,
@@ -1213,6 +1368,27 @@ private fun VlcVideoGridCard(
                         text = { Text("Add to Playlist", color = palette.inkPrimary) },
                         leadingIcon = { Icon(Icons.Rounded.PlaylistAdd, null, tint = palette.primary) },
                         onClick = { menuOpen = false; onAddToPlaylist() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(if (isFavorite) "Remove from Favourites" else "Add to Favourites", color = palette.inkPrimary) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                contentDescription = null,
+                                tint = if (isFavorite) palette.primary else palette.inkSecondary
+                            )
+                        },
+                        onClick = { menuOpen = false; onToggleFavorite() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Download Subtitles", color = palette.inkPrimary) },
+                        leadingIcon = { Icon(Icons.Rounded.Subtitles, null, tint = palette.inkSecondary) },
+                        onClick = { menuOpen = false; onPickSubtitles() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Share", color = palette.inkPrimary) },
+                        leadingIcon = { Icon(Icons.Rounded.Share, null, tint = palette.inkSecondary) },
+                        onClick = { menuOpen = false; onShare() }
                     )
                     DropdownMenuItem(
                         text = { Text("Folder & Info", color = palette.inkPrimary) },
@@ -1345,7 +1521,15 @@ private fun VlcMosaicGridCard(
 
             Box(modifier = Modifier.align(Alignment.TopEnd)) {
                 IconButton(onClick = { onToggleMenu(true) }) {
-                    Icon(Icons.Rounded.MoreVert, "Options", tint = Color.White, modifier = Modifier.size(19.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.36f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.MoreVert, "Options", tint = Color.White, modifier = Modifier.size(18.dp))
+                    }
                 }
                 DropdownMenu(
                     expanded = menuOpen,

@@ -10,16 +10,18 @@ import com.example.data.model.EqualizerParams
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
+import kotlin.math.sqrt
 
 /**
  * Real-time in-process stereo AudioProcessor running directly inside ExoPlayer's
- * audio render chain — handles 5-band Equalizer, Audio Mod DSP, and sub-bass
- * BeatTracker telemetry with zero silence gap on toggle.
+ * audio render chain — handles 5-band Equalizer, Audio Mod DSP, sub-bass
+ * BeatTracker telemetry, and optional trailing-silence detection for crossfades.
  */
 @OptIn(UnstableApi::class)
 class TempoEffectsAudioProcessor(
     private val onEnergySample: ((Float) -> Unit)? = null,
-    private val onVisualizerBands: ((FloatArray) -> Unit)? = null
+    private val onVisualizerBands: ((FloatArray) -> Unit)? = null,
+    private val onQuietEndingDetected: (() -> Unit)? = null
 ) : BaseAudioProcessor() {
 
     @Volatile
@@ -63,9 +65,12 @@ class TempoEffectsAudioProcessor(
     private var delayWritePos = 0
     private var delaySamples = 1
 
-    // Beat tracker, FFT band analyzer & telemetry throttling
+    // Beat tracker, FFT band analyzer, trailing-silence detector & telemetry throttling
     private val beatTracker = TempoDspMath.BeatTracker(44100)
     private val fftBars = TempoDspMath.SimpleFftBars()
+    private val tailSilenceDetector = TailSilenceDetector()
+    @Volatile
+    private var tailSilenceDetectionEnabled: Boolean = false
     private var energyAccum = 0f
     private var energyCount = 0
 
@@ -86,6 +91,15 @@ class TempoEffectsAudioProcessor(
         forceBypassForVideo = bypass
     }
 
+    fun setTailSilenceDetectionEnabled(enabled: Boolean) {
+        if (tailSilenceDetectionEnabled != enabled) {
+            tailSilenceDetectionEnabled = enabled
+            if (!enabled) {
+                tailSilenceDetector.reset()
+            }
+        }
+    }
+
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
             return AudioProcessor.AudioFormat.NOT_SET
@@ -96,6 +110,7 @@ class TempoEffectsAudioProcessor(
         sampleRate = inputAudioFormat.sampleRate.coerceAtLeast(8000)
         channelCount = inputAudioFormat.channelCount
         beatTracker.configure(sampleRate)
+        tailSilenceDetector.configure(sampleRate)
         initBuffers(sampleRate)
         recomputeFilters(targetParams)
         recomputeEqFilters(targetEq)
@@ -137,6 +152,7 @@ class TempoEffectsAudioProcessor(
         val normGain = if (forceBypassForVideo) 1f else normalizationGain
         val hasNormGain = abs(normGain - 1f) > 0.005f
         val bandsCallback = if (forceBypassForVideo) null else onVisualizerBands
+        val detectTailSilence = tailSilenceDetectionEnabled && !forceBypassForVideo && onQuietEndingDetected != null
 
         // Fast pass-through when AudioMod DSP, 5-band EQ, and loudness gain are all inactive/flat
         if (!hasDspMod && !activeEq && !hasNormGain) {
@@ -153,6 +169,9 @@ class TempoEffectsAudioProcessor(
                     outputBuffer.putShort(sR)
                     val mono = (sL + sR) / 65536f
                     fftBars.pushMonoSample(mono, bandsCallback)
+                    if (detectTailSilence && tailSilenceDetector.pushSample(mono)) {
+                        onQuietEndingDetected?.invoke()
+                    }
                     if ((idx and 3) == 0) {
                         val absMono = abs(mono)
                         if (absMono > localPeak) localPeak = absMono
@@ -167,6 +186,9 @@ class TempoEffectsAudioProcessor(
                 outputBuffer.putShort(s)
                 val norm = s / 32768f
                 fftBars.pushMonoSample(norm, bandsCallback)
+                if (detectTailSilence && tailSilenceDetector.pushSample(norm)) {
+                    onQuietEndingDetected?.invoke()
+                }
                 val absNorm = abs(norm)
                 if (absNorm > localPeak) localPeak = absNorm
                 bassSum += beatTracker.stepLowPass(norm)
@@ -273,6 +295,9 @@ class TempoEffectsAudioProcessor(
 
                 val monoOut = (l + r) * 0.5f
                 fftBars.pushMonoSample(monoOut, bandsCallback)
+                if (detectTailSilence && tailSilenceDetector.pushSample(monoOut)) {
+                    onQuietEndingDetected?.invoke()
+                }
                 val p = maxOf(abs(l), abs(r))
                 if (p > framePeak) framePeak = p
                 if ((sampleIdx and 3) == 0) {
@@ -317,6 +342,9 @@ class TempoEffectsAudioProcessor(
                 m *= compGain * normGain
                 m = if (limiter) TempoDspMath.softLimit(m) else m.coerceIn(-1f, 1f)
                 fftBars.pushMonoSample(m, bandsCallback)
+                if (detectTailSilence && tailSilenceDetector.pushSample(m)) {
+                    onQuietEndingDetected?.invoke()
+                }
                 val p = abs(m)
                 if (p > framePeak) framePeak = p
                 if ((sampleIdx and 3) == 0) {
@@ -412,6 +440,7 @@ class TempoEffectsAudioProcessor(
     private fun clearDelayLines() {
         beatTracker.reset()
         fftBars.reset()
+        tailSilenceDetector.reset()
         bassL.reset(); bassR.reset()
         lpL.reset(); lpR.reset()
         hpL.reset(); hpR.reset()
@@ -424,6 +453,65 @@ class TempoEffectsAudioProcessor(
         delayBufL.fill(0f)
         delayBufR.fill(0f)
         delayWritePos = 0
+    }
+
+    /**
+     * Rolling RMS silence detector for track endings: returns true exactly once when
+     * rolling 50ms RMS stays below [rmsThreshold] (~-38 dB) for [holdDurationSec] continuously.
+     */
+    class TailSilenceDetector(
+        private val rmsThreshold: Float = DEFAULT_RMS_THRESHOLD,
+        private val holdDurationSec: Float = DEFAULT_HOLD_DURATION_SEC
+    ) {
+        private var sampleRate = 44100
+        private var windowSamples = 2205
+        private var requiredQuietSamples = 41895
+        private var sumSq = 0.0
+        private var windowCount = 0
+        private var quietAccumSamples = 0
+        private var triggered = false
+
+        fun configure(sr: Int) {
+            sampleRate = sr.coerceAtLeast(8000)
+            windowSamples = (sampleRate * 0.05f).toInt().coerceAtLeast(64)
+            requiredQuietSamples = (sampleRate * holdDurationSec).toInt().coerceAtLeast(windowSamples)
+            reset()
+        }
+
+        fun reset() {
+            sumSq = 0.0
+            windowCount = 0
+            quietAccumSamples = 0
+            triggered = false
+        }
+
+        fun pushSample(monoSample: Float): Boolean {
+            if (triggered) return false
+            val s = monoSample.toDouble()
+            sumSq += s * s
+            windowCount++
+            if (windowCount >= windowSamples) {
+                val rms = sqrt(sumSq / windowCount).toFloat()
+                sumSq = 0.0
+                if (rms < rmsThreshold) {
+                    quietAccumSamples += windowCount
+                    if (quietAccumSamples >= requiredQuietSamples) {
+                        triggered = true
+                        windowCount = 0
+                        return true
+                    }
+                } else {
+                    quietAccumSamples = 0
+                }
+                windowCount = 0
+            }
+            return false
+        }
+
+        companion object {
+            const val DEFAULT_RMS_THRESHOLD = 0.012f
+            const val DEFAULT_HOLD_DURATION_SEC = 0.95f
+        }
     }
 
     private class CombFilter(size: Int) {

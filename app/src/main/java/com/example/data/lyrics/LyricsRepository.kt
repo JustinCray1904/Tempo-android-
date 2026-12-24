@@ -89,19 +89,21 @@ class LyricsRepository(
 
         // 2. Check encrypted offline `.tempo` cache (keyed by contentHash)
         if (!forceRefresh) {
-            val cachedText = assetCache.readLyrics(contentHash)
-            if (!cachedText.isNullOrBlank()) {
+            val cachedText = assetCache.readLyrics(contentHash)?.takeIf { isValidLyricsText(it) }
+            if (cachedText != null) {
                 val lines = LrcParser.parse(cachedText)
-                return@withContext LyricsFetchResult.Success(
-                    TrackLyrics(
-                        trackUri = track.uri,
-                        title = effectiveTitle,
-                        artist = effectiveArtist,
-                        isSynced = lines.any { it.timeMs >= 0L },
-                        lines = lines,
-                        source = LyricsSource.CACHED_OFFLINE
+                if (lines.isNotEmpty()) {
+                    return@withContext LyricsFetchResult.Success(
+                        TrackLyrics(
+                            trackUri = track.uri,
+                            title = effectiveTitle,
+                            artist = effectiveArtist,
+                            isSynced = lines.any { it.timeMs >= 0L },
+                            lines = lines,
+                            source = LyricsSource.CACHED_OFFLINE
+                        )
                     )
-                )
+                }
             }
         }
 
@@ -121,19 +123,21 @@ class LyricsRepository(
             durationSeconds = (track.durationMs / 1000L).toInt()
         )
 
-        if (!onlineContent.isNullOrBlank()) {
-            assetCache.writeLyrics(contentHash, onlineContent)
+        if (onlineContent != null && isValidLyricsText(onlineContent)) {
             val lines = LrcParser.parse(onlineContent)
-            return@withContext LyricsFetchResult.Success(
-                TrackLyrics(
-                    trackUri = track.uri,
-                    title = effectiveTitle,
-                    artist = effectiveArtist,
-                    isSynced = lines.any { it.timeMs >= 0L },
-                    lines = lines,
-                    source = LyricsSource.LRCLIB_ONLINE
+            if (lines.isNotEmpty()) {
+                assetCache.writeLyrics(contentHash, onlineContent)
+                return@withContext LyricsFetchResult.Success(
+                    TrackLyrics(
+                        trackUri = track.uri,
+                        title = effectiveTitle,
+                        artist = effectiveArtist,
+                        isSynced = lines.any { it.timeMs >= 0L },
+                        lines = lines,
+                        source = LyricsSource.LRCLIB_ONLINE
+                    )
                 )
-            )
+            }
         }
 
         LyricsFetchResult.NotFound()
@@ -236,27 +240,40 @@ class LyricsRepository(
             val array = JSONArray(searchJson)
             for (i in 0 until array.length()) {
                 val item = array.getJSONObject(i)
-                val synced = item.optString("syncedLyrics").takeIf { it.isNotBlank() }
+                val synced = optNonNullString(item, "syncedLyrics")
                 if (synced != null) return@runCatching synced
             }
             for (i in 0 until array.length()) {
                 val item = array.getJSONObject(i)
-                val plain = item.optString("plainLyrics").takeIf { it.isNotBlank() }
+                val plain = optNonNullString(item, "plainLyrics")
                 if (plain != null) return@runCatching plain
             }
             null
         }.getOrNull()
     }
 
-    private fun extractLyricsFromJson(jsonStr: String): String? {
+    internal fun extractLyricsFromJson(jsonStr: String): String? {
         return runCatching {
             val obj = JSONObject(jsonStr)
-            val synced = obj.optString("syncedLyrics").takeIf { it.isNotBlank() }
+            val synced = optNonNullString(obj, "syncedLyrics")
             if (synced != null) return@runCatching synced
-            val plain = obj.optString("plainLyrics").takeIf { it.isNotBlank() }
+            val plain = optNonNullString(obj, "plainLyrics")
             if (plain != null) return@runCatching plain
             null
         }.getOrNull()
+    }
+
+    companion object {
+        fun isValidLyricsText(raw: String?): Boolean {
+            val trimmed = raw?.trim().orEmpty()
+            return trimmed.isNotEmpty() && !trimmed.equals("null", ignoreCase = true)
+        }
+
+        fun optNonNullString(obj: JSONObject, key: String): String? {
+            if (!obj.has(key) || obj.isNull(key)) return null
+            val raw = obj.optString(key, "").trim()
+            return raw.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+        }
     }
 
     private fun httpGet(urlStr: String): String? {

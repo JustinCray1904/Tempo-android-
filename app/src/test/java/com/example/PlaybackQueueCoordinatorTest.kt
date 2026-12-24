@@ -104,11 +104,12 @@ class PlaybackQueueCoordinatorTest {
     }
 
     @Test
-    fun crossfadeSkipsOnQuietTailShortTrackUnknownDurationAndSleepEndOfTrack() {
+    fun crossfadeBlendsQuietTailAndCapsShortTrackWhileSkippingTooShortOrUnknownOrSleepEnd() {
         val coord = PlaybackQueueCoordinator(Random(7))
         coord.setQueue(makeTracks(4), startIndex = 0, shuffle = false, repeat = RepeatMode.ALL)
 
-        assertNull(
+        assertEquals(
+            1 to 6_000L,
             coord.crossfadeTarget(
                 crossfadeSeconds = 6,
                 durationMs = 180_000L,
@@ -121,8 +122,8 @@ class PlaybackQueueCoordinatorTest {
         assertNull(
             coord.crossfadeTarget(
                 crossfadeSeconds = 12,
-                durationMs = 13_000L, // too short for 12s blend + 2s guard
-                positionMs = 5_000L,
+                durationMs = 3_500L, // below 4s minimum crossfade track length
+                positionMs = 2_000L,
                 isCrossfading = false,
                 sleepEndOfTrack = false,
                 tailIsQuiet = false

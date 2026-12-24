@@ -1,0 +1,61 @@
+You are doing the final bug-fix and UI polish pass on "Tempo" (Android, Kotlin, Jetpack Compose, Media3 ExoPlayer, Room, DataStore).
+Do NOT add Vault / Anonymous Mode features. Preserve `applicationId`, `minSdk`, and `signingConfigs`. Do NOT rewrite working modules—apply clean, minimal, surgical fixes for every item below.
+
+### 1. Cold-Start Speed & Stop Flashing Empty Library
+- Currently on cold start, Tempo spins for ~6s, then flashes `"Your offline library is ready"` for ~2s even when 924 tracks are already cached in Room.
+- **Fix:**
+  - Load cached Room rows (`cached_audio` / `imported_audio` / `videos`) immediately on an IO dispatcher as the very first action on launch—do NOT block startup with scanning, cover decryption for off-screen rows, or folder walks.
+  - Keep `isLibraryLoaded` strictly `false` until Room emits its real snapshot, and NEVER render the empty-library onboarding card if cached rows exist or while Room is still initializing.
+  - Run quiet delta sync strictly AFTER the cached library is already visible on screen.
+
+### 2. Circular Visualizer — Match Tempo PC Look
+- Replace the wide-spaced, thick 32-tick ring with a tighter, denser radial visualizer matching Tempo PC:
+  - **64–96 thin, uniform radial bars** hugging closely around the circular cover edge with a subtle soft glow.
+  - Stronger dynamic reactivity (logarithmic gain / bass-mid boost + fast attack / smooth decay) driven by `SimpleFftBars` (`hopCount = 1024`, ~30–40 fps max).
+  - Rest cleanly when paused.
+- **Fix circular cover crop:** Apply `ContentScale.Crop` (and optional slight zoom/edge crop if baked-in black letterboxing is detected on YouTube thumbnails like `VEVO` videos) so widescreen covers fill the circle edge-to-edge with zero black bars.
+
+### 3. Artwork Color Extraction & Fluid Liquid Blobs (Match Tempo PC)
+- Right now covers like `Beautiful People` and `8PM` fall back to flat dead black instead of matching Tempo PC.
+- **Fix Palette Extraction:**
+  - Extract a true multi-color palette from the artwork weighted by pixel presence—do NOT strip out white, black, or grey on monochrome covers (e.g., `Polo G - Flex` should pull white + black + grey; a white-dominant cover should glow predominantly white/silver; colorful covers like `The Light` or `Spaceship` should blend their actual primary + secondary hues).
+- **Fluid Background Blobs:**
+  - Animate 2–3 soft, heavily blurred radial gradient blobs using those extracted colors so they drift smoothly like liquid behind the Now Playing screen (zero flat static gradient).
+
+### 4. Lyrics Window Redesign — Match Tempo PC Exactly
+- **No rectangular container / harsh box:** Remove the solid dark/tinted card box behind synced lyrics so the lyrics float directly over the animated blurred artwork background (matching Tempo PC). Keep the "No Lyrics Yet" card clean with consistent subtle shadow/elevation and border treatment across Light, Dark, and Glass themes.
+- **Vertical alpha fade mask (top & bottom):** Apply a smooth vertical fading-edge mask (`graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)` + `drawWithContent` using `BlendMode.DstIn` and a vertical `Brush.verticalGradient` from `Transparent` -> `Black` -> `Black` -> `Transparent`) so lyrics dissolve seamlessly into the background at both the top and bottom instead of getting clipped sharply.
+- **Bold typography & progressive opacity:**
+  - Use **bold** (`FontWeight.Bold`) rounded/clean sans-serif text for all lyric lines, generously sized with comfortable line spacing.
+  - **Active line:** Crisp full-opacity bright white (`alpha = 1f`), slightly scaled up for clear focus.
+  - **Inactive lines:** Dimmed progressively based on distance from the active line (e.g., adjacent lines ~`0.55f`, further lines ~`0.30f` fading into the edge mask), with smooth auto-scroll keeping the active line centered.
+
+### 5. Cover Art Search Query Sanitization (Fix `y2mate.com` / Junk Artist Bugs)
+- Right now a track with Artist = `y2mate.com` searches YouTube for `"y2mate.com Agora Hills"` and grabs a garbage `"y2mate YouTube Download Video"` red thumbnail.
+- **Fix:** Maintain a strict blocklist/sanitizer applied to **both Title AND Artist** before querying iTunes OR YouTube:
+  - Strip domains and junk tags: `y2mate.com`, `y2mate`, `JustNaija.com`, `Latestnaijamusic.com`, `Bazenation.com`, `naijalord.com.ng`, `Soundcitiz.com`, `Unknown Artist`, `Music`, `Download`, `Downloads`, `.mp3`/`.m4a`/`.flac`, bitrate/BPM tags, `Official Video`, `Lyrics`, `Audio`, etc.
+  - If the cleaned artist is empty or junk, search using only the cleaned title (with `"official audio"` or `"song"` appended for YouTube fallback).
+  - Never accept a thumbnail/result whose YouTube video title contains `"y2mate"`, `"downloader"`, `"download video"`, or `"converter"`.
+- Ensure **Refetch Cover** bypasses both Coil memory cache and existing `.tempo` cache, bumps `artworkRevision`, and propagates updated art immediately to **Songs**, **Albums**, **Artists**, and the **Mini-player**.
+
+### 6. Search Bar Layout Glitch (Empty Gap Above Filter Chips)
+- Fix the random large empty vertical gap appearing above the `Filter` / `Title (A-Z)` chips during search (seen on `"cursed g"` empty state and `"all gir"` results).
+- Lock the search header/bar layout with stable `Column` spacing / clean `animateContentSize` and remove any dynamic `Spacer` or `weight()` jumping when result count changes.
+
+### 7. Glass Theme Drawer Blur (`Up Next`, Artist/Album Bottom Sheets)
+- In Dark and Light mode the drawers look fine, **but in Glass theme** they render with a blue-tinted, see-through background where underlying list rows bleed through harshly.
+- **Fix:** Remove the blue tint and harsh transparency on Glass theme bottom sheets/drawers. Apply a proper frosted/blurred surface backing (using `RenderEffect.createBlurEffect` on API 31+ with a clean, neutral translucent dark frosted scrim fallback on API 28–30) so content behind the drawer is softly blurred and never distractingly readable.
+
+### 8. Quick Add (`+`) Button on Now Playing
+- Add a **`+` (Add to Playlist / Quick Actions)** icon button directly on the **Now Playing** screen (alongside the Lyrics `Tt`, Favorite Heart, and 3-dot buttons) so users can add the current song to a playlist in one tap.
+
+### 9. Liquid-Glass Play Button & Seek Bar Thumb (Glass Theme Only)
+- **Play/Pause Button (Glass theme only):** Style the center circular Play/Pause button to match a glossy liquid-glass bubble (no flat solid fill):
+  - Translucent frosted fill (`Color.White.copy(alpha = 0.14f)` over the live blurred backdrop).
+  - Crisp specular rim border (`1.dp–1.5.dp`) using a diagonal `Brush.linearGradient` (`White 0.65f` top-left -> `Transparent` / `White 0.12f` middle -> `White 0.45f` bottom-right) for that real glass edge highlight.
+  - Subtle inner soft glow / top-half sheen and crisp bright white Play/Pause icon.
+- **Seek Bar Thumb / Dot (Glass theme only):** Match the exact same liquid-glass look on the seek bar thumb:
+  - Translucent circular glass bead with a subtle diagonal white specular rim border and gentle drop shadow/glow over the active track.
+- Leave **Light** and **Dark** theme Play/Pause buttons and seek bar thumbs completely unchanged.
+
+After applying all fixes, compile and run `testDebugUnitTest`, and report a concise summary of every file changed and test result.

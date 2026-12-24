@@ -3,6 +3,7 @@ package com.example.ui
 import android.app.Application
 import android.content.ComponentName
 import android.content.Context
+import android.content.IntentSender
 import android.net.Uri
 import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
@@ -61,9 +62,11 @@ import com.example.playback.VideoPlaybackSnapshot
 import com.example.playback.VideoTrackOption
 import com.example.ui.motion.MotionConfig
 import com.example.ui.motion.resolveMotionConfig
+import com.example.ui.theme.ArtworkColorExtractor
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -73,11 +76,13 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import java.io.File
 
 data class AudioModUiState(
@@ -160,6 +165,15 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     private val _currentCoverBytes = MutableStateFlow<ByteArray?>(null)
     val currentCoverBytes: StateFlow<ByteArray?> = _currentCoverBytes.asStateFlow()
 
+    private val _fetchedCoversByHash = MutableStateFlow<Map<String, ByteArray>>(emptyMap())
+    val fetchedCoversByHash: StateFlow<Map<String, ByteArray>> = _fetchedCoversByHash.asStateFlow()
+
+    private val _artworkRevisions = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val artworkRevisions: StateFlow<Map<String, Int>> = _artworkRevisions.asStateFlow()
+
+    private val _pendingDeleteVideoConsent = MutableStateFlow<Pair<IntentSender, String>?>(null)
+    val pendingDeleteVideoConsent: StateFlow<Pair<IntentSender, String>?> = _pendingDeleteVideoConsent.asStateFlow()
+
     private val _isCoverFetching = MutableStateFlow(false)
     val isCoverFetching: StateFlow<Boolean> = _isCoverFetching.asStateFlow()
 
@@ -169,6 +183,7 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     private val _showLyricsSearchDialog = MutableStateFlow(false)
     val showLyricsSearchDialog: StateFlow<Boolean> = _showLyricsSearchDialog.asStateFlow()
 
+    private val _roomLoadedCount = MutableStateFlow(-1)
     private val _isLibraryLoaded = MutableStateFlow(false)
     val isLibraryLoaded: StateFlow<Boolean> = _isLibraryLoaded.asStateFlow()
 
@@ -261,25 +276,25 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
 
     val playlists: StateFlow<List<PlaylistSummary>> = repository.playlists.stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
+        started = SharingStarted.Eagerly,
         initialValue = emptyList()
     )
 
     val videoPlaylists: StateFlow<List<VideoPlaylistSummary>> = repository.videoPlaylists.stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
+        started = SharingStarted.Eagerly,
         initialValue = emptyList()
     )
 
     val videos: StateFlow<List<VideoItem>> = repository.videos.stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
+        started = SharingStarted.Eagerly,
         initialValue = emptyList()
     )
 
     val favorites: StateFlow<Set<String>> = repository.favorites.stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
+        started = SharingStarted.Eagerly,
         initialValue = emptySet()
     )
 
@@ -292,9 +307,6 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         repository.importedAudioTracks,
         _hiddenTrackUris
     ) { cached, imported, hidden ->
-        if (!_isLibraryLoaded.value) {
-            _isLibraryLoaded.value = true
-        }
         val seenUris = HashSet<String>()
         val merged = ArrayList<Track>(cached.size + imported.size)
         for (t in cached) {
@@ -304,10 +316,11 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
             if (t.uri !in hidden && seenUris.add(t.uri)) merged.add(t)
         }
         merged.sortBy { it.title.lowercase() }
+        _roomLoadedCount.value = merged.size
         merged
     }
         .flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val allTracks: StateFlow<List<Track>> = combine(
         rawMergedTracks,
@@ -316,12 +329,12 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         raw.map { t -> if (t.isFavorite == (t.uri in favs)) t else t.copy(isFavorite = t.uri in favs) }
     }
         .flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val organizedBaseLibrary: StateFlow<List<StackedTrack>> = rawMergedTracks
         .map { raw -> TrackMetadataIntelligence.organizeLibrary(raw) }
         .flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val stackedLibrary: StateFlow<List<StackedTrack>> = combine(
         organizedBaseLibrary,
@@ -334,7 +347,7 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
         .flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val filteredStackedTracks: StateFlow<List<StackedTrack>> = combine(
         stackedLibrary,
@@ -361,7 +374,7 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                 .map { it.first }
         }
 
-        if (q.isNotEmpty()) {
+        val result = if (q.isNotEmpty()) {
             searchFiltered
         } else {
             when (sortOrder) {
@@ -375,14 +388,19 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+        val roomCount = _roomLoadedCount.value
+        if (!_isLibraryLoaded.value && roomCount >= 0 && (stacked.isNotEmpty() || roomCount == 0)) {
+            _isLibraryLoaded.value = true
+        }
+        result
     }
         .flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val filteredTracks: StateFlow<List<Track>> = filteredStackedTracks
         .map { stacked -> stacked.map { it.primary } }
         .flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     /**
      * #1 Most Played track (> 15 plays strictly enforced in SmartStatsEngine).
@@ -420,7 +438,7 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
             }.sortedBy { it.title.lowercase() }
         }
         .flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val artists: StateFlow<List<Artist>> = filteredTracks
         .map { tracks ->
@@ -433,7 +451,7 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
             }.sortedBy { it.name.lowercase() }
         }
         .flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     init {
         bindPlaybackService()
@@ -548,9 +566,11 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                                 forceRefresh = false,
                                 allowNetwork = false
                             )
-                            val cachedCover = if (track.albumArtUri.isNullOrBlank()) {
-                                coverArtFetcher.getCachedCoverBytes(trackHash)
-                            } else null
+                            val cachedCover = _fetchedCoversByHash.value[trackHash]
+                                ?: coverArtFetcher.getCachedCoverBytes(trackHash)
+                            if (cachedCover != null && _fetchedCoversByHash.value[trackHash] == null) {
+                                _fetchedCoversByHash.value = _fetchedCoversByHash.value + (trackHash to cachedCover)
+                            }
                             if (playback.value.currentTrack?.uri == track.uri) {
                                 _currentLyrics.value = cachedLyrics
                                 _currentCoverBytes.value = cachedCover
@@ -598,6 +618,24 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 .collect { library ->
                     intelligenceStore.scheduleLibraryScan(library)
+                    // Lazily hydrate cached encrypted covers strictly off main thread after cached library paints
+                    if (library.isNotEmpty()) {
+                        launch(Dispatchers.IO) {
+                            delay(250L)
+                            val existing = _fetchedCoversByHash.value
+                            val loaded = HashMap<String, ByteArray>()
+                            for (item in library) {
+                                val t = item.primary
+                                val hash = hashForTrack(t)
+                                if (hash in existing || !t.albumArtUri.isNullOrBlank()) continue
+                                val bytes = coverArtFetcher.getCachedCoverBytes(hash)
+                                if (bytes != null) loaded[hash] = bytes
+                            }
+                            if (loaded.isNotEmpty()) {
+                                _fetchedCoversByHash.value = _fetchedCoversByHash.value + loaded
+                            }
+                        }
+                    }
                 }
         }
     }
@@ -800,18 +838,31 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isCoverFetching.value = true
             val hash = hashForTrack(track)
-            if (forceRefresh) {
-                coverArtFetcher.clearCover(hash)
-            }
+            // Never delete existing cached .tempo cover before a replacement downloads cleanly
             when (val res = coverArtFetcher.fetchAndCacheCover(track, hash)) {
                 is CoverArtFetchResult.Success -> {
+                    val nextRev = (_artworkRevisions.value[hash] ?: 0) + 1
+                    _fetchedCoversByHash.value = _fetchedCoversByHash.value + (hash to res.jpegBytes)
+                    _artworkRevisions.value = _artworkRevisions.value + (hash to nextRev)
+                    ArtworkColorExtractor.evict("cover_${hash}")
+                    ArtworkColorExtractor.evict("cover_${hash}_r${nextRev - 1}")
+                    ArtworkColorExtractor.evict("tempo_cover_${track.id}_r${nextRev - 1}")
+                    ArtworkColorExtractor.evict("tempo_cover_${track.id}_r$nextRev")
+                    if (!track.albumArtUri.isNullOrBlank()) {
+                        ArtworkColorExtractor.evict(track.albumArtUri)
+                    }
+                    withContext(Dispatchers.IO) {
+                        runCatching { Coil.imageLoader(context).memoryCache?.clear() }
+                    }
                     if (playback.value.currentTrack?.uri == track.uri) {
                         _currentCoverBytes.value = res.jpegBytes
                     }
-                    emitToast("Cover art saved from ${res.sourceLabel}.")
+                    emitToast("Cover art updated from ${res.sourceLabel}.")
                 }
                 is CoverArtFetchResult.Offline -> emitToast(res.message)
-                is CoverArtFetchResult.NotFound -> emitToast(res.message)
+                is CoverArtFetchResult.NotFound -> emitToast(
+                    if (forceRefresh) "No new cover art found online." else res.message
+                )
             }
             _isCoverFetching.value = false
         }
@@ -820,7 +871,15 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     fun clearCoverArtForCurrentTrack() {
         val track = playback.value.currentTrack ?: return
         viewModelScope.launch {
-            coverArtFetcher.clearCover(hashForTrack(track))
+            val hash = hashForTrack(track)
+            coverArtFetcher.clearCover(hash)
+            val nextRev = (_artworkRevisions.value[hash] ?: 0) + 1
+            _fetchedCoversByHash.value = _fetchedCoversByHash.value - hash
+            _artworkRevisions.value = _artworkRevisions.value + (hash to nextRev)
+            ArtworkColorExtractor.evict("cover_${hash}")
+            ArtworkColorExtractor.evict("cover_${hash}_r${nextRev - 1}")
+            ArtworkColorExtractor.evict("tempo_cover_${track.id}_r${nextRev - 1}")
+            ArtworkColorExtractor.evict("tempo_cover_${track.id}_r$nextRev")
             _currentCoverBytes.value = null
             emitToast("Fetched cover removed.")
         }
@@ -837,9 +896,15 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     fun clearAllFetchedCovers() {
         viewModelScope.launch {
             val count = coverArtFetcher.clearAllFetchedCovers()
+            _fetchedCoversByHash.value = emptyMap()
+            _artworkRevisions.value = _artworkRevisions.value.mapValues { it.value + 1 }
             _currentCoverBytes.value = null
             emitToast(if (count > 0) "Cleared $count fetched cover(s)." else "No fetched covers to clear.")
         }
+    }
+
+    fun markSeenSplash() {
+        viewModelScope.launch { repository.preferencesRepository.setHasSeenSplash(true) }
     }
 
     fun markSeenMissingCoverPrompt() {
@@ -848,6 +913,13 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
 
     fun markSeenMissingLyricsPrompt() {
         viewModelScope.launch { repository.preferencesRepository.setHasSeenMissingLyricsPrompt(true) }
+    }
+
+    fun toggleFavoriteVideo(videoId: String) {
+        viewModelScope.launch {
+            val added = repository.preferencesRepository.toggleFavoriteVideo(videoId)
+            emitToast(if (added) "Added video to favourites." else "Removed from favourites.")
+        }
     }
 
     fun saveSongsScroll(index: Int, offset: Int) {
@@ -882,18 +954,22 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         if (!quietAudioSyncedOnce) {
             quietAudioSyncedOnce = true
             viewModelScope.launch {
+                // Wait for Room cached emission so UI paints immediately before any background delta sync
+                _isLibraryLoaded.first { it }
+                yield()
                 if (audioGranted) {
                     runCatching { repository.reconcileDeviceAudioDelta() }
                 }
                 if (repository.preferencesRepository.current().savedAudioTreeUris.isNotEmpty()) {
                     runCatching { repository.reconcileSavedAudioTreesDelta() }
                 }
-                _isLibraryLoaded.value = true
             }
         }
         if ((videoGrantedOrPartial || preferences.value.savedVideoTreeUris.isNotEmpty()) && !quietVideoSyncedOnce) {
             quietVideoSyncedOnce = true
             viewModelScope.launch {
+                _isLibraryLoaded.first { it }
+                yield()
                 runCatching { repository.reconcileDeviceVideosDelta() }
             }
         }
@@ -1015,6 +1091,39 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun deleteVideoFile(video: VideoItem) {
+        if (videoSnapshot.value.activeVideo?.id == video.id) {
+            closeVideoPlayer()
+        }
+        viewModelScope.launch {
+            when (val res = repository.deleteVideoFile(video)) {
+                is TempoRepository.VideoFileDeleteResult.Deleted -> {
+                    emitToast("Deleted \"${video.title}\".")
+                }
+                is TempoRepository.VideoFileDeleteResult.NeedsUserConsent -> {
+                    _pendingDeleteVideoConsent.value = res.intentSender to res.videoId
+                }
+                is TempoRepository.VideoFileDeleteResult.Failed -> {
+                    emitToast("Could not delete file. Check storage permissions.")
+                }
+            }
+        }
+    }
+
+    fun onDeleteVideoConsentResult(granted: Boolean) {
+        val pending = _pendingDeleteVideoConsent.value
+        _pendingDeleteVideoConsent.value = null
+        if (pending == null) return
+        if (granted) {
+            viewModelScope.launch {
+                repository.deleteVideo(pending.second)
+                emitToast("Video deleted.")
+            }
+        } else {
+            emitToast("Video delete cancelled.")
+        }
+    }
+
     fun deleteTrack(track: Track) {
         viewModelScope.launch {
             if (track.isImportedSaf) {
@@ -1131,10 +1240,11 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         emitToast("Sleep timer cleared.")
     }
 
-    // Favorites & Music Playlists
+    // Favorites & Music Playlists (single source of truth: live Room favorites set)
     fun toggleFavorite(track: Track) {
+        val currentlyFav = favorites.value.contains(track.uri)
         viewModelScope.launch {
-            repository.toggleFavorite(track.uri, track.isFavorite)
+            repository.toggleFavorite(track.uri, currentlyFav)
         }
     }
 

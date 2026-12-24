@@ -427,6 +427,8 @@ fun TempoRadialArtworkVisualizer(
     artworkSecondary: Color = LocalTempoPalette.current.secondary,
     artworkShadow: Color = LocalTempoPalette.current.primary,
     coverArtBytes: ByteArray? = null,
+    artworkRevision: Int = 0,
+    contentZoom: Float = 1f,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalTempoPalette.current
@@ -470,8 +472,8 @@ fun TempoRadialArtworkVisualizer(
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val center = Offset(size.width / 2f, size.height / 2f)
                 val minSide = size.minDimension
-                val discRadius = minSide * 0.345f
-                val baseBarStart = discRadius + 8.dp.toPx()
+                val discRadius = minSide * 0.342f
+                val baseBarStart = discRadius + 3.5.dp.toPx()
                 val maxBarLen = (minSide / 2f) - baseBarStart - 4.dp.toPx()
 
                 if (motion.enableAmbientMesh) {
@@ -479,7 +481,7 @@ fun TempoRadialArtworkVisualizer(
                         brush = Brush.radialGradient(
                             colors = listOf(
                                 primaryBarColor.copy(
-                                    alpha = ((0.24f * smoothEnergy) + if (audioModEnabled) 0.10f else 0f).coerceIn(0f, 0.6f) * vizVisibility
+                                    alpha = ((0.28f * smoothEnergy) + if (audioModEnabled) 0.12f else 0f).coerceIn(0f, 0.58f) * vizVisibility
                                 ),
                                 Color.Transparent
                             ),
@@ -491,24 +493,38 @@ fun TempoRadialArtworkVisualizer(
                     )
                 }
 
-                // 32 real FFT frequency bands wrapped cleanly around the circular cover art
+                // 72 thin uniform radial bars hugging closely around the circular cover (Tempo PC style)
                 val bands = visualizerBands
-                val barCount = if (bands != null && bands.isNotEmpty()) bands.size else 32
-                val strokeW = 3.2.dp.toPx()
+                val barCount = 72
+                val strokeW = 2.0.dp.toPx()
+                val glowStrokeW = 4.6.dp.toPx()
+                val bandCount = bands?.size ?: 0
 
                 for (i in 0 until barCount) {
                     val angleRad = (i.toFloat() / barCount) * (2f * PI).toFloat() - (PI / 2f).toFloat()
                     val cosA = cos(angleRad)
                     val sinA = sin(angleRad)
 
-                    val bandMag = if (isPlaying && bands != null && i < bands.size) {
-                        (bands[i] * clampedStrength).coerceIn(0f, 1.35f)
+                    // Smooth circular linear interpolation across real SimpleFftBars FFT bands
+                    val rawBand = if (isPlaying && bands != null && bandCount > 0) {
+                        val pos = (i.toFloat() / barCount) * bandCount
+                        val i0 = pos.toInt() % bandCount
+                        val i1 = (i0 + 1) % bandCount
+                        val frac = pos - pos.toInt()
+                        bands[i0] * (1f - frac) + bands[i1] * frac
                     } else 0f
 
-                    // Mirror bass energy subtly onto resting bars so quiet passages stay alive cleanly
-                    val restingBase = if (isPlaying) 0.05f else 0f
-                    val len = (maxBarLen * (restingBase + bandMag * 0.95f) * vizVisibility)
-                        .coerceIn(0f, maxBarLen.coerceAtLeast(4.dp.toPx()))
+                    // Gentle logarithmic / power curve with bass-mid emphasis so every song dances vividly
+                    val normFreq = i.toFloat() / barCount
+                    val bassMidBoost = if (normFreq < 0.25f || normFreq > 0.75f) 1.24f else 1.05f
+                    val shaped = if (rawBand > 0.001f) {
+                        Math.pow((rawBand * bassMidBoost * clampedStrength).toDouble(), 0.76).toFloat()
+                    } else 0f
+                    val bandMag = shaped.coerceIn(0f, 1.38f)
+
+                    val restingBase = if (isPlaying) 0.14f else 0f
+                    val len = (maxBarLen * (restingBase + bandMag * 0.86f) * vizVisibility)
+                        .coerceIn(0f, maxBarLen.coerceAtLeast(6.dp.toPx()))
                     if (len < 1f) continue
 
                     val start = Offset(center.x + cosA * baseBarStart, center.y + sinA * baseBarStart)
@@ -516,10 +532,18 @@ fun TempoRadialArtworkVisualizer(
 
                     val ratio = (len / maxBarLen.coerceAtLeast(1f)).coerceIn(0f, 1f)
                     val barColor = androidx.compose.ui.graphics.lerp(primaryBarColor, highlightBarColor, ratio)
-                        .copy(alpha = (0.52f + 0.48f * ratio) * vizVisibility)
 
+                    // Subtle soft glow behind thin bar
                     drawLine(
-                        color = barColor,
+                        color = barColor.copy(alpha = (0.14f + 0.18f * ratio) * vizVisibility),
+                        start = start,
+                        end = end,
+                        strokeWidth = glowStrokeW,
+                        cap = StrokeCap.Round
+                    )
+                    // Crisp thin radial bar
+                    drawLine(
+                        color = barColor.copy(alpha = (0.68f + 0.32f * ratio) * vizVisibility),
                         start = start,
                         end = end,
                         strokeWidth = strokeW,
@@ -578,6 +602,8 @@ fun TempoRadialArtworkVisualizer(
                 contentDescription = contentDescription,
                 cornerRadius = 999.dp,
                 artBytes = coverArtBytes,
+                revision = artworkRevision,
+                contentZoom = contentZoom,
                 modifier = Modifier.fillMaxSize()
             )
             Canvas(modifier = Modifier.fillMaxSize()) {
@@ -640,8 +666,19 @@ fun AnimatedFavoriteHeartButton(
             }
         } else if (!isFavorite && previousFav) {
             previousFav = false
-            popScale.snapTo(0.84f)
-            popScale.animateTo(1f, tween(durationMillis = 140))
+            popScale.snapTo(0.76f)
+            popScale.animateTo(1.12f, tween(durationMillis = 100))
+            popScale.animateTo(
+                targetValue = 1f,
+                animationSpec = if (motion.enableSpringPhysics) {
+                    spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessMedium
+                    )
+                } else {
+                    tween(durationMillis = 120)
+                }
+            )
         } else {
             previousFav = isFavorite
         }

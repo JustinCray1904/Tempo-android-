@@ -78,7 +78,7 @@ fun QueueSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = palette.surfaceRaised
+        containerColor = palette.sheetSurface
     ) {
         Column(modifier = Modifier.padding(horizontal = 20.dp).padding(bottom = 26.dp)) {
             Row(
@@ -230,7 +230,7 @@ fun QueueSheet(
         var name by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { saveDialogOpen = false },
-            containerColor = palette.surfaceRaised,
+            containerColor = palette.sheetSurface,
             title = { Text("Save Queue as Playlist", color = palette.inkPrimary) },
             text = {
                 OutlinedTextField(
@@ -269,7 +269,7 @@ fun SleepTimerSheet(
     val options = listOf(10, 15, 30, 45, 60, 90)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = palette.surfaceRaised
+        containerColor = palette.sheetSurface
     ) {
         Column(modifier = Modifier.padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

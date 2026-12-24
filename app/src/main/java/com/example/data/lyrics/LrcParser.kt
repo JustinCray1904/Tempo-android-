@@ -15,7 +15,7 @@ object LrcParser {
 
         for (line in lines) {
             val trimmed = line.trim()
-            if (trimmed.isEmpty()) continue
+            if (trimmed.isEmpty() || trimmed.equals("null", ignoreCase = true)) continue
 
             val matcher = TIME_TAG_PATTERN.matcher(trimmed)
             val lineTimes = mutableListOf<Long>()
@@ -52,6 +52,7 @@ object LrcParser {
             if (lineTimes.isNotEmpty()) {
                 foundAnyTimestamp = true
                 val lyricContent = trimmed.substring(lastTagEnd).trim()
+                if (lyricContent.isEmpty() || lyricContent.equals("null", ignoreCase = true)) continue
                 for (timeMs in lineTimes) {
                     parsed.add(LyricLine(timeMs = timeMs, text = lyricContent))
                 }

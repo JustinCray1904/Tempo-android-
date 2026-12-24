@@ -49,4 +49,23 @@ class ExampleRobolectricTest {
       tempFile.delete()
     }
   }
+
+  @Test
+  fun `lyrics repository extractLyricsFromJson rejects json null and literal null strings`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val cache = com.example.data.cache.TempoAssetCache(context)
+    val repo = com.example.data.lyrics.LyricsRepository(context, cache)
+
+    org.junit.Assert.assertNull(repo.extractLyricsFromJson("""{"syncedLyrics":null,"plainLyrics":null}"""))
+    org.junit.Assert.assertNull(repo.extractLyricsFromJson("""{"syncedLyrics":"null","plainLyrics":"NULL"}"""))
+    org.junit.Assert.assertNull(repo.extractLyricsFromJson("""{"syncedLyrics":"   ","plainLyrics":""}"""))
+    org.junit.Assert.assertEquals(
+      "Clean plain lyric",
+      repo.extractLyricsFromJson("""{"syncedLyrics":null,"plainLyrics":"Clean plain lyric"}""")
+    )
+    org.junit.Assert.assertEquals(
+      "[00:01.00] Synced line",
+      repo.extractLyricsFromJson("""{"syncedLyrics":"[00:01.00] Synced line","plainLyrics":"Plain line"}""")
+    )
+  }
 }

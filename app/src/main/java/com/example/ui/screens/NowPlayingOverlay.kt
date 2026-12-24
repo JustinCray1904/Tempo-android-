@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -65,6 +66,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -124,6 +126,8 @@ fun MiniPlayerBar(
     onExpand: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
+    coverArtBytes: ByteArray? = null,
+    artworkRevision: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalTempoPalette.current
@@ -175,6 +179,8 @@ fun MiniPlayerBar(
                         artUri = track.albumArtUri,
                         contentDescription = "${track.title} artwork",
                         cornerRadius = 11.dp,
+                        artBytes = coverArtBytes,
+                        revision = artworkRevision,
                         modifier = Modifier.size(44.dp)
                     )
                     if (playback.isPlaying) {
@@ -460,8 +466,10 @@ fun NowPlayingScreen(
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onToggleFavorite: () -> Unit,
+    onAddToPlaylist: () -> Unit = {},
     isFavorite: Boolean = track.isFavorite,
     coverArtBytes: ByteArray? = null,
+    artworkRevision: Int = 0,
     isCoverFetching: Boolean = false,
     hasSeenMissingCoverPrompt: Boolean = true,
     onFindCoverArt: () -> Unit = {},
@@ -500,18 +508,18 @@ fun NowPlayingScreen(
             com.example.ui.theme.ArtworkColorExtractor.fallback(palette.primary, palette.secondary)
         )
     }
-    androidx.compose.runtime.LaunchedEffect(track.albumArtUri, coverArtBytes, palette.primary, palette.secondary) {
-        artPalette = if (!track.albumArtUri.isNullOrBlank()) {
-            com.example.ui.theme.ArtworkColorExtractor.extract(
-                context = context,
-                artUri = track.albumArtUri,
+    androidx.compose.runtime.LaunchedEffect(track.albumArtUri, coverArtBytes, artworkRevision, palette.primary, palette.secondary) {
+        artPalette = if (coverArtBytes != null && coverArtBytes.isNotEmpty()) {
+            com.example.ui.theme.ArtworkColorExtractor.extractFromBytes(
+                cacheKey = "tempo_cover_${track.id}_r$artworkRevision",
+                bytes = coverArtBytes,
                 fallbackPrimary = palette.primary,
                 fallbackSecondary = palette.secondary
             )
-        } else if (coverArtBytes != null && coverArtBytes.isNotEmpty()) {
-            com.example.ui.theme.ArtworkColorExtractor.extractFromBytes(
-                cacheKey = "tempo_cover_${track.id}",
-                bytes = coverArtBytes,
+        } else if (!track.albumArtUri.isNullOrBlank()) {
+            com.example.ui.theme.ArtworkColorExtractor.extract(
+                context = context,
+                artUri = track.albumArtUri,
                 fallbackPrimary = palette.primary,
                 fallbackSecondary = palette.secondary
             )
@@ -575,8 +583,8 @@ fun NowPlayingScreen(
                             )
                         } else {
                             listOf(
-                                if (artPalette.isMonochrome) Color.Black else smoothBgTop,
-                                if (artPalette.isMonochrome) Color.Black else smoothBgBottom,
+                                smoothBgTop,
+                                smoothBgBottom,
                                 Color.Black
                             )
                         }
@@ -630,15 +638,13 @@ fun NowPlayingScreen(
                 )
         )
 
-        // Stationary ambient artwork-derived color blob (suppressed for monochrome art)
-        if (!artPalette.isMonochrome) {
-            AmbientMeshBackdrop(
-                isPlaying = playback.isPlaying,
-                primaryGlow = smoothArtPrimary,
-                secondaryGlow = if (playback.isCrossfading) palette.secondary else smoothArtSecondary,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
+        // Drifting soft liquid ambient blobs tinted by artwork (silver/white/grey on monochrome covers)
+        AmbientMeshBackdrop(
+            isPlaying = playback.isPlaying,
+            primaryGlow = smoothArtPrimary,
+            secondaryGlow = if (playback.isCrossfading) palette.secondary else smoothArtSecondary,
+            modifier = Modifier.fillMaxSize()
+        )
 
         Column(
             modifier = Modifier
@@ -679,28 +685,53 @@ fun NowPlayingScreen(
                     )
                 }
 
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 4.dp)
+                ) {
                     Text(
                         text = if (playback.isCrossfading) "BLENDING DECKS" else "NOW PLAYING",
                         style = MonoBadgeStyle,
-                        color = if (playback.isCrossfading) smoothArtSecondary else palette.inkMuted
+                        color = if (playback.isCrossfading) smoothArtSecondary else palette.inkMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     if (audioModEnabled) {
                         Text(
                             text = audioModLabel,
                             style = MaterialTheme.typography.labelSmall,
-                            color = smoothArtPrimary
+                            color = smoothArtPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     } else if (crossfadeSeconds > 0) {
                         Text(
                             text = "Crossfade ${crossfadeSeconds}s",
                             style = MaterialTheme.typography.labelSmall,
-                            color = palette.inkSecondary
+                            color = palette.inkSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = {
+                            motion.tick(haptics)
+                            onAddToPlaylist()
+                        },
+                        modifier = Modifier.testTag("now_playing_add_to_playlist_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = "Add to playlist",
+                            tint = palette.inkSecondary,
+                            modifier = Modifier.size(23.dp)
+                        )
+                    }
                     IconButton(
                         onClick = onToggleLyricsView,
                         modifier = Modifier.testTag("now_playing_lyrics_toggle_button")
@@ -919,6 +950,8 @@ fun NowPlayingScreen(
                         artworkSecondary = smoothArtSecondary,
                         artworkShadow = smoothArtShadow,
                         coverArtBytes = coverArtBytes,
+                        artworkRevision = artworkRevision,
+                        contentZoom = artPalette.contentZoom,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -944,6 +977,7 @@ fun NowPlayingScreen(
             val suggestedId = contextHint?.suggestedPresetId
             val suggestionReason = contextHint?.suggestionReason
             val showContextBanner = contextSuggestionsEnabled &&
+                !showLyricsView &&
                 !playback.isCrossfading &&
                 !suggestedId.isNullOrBlank() &&
                 !suggestionReason.isNullOrBlank() &&
@@ -1083,10 +1117,24 @@ fun NowPlayingScreen(
                     )
                 }
 
+                val glassPlayButton = palette.isLiquidGlass
                 Surface(
                     shape = CircleShape,
-                    color = smoothArtPrimary,
-                    shadowElevation = if (motion.enableSpringPhysics) 14.dp else 0.dp,
+                    color = if (glassPlayButton) Color.White.copy(alpha = 0.14f) else smoothArtPrimary,
+                    border = if (glassPlayButton) {
+                        BorderStroke(
+                            width = 1.5.dp,
+                            brush = Brush.linearGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = 0.72f),
+                                    Color.White.copy(alpha = 0.14f),
+                                    Color.Transparent,
+                                    Color.White.copy(alpha = 0.48f)
+                                )
+                            )
+                        )
+                    } else null,
+                    shadowElevation = if (motion.enableSpringPhysics) (if (glassPlayButton) 12.dp else 14.dp) else 0.dp,
                     modifier = Modifier
                         .size(72.dp)
                         .tempoPressScale(targetScale = 0.92f)
@@ -1097,11 +1145,26 @@ fun NowPlayingScreen(
                         }
                         .testTag("np_play_pause_button")
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = if (glassPlayButton) {
+                            Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(
+                                            Color.White.copy(alpha = 0.22f),
+                                            Color.White.copy(alpha = 0.04f),
+                                            Color.White.copy(alpha = 0.10f)
+                                        )
+                                    )
+                                )
+                        } else Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Icon(
                             imageVector = if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                             contentDescription = if (playback.isPlaying) "Pause" else "Play",
-                            tint = artForeground,
+                            tint = if (glassPlayButton) Color.White else artForeground,
                             modifier = Modifier.size(38.dp)
                         )
                     }

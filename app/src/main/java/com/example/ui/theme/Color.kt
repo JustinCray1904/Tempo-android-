@@ -189,12 +189,12 @@ val LiquidGlassTempoPalette = TempoPalette(
     accent = TempoAccentColor.AMBER,
     background = Color(0xFF605EA0),
     surface = Color(0x36FFFFFF),
-    surfaceRaised = Color(0xF247437A),
-    sheetSurface = Color(0xF53E3A70),
+    surfaceRaised = Color(0xEC16171C),
+    sheetSurface = Color(0xF214151A),
     surfaceHigh = Color(0x4DFFFFFF),
     border = Color(0x88FFFFFF),
     borderSubtle = Color(0x38FFFFFF),
-    glassBar = Color(0xEA4A467E),
+    glassBar = Color(0xEB15161B),
     primary = Color(0xFFFFFFFF),
     primaryHighlight = Color(0xFFF3E8FF),
     primaryContainer = Color(0x47FFFFFF),
@@ -245,21 +245,21 @@ fun paletteFor(
         TempoThemeMode.LIQUID_GLASS -> {
             val usePureArtworkOrBg = artworkPalette != null || hasCustomBackground
             if (usePureArtworkOrBg) {
-                val baseDark = Color(0xFF121319)
+                val baseDark = Color(0xFF14151A)
                 val artTop = artworkPalette?.backdropTop ?: baseDark
                 val artBot = artworkPalette?.backdropBottom ?: baseDark
                 val artPri = artworkPalette?.primary ?: darkPrimary
                 val artSec = artworkPalette?.secondary ?: darkHighlight
-                val raisedBase = lerp(baseDark, artTop, 0.45f)
-                val barBase = lerp(baseDark, artBot, 0.40f)
+                val raisedBase = lerp(baseDark, Color(0xFF20222A), 0.25f)
+                val barBase = lerp(Color(0xFF101116), artBot, 0.14f)
                 LiquidGlassTempoPalette.copy(
                     accent = accent,
                     background = artTop,
                     surface = Color(0x28FFFFFF),
-                    surfaceRaised = raisedBase.copy(alpha = 0.88f),
-                    sheetSurface = lerp(Color(0xFF101116), artTop, 0.34f).copy(alpha = 0.94f),
+                    surfaceRaised = raisedBase.copy(alpha = 0.92f),
+                    sheetSurface = Color(0xF214151A),
                     surfaceHigh = Color(0x3DFFFFFF),
-                    glassBar = barBase.copy(alpha = 0.86f),
+                    glassBar = barBase.copy(alpha = 0.91f),
                     primary = artPri,
                     primaryHighlight = artSec,
                     primaryContainer = artPri.copy(alpha = 0.28f),

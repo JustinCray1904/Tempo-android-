@@ -337,13 +337,15 @@ object TempoDspMath {
                     count++
                 }
                 val avgMag = if (count > 0) sumMag / count else 0f
-                // Slight high-frequency perceptual tilt so treble bars stay lively
-                val tilt = 1.0f + (b.toFloat() / BAND_COUNT.toFloat()) * 1.6f
-                val target = ((peakMag * 0.55f + avgMag * 0.45f) * 3.8f * tilt).coerceIn(0f, 1f)
+                val bandFrac = b.toFloat() / BAND_COUNT.toFloat()
+                // Perceptual tilt: warm bass punch + crisp treble lift
+                val tilt = 1.25f + (1f - bandFrac) * 0.55f + bandFrac * 1.9f
+                val rawEnergy = (peakMag * 0.62f + avgMag * 0.38f) * 6.8f * tilt
+                val target = sqrt(rawEnergy.coerceAtLeast(0f)).coerceIn(0f, 1f)
                 smoothed[b] = if (target > smoothed[b]) {
-                    smoothed[b] * 0.28f + target * 0.72f
+                    smoothed[b] * 0.16f + target * 0.84f
                 } else {
-                    smoothed[b] * 0.76f + target * 0.24f
+                    smoothed[b] * 0.74f + target * 0.26f
                 }
             }
         }

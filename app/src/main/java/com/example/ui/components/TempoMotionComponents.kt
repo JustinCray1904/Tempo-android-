@@ -56,6 +56,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -365,37 +366,55 @@ fun AmbientMeshBackdrop(
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(primaryGlow.copy(alpha = baseAlpha * 0.90f), Color.Transparent),
-                    center = Offset(w * 0.50f, h * 0.38f),
-                    radius = w * 0.88f
+                    center = Offset(w * 0.42f, h * 0.36f),
+                    radius = w * 0.92f
                 ),
-                center = Offset(w * 0.50f, h * 0.38f),
-                radius = w * 0.88f
+                center = Offset(w * 0.42f, h * 0.36f),
+                radius = w * 0.92f
             )
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(secondaryGlow.copy(alpha = baseAlpha * 0.65f), Color.Transparent),
-                    center = Offset(w * 0.82f, h * 0.22f),
-                    radius = w * 0.68f
+                    colors = listOf(secondaryGlow.copy(alpha = baseAlpha * 0.72f), Color.Transparent),
+                    center = Offset(w * 0.80f, h * 0.24f),
+                    radius = w * 0.76f
                 ),
-                center = Offset(w * 0.82f, h * 0.22f),
-                radius = w * 0.68f
+                center = Offset(w * 0.80f, h * 0.24f),
+                radius = w * 0.76f
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(secondaryGlow.copy(alpha = baseAlpha * 0.56f), Color.Transparent),
+                    center = Offset(w * 0.24f, h * 0.74f),
+                    radius = w * 0.80f
+                ),
+                center = Offset(w * 0.24f, h * 0.74f),
+                radius = w * 0.80f
             )
         }
         return
     }
 
     val glowAlpha by animateFloatAsState(
-        targetValue = if (isPlaying) baseAlpha else baseAlpha * 0.62f,
+        targetValue = if (isPlaying) baseAlpha else baseAlpha * 0.65f,
         animationSpec = motion.artworkSpec(),
         label = "mesh_alpha"
     )
 
-    val transition = rememberInfiniteTransition(label = "ambient_blob_breathe")
-    val pulse by transition.animateFloat(
-        initialValue = 0.95f,
-        targetValue = 1.07f,
+    val transition = rememberInfiniteTransition(label = "ambient_liquid_blobs")
+    val driftPhase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2f * PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isPlaying) 5200 else 9000, easing = LinearEasing),
+            animation = tween(durationMillis = if (isPlaying) 14000 else 24000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "blob_drift"
+    )
+    val pulse by transition.animateFloat(
+        initialValue = 0.92f,
+        targetValue = 1.10f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = if (isPlaying) 6800 else 11000, easing = LinearEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "blob_pulse"
@@ -404,41 +423,54 @@ fun AmbientMeshBackdrop(
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
+        val blendMid = androidx.compose.ui.graphics.lerp(primaryGlow, secondaryGlow, 0.45f)
 
-        // Stationary centered artwork-colored halo behind the circular cover (zero rotation)
-        val mainCenter = Offset(w * 0.50f, h * 0.38f)
+        // Blob 1: Primary fluid orb drifting smoothly across upper-center
+        val b1Center = Offset(
+            x = w * (0.42f + 0.16f * cos(driftPhase)),
+            y = h * (0.34f + 0.10f * sin(driftPhase))
+        )
+        val b1Radius = w * 0.92f * pulse
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(primaryGlow.copy(alpha = glowAlpha), Color.Transparent),
-                center = mainCenter,
-                radius = w * 0.90f * pulse
+                colors = listOf(primaryGlow.copy(alpha = glowAlpha), primaryGlow.copy(alpha = glowAlpha * 0.28f), Color.Transparent),
+                center = b1Center,
+                radius = b1Radius
             ),
-            center = mainCenter,
-            radius = w * 0.90f * pulse
+            center = b1Center,
+            radius = b1Radius
         )
 
-        // Subtle secondary artwork tone anchored upper-right
-        val accentCenter = Offset(w * 0.82f, h * 0.22f)
+        // Blob 2: Secondary liquid orb countering diagonally
+        val b2Center = Offset(
+            x = w * (0.76f - 0.18f * sin(driftPhase * 0.85f + 0.7f)),
+            y = h * (0.28f + 0.14f * cos(driftPhase * 0.85f))
+        )
+        val b2Radius = w * 0.82f * (2.02f - pulse)
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(secondaryGlow.copy(alpha = glowAlpha * 0.78f), Color.Transparent),
-                center = accentCenter,
-                radius = w * 0.72f
+                colors = listOf(secondaryGlow.copy(alpha = glowAlpha * 0.85f), secondaryGlow.copy(alpha = glowAlpha * 0.22f), Color.Transparent),
+                center = b2Center,
+                radius = b2Radius
             ),
-            center = accentCenter,
-            radius = w * 0.72f
+            center = b2Center,
+            radius = b2Radius
         )
 
-        // Lower balanced artwork wash anchoring the controls cleanly
-        val lowerCenter = Offset(w * 0.22f, h * 0.70f)
+        // Blob 3: Soft blended lower orb anchoring controls and lyrics
+        val b3Center = Offset(
+            x = w * (0.28f + 0.18f * sin(driftPhase + 2.1f)),
+            y = h * (0.72f - 0.10f * cos(driftPhase * 1.15f))
+        )
+        val b3Radius = w * 0.86f
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(secondaryGlow.copy(alpha = glowAlpha * 0.56f), Color.Transparent),
-                center = lowerCenter,
-                radius = w * 0.78f
+                colors = listOf(blendMid.copy(alpha = glowAlpha * 0.68f), Color.Transparent),
+                center = b3Center,
+                radius = b3Radius
             ),
-            center = lowerCenter,
-            radius = w * 0.78f
+            center = b3Center,
+            radius = b3Radius
         )
     }
 }
@@ -608,11 +640,17 @@ fun TempoLiquidScrubber(
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(trackHeight)
+                    .height(if (palette.isLiquidGlass) 28.dp else trackHeight)
             ) {
-                val r = size.height / 2f
+                val trackH = if (palette.isLiquidGlass) trackHeight.toPx() else size.height
+                val topY = (size.height - trackH) / 2f
+                val midY = size.height / 2f
+                val r = trackH / 2f
+
                 drawRoundRect(
-                    color = palette.inkPrimary.copy(alpha = if (palette.isLight) 0.14f else 0.18f),
+                    color = palette.inkPrimary.copy(alpha = if (palette.isLight) 0.14f else if (palette.isLiquidGlass) 0.24f else 0.18f),
+                    topLeft = Offset(0f, topY),
+                    size = Size(size.width, trackH),
                     cornerRadius = CornerRadius(r, r)
                 )
                 val fillW = size.width * displayFraction
@@ -621,11 +659,57 @@ fun TempoLiquidScrubber(
                         brush = Brush.horizontalGradient(
                             colors = listOf(activeColor, secondaryColor)
                         ),
-                        size = Size(fillW, size.height),
+                        topLeft = Offset(0f, topY),
+                        size = Size(fillW, trackH),
                         cornerRadius = CornerRadius(r, r)
                     )
                 }
-                if (thumbScale > 0.02f) {
+
+                if (palette.isLiquidGlass) {
+                    val beadR = (if (isDragging) 11.dp else 9.dp).toPx()
+                    val cx = fillW.coerceIn(beadR, (size.width - beadR).coerceAtLeast(beadR))
+                    val center = Offset(cx, midY)
+                    // Soft drop glow behind glass bead
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color.Black.copy(alpha = 0.34f), Color.Transparent),
+                            center = Offset(cx, midY + 1.5.dp.toPx()),
+                            radius = beadR * 1.48f
+                        ),
+                        radius = beadR * 1.48f,
+                        center = Offset(cx, midY + 1.5.dp.toPx())
+                    )
+                    // Translucent liquid glass body with top-left highlight refraction
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = 0.42f),
+                                Color.White.copy(alpha = 0.14f),
+                                secondaryColor.copy(alpha = 0.22f)
+                            ),
+                            center = Offset(cx - beadR * 0.28f, midY - beadR * 0.30f),
+                            radius = beadR * 1.35f
+                        ),
+                        radius = beadR,
+                        center = center
+                    )
+                    // Crisp diagonal white specular rim
+                    drawCircle(
+                        brush = Brush.linearGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = 0.90f),
+                                Color.White.copy(alpha = 0.22f),
+                                Color.White.copy(alpha = 0.12f),
+                                Color.White.copy(alpha = 0.68f)
+                            ),
+                            start = Offset(cx - beadR, midY - beadR),
+                            end = Offset(cx + beadR, midY + beadR)
+                        ),
+                        radius = beadR,
+                        center = center,
+                        style = Stroke(width = 1.3.dp.toPx())
+                    )
+                } else if (thumbScale > 0.02f) {
                     drawCircle(
                         color = activeColor,
                         radius = (size.height * 0.72f) * thumbScale,
@@ -813,10 +897,31 @@ fun TempoArtwork(
     contentDescription: String,
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 14.dp,
-    artBytes: ByteArray? = null
+    artBytes: ByteArray? = null,
+    revision: Int = 0,
+    contentZoom: Float = 1f
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val palette = LocalTempoPalette.current
-    val model: Any? = if (artBytes != null && artBytes.isNotEmpty()) artBytes else artUri
+    val hasBytes = artBytes != null && artBytes.isNotEmpty()
+    val model: Any? = remember(artUri, artBytes, revision) {
+        val rawData: Any? = if (hasBytes) artBytes else artUri
+        if (rawData == null) {
+            null
+        } else {
+            coil.request.ImageRequest.Builder(context)
+                .data(rawData)
+                .memoryCacheKey(
+                    when {
+                        hasBytes -> "tempo_cover_bytes_${artBytes!!.contentHashCode()}_r$revision"
+                        !artUri.isNullOrBlank() && revision > 0 -> "${artUri}_r$revision"
+                        else -> null
+                    }
+                )
+                .crossfade(false)
+                .build()
+        }
+    }
     AsyncImage(
         model = model,
         contentDescription = contentDescription,
@@ -827,6 +932,14 @@ fun TempoArtwork(
         modifier = modifier
             .clip(RoundedCornerShape(cornerRadius))
             .background(palette.surfaceHigh)
+            .then(
+                if (contentZoom > 1.01f) {
+                    Modifier.graphicsLayer {
+                        scaleX = contentZoom
+                        scaleY = contentZoom
+                    }
+                } else Modifier
+            )
     )
 }
 

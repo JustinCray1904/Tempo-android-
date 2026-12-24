@@ -366,7 +366,7 @@ fun PlaylistsScreen(
         var name by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { createDialogOpen = false },
-            containerColor = palette.surfaceRaised,
+            containerColor = palette.sheetSurface,
             title = { Text("New Playlist", color = palette.inkPrimary) },
             text = {
                 OutlinedTextField(
@@ -397,7 +397,7 @@ fun PlaylistsScreen(
         var name by remember(target.id) { mutableStateOf(target.name) }
         AlertDialog(
             onDismissRequest = { renameTarget = null },
-            containerColor = palette.surfaceRaised,
+            containerColor = palette.sheetSurface,
             title = { Text("Rename Playlist", color = palette.inkPrimary) },
             text = {
                 OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true)

@@ -1,9 +1,15 @@
 package com.example.data.repository
 
+import android.app.RecoverableSecurityException
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentSender
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
+import android.provider.DocumentsContract
+import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import com.example.data.local.AppPreferences
 import com.example.data.local.CachedAudioEntity
@@ -591,6 +597,78 @@ class TempoRepository(private val context: Context) {
 
     suspend fun deleteVideo(videoId: String) {
         dao.deleteVideo(videoId)
+    }
+
+    sealed class VideoFileDeleteResult {
+        data object Deleted : VideoFileDeleteResult()
+        data class NeedsUserConsent(val intentSender: IntentSender, val videoId: String) : VideoFileDeleteResult()
+        data object Failed : VideoFileDeleteResult()
+    }
+
+    suspend fun deleteVideoFile(video: VideoItem): VideoFileDeleteResult = withContext(Dispatchers.IO) {
+        val uri = runCatching { Uri.parse(video.uri) }.getOrNull() ?: return@withContext VideoFileDeleteResult.Failed
+
+        // 1. Direct SAF DocumentFile delete for tree/document URIs
+        if (uri.scheme == ContentResolver.SCHEME_CONTENT &&
+            (uri.authority?.contains("documents", ignoreCase = true) == true)
+        ) {
+            val docDeleted = runCatching {
+                DocumentsContract.isDocumentUri(context, uri) &&
+                    DocumentsContract.deleteDocument(context.contentResolver, uri)
+            }.getOrDefault(false)
+            if (docDeleted) {
+                dao.deleteVideo(video.id)
+                return@withContext VideoFileDeleteResult.Deleted
+            }
+        }
+
+        // 2. Direct file:// delete
+        if (uri.scheme == ContentResolver.SCHEME_FILE) {
+            val deleted = runCatching {
+                val f = File(uri.path ?: return@runCatching false)
+                f.exists() && f.delete()
+            }.getOrDefault(false)
+            if (deleted) {
+                dao.deleteVideo(video.id)
+                return@withContext VideoFileDeleteResult.Deleted
+            }
+        }
+
+        // 3. MediaStore contentResolver.delete with API 29+ / 30+ user consent fallback
+        try {
+            val rows = context.contentResolver.delete(uri, null, null)
+            if (rows > 0) {
+                dao.deleteVideo(video.id)
+                return@withContext VideoFileDeleteResult.Deleted
+            }
+        } catch (sec: SecurityException) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val sender = runCatching {
+                    MediaStore.createDeleteRequest(context.contentResolver, listOf(uri)).intentSender
+                }.getOrNull()
+                if (sender != null) {
+                    return@withContext VideoFileDeleteResult.NeedsUserConsent(sender, video.id)
+                }
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && sec is RecoverableSecurityException) {
+                return@withContext VideoFileDeleteResult.NeedsUserConsent(
+                    sec.userAction.actionIntent.intentSender,
+                    video.id
+                )
+            }
+        } catch (_: Throwable) {
+            // Fall through to createDeleteRequest on API 30+ if MediaStore rejected direct delete
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && uri.scheme == ContentResolver.SCHEME_CONTENT) {
+            val sender = runCatching {
+                MediaStore.createDeleteRequest(context.contentResolver, listOf(uri)).intentSender
+            }.getOrNull()
+            if (sender != null) {
+                return@withContext VideoFileDeleteResult.NeedsUserConsent(sender, video.id)
+            }
+        }
+
+        VideoFileDeleteResult.Failed
     }
 
     // Video Playlist CRUD

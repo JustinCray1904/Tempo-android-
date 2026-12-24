@@ -240,7 +240,7 @@ object SmartQueueEngine {
                 ?: estimateHarmonicProfile(candHash, cand.title, cand.durationMs, candMood)
 
             var score = 0f
-            score += directEdge * 3.2f + reverseEdge * 1.4f
+            score += directEdge * 6.0f + reverseEdge * 2.5f
             if (candMood == seedMood) score += 2.0f
             if (cand.artist.equals(seed.artist, ignoreCase = true) && cand.artist != "Unknown Artist") {
                 score += 1.2f
@@ -253,9 +253,13 @@ object SmartQueueEngine {
             }
             val stats = statsByHash[candHash]
             if (stats != null) {
-                score += stats.totalScore.coerceIn(-4f, 6f) * 0.35f
-                if (stats.earlySkips > stats.completions + 1 || stats.totalScore <= -2.0f) {
-                    score -= 3.5f
+                score += stats.totalScore.coerceIn(-6f, 8f) * 0.9f
+                val completionRate = stats.completions.toFloat() / stats.playCount.coerceAtLeast(1).toFloat()
+                if (stats.playCount > 0) {
+                    score += completionRate * 2.8f
+                }
+                if (stats.earlySkips >= 2 || stats.earlySkips > stats.completions || stats.totalScore <= -1.5f) {
+                    score -= 6.5f
                 }
             }
             score

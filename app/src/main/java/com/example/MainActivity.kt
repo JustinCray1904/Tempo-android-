@@ -6,6 +6,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.RenderEffect
+import android.graphics.Shader
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -15,6 +17,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -97,6 +100,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -116,6 +121,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.local.AppPreferences
 import com.example.data.model.MainTab
 import com.example.data.model.TempoThemeMode
+import com.example.data.model.Track
 import com.example.playback.AudioRouteMonitor
 import com.example.playback.PlaybackEngineBridge
 import com.example.ui.TempoViewModel
@@ -123,6 +129,7 @@ import com.example.ui.components.AudioRouteOverlay
 import com.example.ui.components.EqualizerSheet
 import com.example.ui.components.TempoAppBackdrop
 import com.example.ui.motion.LocalMotionConfig
+import com.example.ui.screens.AddToPlaylistSheet
 import com.example.ui.screens.AudioModSheet
 import com.example.ui.screens.MiniPlayerBar
 import com.example.ui.screens.MiniVideoPlayerBar
@@ -225,6 +232,9 @@ private fun TempoApp(
     val currentLyrics by viewModel.currentLyrics.collectAsStateWithLifecycle()
     val isLyricsLoading by viewModel.isLyricsLoading.collectAsStateWithLifecycle()
     val currentCoverBytes by viewModel.currentCoverBytes.collectAsStateWithLifecycle()
+    val fetchedCoversByHash by viewModel.fetchedCoversByHash.collectAsStateWithLifecycle()
+    val artworkRevisions by viewModel.artworkRevisions.collectAsStateWithLifecycle()
+    val pendingDeleteVideoConsent by viewModel.pendingDeleteVideoConsent.collectAsStateWithLifecycle()
     val isCoverFetching by viewModel.isCoverFetching.collectAsStateWithLifecycle()
     val showLyricsView by viewModel.showLyricsView.collectAsStateWithLifecycle()
     val showLyricsSearchDialog by viewModel.showLyricsSearchDialog.collectAsStateWithLifecycle()
@@ -260,7 +270,17 @@ private fun TempoApp(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    var showSplash by remember { mutableStateOf(true) }
+    var splashDecided by remember { mutableStateOf(false) }
+    var showSplash by remember { mutableStateOf(false) }
+    LaunchedEffect(preferencesLoaded) {
+        if (preferencesLoaded && !splashDecided) {
+            splashDecided = true
+            val alreadyPlaying = playback.currentTrack != null ||
+                activeVideo != null ||
+                PlaybackEngineBridge.serviceInstance != null
+            showSplash = !prefs.hasSeenSplash && !alreadyPlaying
+        }
+    }
 
     val motionConfig = remember(
         prefs.performanceModeEnabled,
@@ -399,6 +419,31 @@ private fun TempoApp(
         if (uri != null) viewModel.importLyricsFromUri(uri)
     }
 
+    val pickVideoSubtitlesLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                snackbarHostState.showSnackbar("Selected subtitle file. Open the video to select embedded or available subtitles.")
+            }
+        }
+    }
+
+    val deleteVideoConsentLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        viewModel.onDeleteVideoConsentResult(result.resultCode == android.app.Activity.RESULT_OK)
+    }
+
+    LaunchedEffect(pendingDeleteVideoConsent) {
+        val pending = pendingDeleteVideoConsent ?: return@LaunchedEffect
+        runCatching {
+            deleteVideoConsentLauncher.launch(IntentSenderRequest.Builder(pending.first).build())
+        }.onFailure {
+            viewModel.onDeleteVideoConsentResult(false)
+        }
+    }
+
     val requestAudioScan: () -> Unit = {
         val granted = ContextCompat.checkSelfPermission(context, audioPermission) == PackageManager.PERMISSION_GRANTED
         if (granted) {
@@ -477,23 +522,38 @@ private fun TempoApp(
     )
     val baseAccentSecondary = ComposeColor(prefs.accentColor.darkHighlightHex)
 
+    val currentTrackHash = playback.currentTrack?.let { viewModel.hashForTrack(it) }
+    val currentArtworkRevision = currentTrackHash?.let { artworkRevisions[it] ?: 0 } ?: 0
+
     var globalArtPalette by remember { mutableStateOf<ArtworkPalette?>(null) }
     LaunchedEffect(
         playback.currentTrack?.albumArtUri,
+        currentCoverBytes,
+        currentArtworkRevision,
         prefs.customBackgroundUri,
         baseAccentPrimary,
         baseAccentSecondary
     ) {
         val artUri = playback.currentTrack?.albumArtUri
-        globalArtPalette = if (prefs.customBackgroundUri == null && !artUri.isNullOrBlank()) {
-            ArtworkColorExtractor.extract(
-                context = context,
-                artUri = artUri,
-                fallbackPrimary = baseAccentPrimary,
-                fallbackSecondary = baseAccentSecondary
-            )
-        } else {
-            null
+        globalArtPalette = when {
+            prefs.customBackgroundUri != null -> null
+            currentCoverBytes != null && currentCoverBytes!!.isNotEmpty() -> {
+                ArtworkColorExtractor.extractFromBytes(
+                    cacheKey = "cover_${currentTrackHash ?: "current"}_r$currentArtworkRevision",
+                    bytes = currentCoverBytes,
+                    fallbackPrimary = baseAccentPrimary,
+                    fallbackSecondary = baseAccentSecondary
+                )
+            }
+            !artUri.isNullOrBlank() -> {
+                ArtworkColorExtractor.extract(
+                    context = context,
+                    artUri = artUri,
+                    fallbackPrimary = baseAccentPrimary,
+                    fallbackSecondary = baseAccentSecondary
+                )
+            }
+            else -> null
         }
     }
 
@@ -525,8 +585,28 @@ private fun TempoApp(
             }
         }
 
+        var nowPlayingPlaylistTrack by remember { mutableStateOf<Track?>(null) }
+        val glassDrawerOpen = palette.isLiquidGlass && (
+            showAudioModSheet ||
+                showEqualizerSheet ||
+                showQueueSheet ||
+                showSleepTimerSheet ||
+                nowPlayingPlaylistTrack != null
+            )
+        val drawerBlurModifier = if (glassDrawerOpen && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            Modifier.graphicsLayer {
+                renderEffect = RenderEffect
+                    .createBlurEffect(26f, 26f, Shader.TileMode.CLAMP)
+                    .asComposeRenderEffect()
+            }
+        } else {
+            Modifier
+        }
+
         BoxWithConstraints(
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                .then(drawerBlurModifier)
         ) {
             TempoAppBackdrop(
                 modifier = Modifier.fillMaxSize(),
@@ -597,6 +677,9 @@ private fun TempoApp(
                                     sortOrder = audioSortOrder,
                                     mostPlayed = mostPlayed,
                                     forgottenGems = forgottenGems,
+                                    fetchedCoversByHash = fetchedCoversByHash,
+                                    artworkRevisions = artworkRevisions,
+                                    hashForTrack = viewModel::hashForTrack,
                                     songsScrollIndex = prefs.songsScrollIndex,
                                     songsScrollOffset = prefs.songsScrollOffset,
                                     albumsScrollIndex = prefs.albumsScrollIndex,
@@ -657,6 +740,7 @@ private fun TempoApp(
                                     isLibraryLoaded = isLibraryLoaded,
                                     videosScrollIndex = prefs.videosScrollIndex,
                                     videosScrollOffset = prefs.videosScrollOffset,
+                                    favoriteVideoIds = prefs.favoriteVideoIds,
                                     onSaveVideosScroll = viewModel::saveVideosScroll,
                                     onSelectSubTab = viewModel::selectVideoSubTab,
                                     onPickVideoFolder = { importVideoFolderLauncher.launch(null) },
@@ -670,6 +754,31 @@ private fun TempoApp(
                                     onLoadThumbnailUri = viewModel::loadVideoThumbnailUri,
                                     onPlayVideo = { video, resume -> viewModel.playVideo(video, resume) },
                                     onDeleteVideo = viewModel::deleteVideo,
+                                    onDeleteVideoFile = viewModel::deleteVideoFile,
+                                    onToggleFavoriteVideo = viewModel::toggleFavoriteVideo,
+                                    onShareVideo = { video ->
+                                        val uri = runCatching { Uri.parse(video.uri) }.getOrNull()
+                                        if (uri != null) {
+                                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "video/*"
+                                                putExtra(Intent.EXTRA_STREAM, uri)
+                                                putExtra(Intent.EXTRA_SUBJECT, video.title)
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            runCatching {
+                                                context.startActivity(Intent.createChooser(intent, "Share ${video.title}"))
+                                            }.onFailure {
+                                                scope.launch {
+                                                    snackbarHostState.showSnackbar("No app found to share this video.")
+                                                }
+                                            }
+                                        }
+                                    },
+                                    onPickSubtitles = {
+                                        pickVideoSubtitlesLauncher.launch(
+                                            arrayOf("text/plain", "application/x-subrip", "text/vtt", "application/octet-stream", "*/*")
+                                        )
+                                    },
                                     onCreateVideoPlaylist = viewModel::createVideoPlaylist,
                                     onRenameVideoPlaylist = viewModel::renameVideoPlaylist,
                                     onDeleteVideoPlaylist = viewModel::deleteVideoPlaylist,
@@ -809,6 +918,8 @@ private fun TempoApp(
                                         playback = playback,
                                         positionMsFlow = viewModel.positionMs,
                                         audioModName = activeModLabel,
+                                        coverArtBytes = currentCoverBytes,
+                                        artworkRevision = currentArtworkRevision,
                                         onExpand = { viewModel.setNowPlayingExpanded(true) },
                                         onTogglePlayPause = viewModel::togglePlayPause,
                                         onSkipNext = viewModel::skipNext
@@ -883,8 +994,10 @@ private fun TempoApp(
                         onToggleShuffle = viewModel::toggleShuffle,
                         onCycleRepeat = viewModel::cycleRepeatMode,
                         onToggleFavorite = { viewModel.toggleFavorite(track) },
+                        onAddToPlaylist = { nowPlayingPlaylistTrack = track },
                         isFavorite = favorites.contains(track.uri),
                         coverArtBytes = currentCoverBytes,
+                        artworkRevision = currentArtworkRevision,
                         isCoverFetching = isCoverFetching,
                         hasSeenMissingCoverPrompt = prefs.hasSeenMissingCoverPrompt,
                         onFindCoverArt = { viewModel.fetchCoverArtForCurrentTrack(forceRefresh = false) },
@@ -1042,6 +1155,23 @@ private fun TempoApp(
                 )
             }
 
+            // Quick Add (+) Playlist Sheet triggered from Now Playing
+            nowPlayingPlaylistTrack?.let { targetTrack ->
+                AddToPlaylistSheet(
+                    track = targetTrack,
+                    playlists = playlists,
+                    onDismiss = { nowPlayingPlaylistTrack = null },
+                    onPickPlaylist = { playlistId ->
+                        viewModel.addTrackToPlaylist(playlistId, targetTrack)
+                        nowPlayingPlaylistTrack = null
+                    },
+                    onCreateNew = { name ->
+                        viewModel.createPlaylist(name, listOf(targetTrack))
+                        nowPlayingPlaylistTrack = null
+                    }
+                )
+            }
+
             // Custom Background Live Preview Popup with 0dp–60dp Blur Slider
             pendingCustomBgPreviewUri?.let { previewUri ->
                 CustomBackgroundPreviewDialog(
@@ -1118,13 +1248,16 @@ private fun TempoApp(
                 )
             }
 
-            // Animated Launch Splash Screen
+            // Animated Launch Splash Screen (one-time per install, skipped when playback is active)
             AnimatedVisibility(
                 visible = showSplash,
                 enter = fadeIn(tween(150)),
                 exit = fadeOut(tween(360))
             ) {
-                TempoSplashScreen(onFinished = { showSplash = false })
+                TempoSplashScreen(onFinished = {
+                    showSplash = false
+                    viewModel.markSeenSplash()
+                })
             }
 
             // Smooth Sun/Moon circular glow wipe on theme switch

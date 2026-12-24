@@ -1,0 +1,72 @@
+You are doing the final bug-fix and UI polish pass on "Tempo" (Android, Kotlin, Jetpack Compose, Media3 ExoPlayer, Room, DataStore).
+Do NOT add Vault / Anonymous Mode features. Preserve `applicationId`, `minSdk`, and `signingConfigs`. Do NOT rewrite working modules—apply clean, minimal, surgical fixes for every item below.
+
+### 1. Cover Art Fetching, Refresh & Artwork Sync
+- **Fix stubborn Refresh Cover**: When the user taps **Refetch Cover**, bypass both the in-memory Coil cache and the existing `filesDir/artwork/{contentHash}.tempo` file, force a fresh online lookup, overwrite `.tempo` ONLY if a valid new image is downloaded, and bump a per-track `artworkRevision` cache-buster key so Coil immediately re-renders the new cover.
+- **Fix YouTube thumbnail fallback (currently returning 0 matches)**:
+  - Aggressively clean raw titles before searching (strip `.mp3`/`.m4a`/`.flac`, site tags like `| Latestnaijamusic.com`, `| JustNaija.com`, `| Bazenation.com`, `y2mate.com`, bitrate/BPM tags, etc.).
+  - First check for an 11-char YouTube ID in the raw filename (e.g. `[dQw4w9WgXcQ]`).
+  - Otherwise query `https://www.youtube.com/results?search_query=...` with a proper desktop `User-Agent`, `Accept-Language: en-US,en;q=0.9`, and parse `"videoId":"([a-zA-Z0-9_-]{11})"` (preferring music/video matches over channels/Shorts).
+  - Fetch `maxresdefault.jpg` (fallback to `hqdefault.jpg` on non-200), center-crop to 1:1 square, compress to JPEG, encrypt to `filesDir/artwork/{contentHash}.tempo`.
+  - Show clear toast feedback when a cover is found vs. not found vs. offline (`"Not connected to the internet"`).
+- **Propagate updated cover art everywhere**: When a cover is fetched or cleared, immediately emit an update so **Song list rows, Albums, Artists, and the Mini-player** show the updated `{contentHash}.tempo` artwork instead of staying stuck on placeholder icons (e.g. `21 Savage Redrum`).
+- **Fix artwork color extraction**: Tune the palette extractor so colorful covers don't fall back to flat pure white or pure black (like `All My Life` and `DILEMMA`). Prefer `vibrantSwatch` -> `lightVibrantSwatch` -> `darkVibrantSwatch` -> `dominantSwatch`, filtering out near-black/near-white low-saturation swatches unless the entire cover is monochrome.
+- **Fix circular cover crop**: Apply `ContentScale.Crop` to the album art inside `CircularCoverVisualizer` so widescreen YouTube thumbnails fill the circle edge-to-edge with zero black letterboxing bars.
+
+### 2. Lyrics Bug Fixes & Cleaner Lyrics Window
+- **Fix literal `"null"` in Plain Lyrics**: In the lyrics parser and UI, treat `null`, `""`, and literal `"null"` (from `optString` / nullable LRCLIB fields) as absent—never render `"null"` on screen (as seen on `Bloody Blade`).
+- **Redesign the Lyrics Window**: Make the lyrics overlay cleaner, more legible, and better integrated with the glass/Now Playing backdrop:
+  - Cleaner spacing and a softer rounded container without harsh dark box borders.
+  - Clear active-line highlight with smooth auto-scroll, subtle fade edges at top/bottom, and neatly tucked **Retry / Search / Clear / Close** icons.
+  - Prevent the `"Phone speaker — gentle Bass Boost"` suggestion pill from crowding the lyrics view.
+
+### 3. Circular Visualizer Visibility & Beat Reactivity
+- The current 32-band circular radial bars around the cover art are too short/faint and barely look reactive.
+- Increase minimum visible length, thickness, and dynamic range/gain scaling inside `SimpleFftBars` (stronger bass/mid normalization or slight logarithmic boost + fast attack / smooth decay) while keeping `hopCount = 1024` (~30–40 fps max) so every kick and snare visibly pops around the circle on both normal songs and Audio Mod songs.
+- Tie bar colors directly to the fixed artwork palette extractor so they match the song instead of looking washed out.
+
+### 4. Cold-Start Loading Speed & No Empty-State Flash
+- **Eliminate startup flash**: Ensure `MusicScreen` and `VideosScreen` NEVER flash `"Your offline library is ready"` before Room emits its first snapshot (`isLibraryLoaded` must stay `false` until Room emits).
+- **Instant cold start (match VLC speed)**: Load cached Room rows (`cached_audio` / `imported_audio` / `videos`) immediately on a background IO dispatcher as the very first action on launch—do NOT block startup with metadata scanning, cover decryption for off-screen rows, or full folder walks. Run quiet delta sync strictly AFTER the cached library is already rendered on screen.
+
+### 5. Search Bar Layout Glitch (Empty Gap Above Filter Chips)
+- Fix the random empty vertical gap appearing above the `Filter` / `Songs` chips during search (seen on both `"cursed g"` empty state and `"all gir"` results).
+- Lock the search header/bar layout with stable `Column` spacing / clean `animateContentSize` and avoid jumping between `Spacer` heights when the filtered result count changes.
+
+### 6. Glass Theme Consistency & Audio Mod Drawer Cleanup
+- **Artist / Album / Bottom Sheet Drawer**: Make bottom sheets/drawers follow the active Glass Theme properly instead of falling back to an opaque/semi-transparent dark-mode background with harsh bleed-through of underlying rows.
+- **Now Playing Play/Pause Button**: Style the main center Play/Pause button to match the active Glass Theme (translucent glass surface, subtle border highlight, matching accent icon/glow) instead of a flat solid circle.
+- **Remove Spectrometer in Audio Mod Drawer**: Delete the horizontal dotted spectrometer bar sitting under the `"Audio Mod / Daycore"` header inside the Audio Mod drawer.
+
+### 7. Video Options Menu & Adaptive 3-Dot Color
+- **Video Options Menu** (matching VLC): Update the per-video 3-dot menu to include:
+  - `Play`
+  - `Play from Start`
+  - `Add to Playlist`
+  - `Add to Favourites`
+  - `Download Subtitles`
+  - `Share` (using Android `Intent.ACTION_SEND` with the video URI)
+  - `Folder & Info`
+  - `Delete` (actually delete the file via `ContentResolver.delete` / `DocumentFile.delete` with a confirmation dialog, not just hiding/removing from the app index)
+- **Adaptive 3-dot icon color on Video Thumbnails**: Sample the luminance of the top-right corner of each video thumbnail (where the 3-dot icon sits). On bright/white/high-contrast thumbnails, tint the 3-dot icon **black** (or add a subtle adaptive scrim/pill); on dark thumbnails, keep it **white**.
+
+### 8. Crossfade Quiet-Ending Detection & Vibe Radio Tuning
+- **Quiet-ending crossfade**: Add a trailing-silence / low-RMS detector in `TempoEffectsAudioProcessor` (active during the final ~15–20 seconds of a track). When rolling RMS stays below `-38 dB` (`~0.012f`) for `~0.8–1.2s`, trigger the crossfade into the next deck immediately instead of waiting for `duration - crossfadeMs`.
+- **Reliable crossfade triggering**: Fix edge cases where crossfade gets skipped (e.g. tracks shorter than `2 * crossfadeMs` or `STATE_ENDED` firing before the fade loop starts).
+- **Vibe Radio tuning**: Increase weighting for learned `A -> B` transitions (`reportTransition()`) and `totalScore` / completion rate in `buildVibeRadioQueue()`, and apply a stronger penalty/cooldown for tracks with high `earlySkips` so the radio feels personal faster.
+
+### 9. Favorite Heart Toggle Fix & One-Time Splash / Background Resume
+- **Fix Heart (Favorite) unfavorite bug**:
+  - The heart animation looks great when adding a favorite, but tapping it again to remove the favorite leaves the heart filled.
+  - Drive the heart icon's filled/outlined state strictly from the single source of truth (`favoriteIds` / `isFavorite` from Room / `StateFlow`), NOT a sticky local `remember` boolean or one-way animation state. Confirm the unfavorite click properly deletes/toggles the entry in Room AND immediately updates the active `StateFlow` (keeping the bounce animation on both add and remove).
+- **Splash Screen: First-Launch Only (Skip on Resume & Subsequent Launches)**:
+  - Show the custom splash screen ONLY on the very first launch of the app (persist `hasSeenSplash: Boolean` in `PreferencesRepository` / DataStore).
+  - On all subsequent launches, open straight into the cached library with zero splash delay or artificial loading timer.
+- **Stop Reloading / Showing Splash When Returning While Music Is Playing**:
+  - Right now, leaving Tempo for a few minutes while `TempoPlaybackService` keeps playing causes reopening the app to show the splash screen and reload library items from scratch when Android recreates `MainActivity`.
+  - Fix this by:
+    1. Checking `hasSeenSplash` AND whether `TempoPlaybackService` is already running / has an active session before ever showing any splash or cold-start loader.
+    2. Setting `android:launchMode="singleTop"` on `MainActivity` in `AndroidManifest.xml` so tapping the app icon or notification resumes the existing task instead of spinning up a fresh Activity instance.
+    3. Keeping the cached library `StateFlow` ready immediately in `ViewModel` / repository singleton so recreating the Activity never wipes the screen back to a loading spinner.
+
+After applying all fixes, compile and run `testDebugUnitTest`, and report a concise summary of every file changed and test result.

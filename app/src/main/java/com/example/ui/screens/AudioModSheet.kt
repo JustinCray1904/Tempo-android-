@@ -69,7 +69,6 @@ import com.example.data.model.AudioModPreset
 import com.example.data.model.BuiltInPresets
 import com.example.ui.AudioModUiState
 import com.example.ui.components.SlidingCapsuleControl
-import com.example.ui.components.TempoVisualizerRibbon
 import com.example.ui.icons.TempoIcons
 import com.example.ui.motion.LocalMotionConfig
 import com.example.ui.motion.tempoPressScale
@@ -110,7 +109,6 @@ fun AudioModSheet(
     var saveDialogOpen by remember { mutableStateOf(false) }
     var overwriteConfirmName by remember { mutableStateOf<String?>(null) }
     var selectedSection by remember { mutableIntStateOf(0) } // 0=Presets, 1=Tune, 2=Saved
-    val audioEnergy by audioEnergyFlow.collectAsStateWithLifecycle()
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -176,18 +174,7 @@ fun AudioModSheet(
                 )
             }
 
-            Spacer(Modifier.height(10.dp))
-
-            // Sleek compact visualizer ribbon
-            TempoVisualizerRibbon(
-                params = params,
-                audioEnergy = audioEnergy,
-                isPlaying = isPlaying,
-                accentColor = accent,
-                ribbonHeight = 46.dp
-            )
-
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
 
             // Clean 3-tab switcher: Presets | Tune | Saved
             SlidingCapsuleControl(

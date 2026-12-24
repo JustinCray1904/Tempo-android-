@@ -2,6 +2,8 @@ package com.example
 
 import com.example.data.artwork.CoverArtFetcher
 import com.example.data.cache.TempoAssetCache
+import com.example.data.lyrics.LrcParser
+import com.example.data.lyrics.LyricsRepository
 import com.example.data.model.Track
 import com.example.intelligence.AudioContextIntelligence
 import com.example.intelligence.HarmonicProfile
@@ -11,9 +13,11 @@ import com.example.intelligence.TrackListenStats
 import com.example.playback.AudioRouteMonitor
 import com.example.playback.PlaybackQueueCoordinator
 import com.example.playback.TempoDspMath
+import com.example.playback.TempoEffectsAudioProcessor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.PI
@@ -43,9 +47,10 @@ class TempoAuditUpgradeTest {
 
         assertEquals("Should emit strictly at hopCount = 1024 (~43 fps at 44.1kHz)", 4, emissions)
         assertNotNull(lastBands)
-        assertEquals(TempoDspMath.SimpleFftBars.BAND_COUNT, lastBands!!.size)
-        assertTrue("Expected positive energy in at least one FFT band", lastBands!!.maxOrNull()!! > 0.05f)
-        assertTrue("All FFT bands must be normalized in 0..1", lastBands!!.all { it in 0f..1f })
+        val emittedBands = lastBands!!
+        assertEquals(TempoDspMath.SimpleFftBars.BAND_COUNT, emittedBands.size)
+        assertTrue("Expected positive energy in at least one FFT band", emittedBands.maxOrNull()!! > 0.05f)
+        assertTrue("All FFT bands must be normalized in 0..1", emittedBands.all { it in 0f..1f })
     }
 
     @Test
@@ -146,5 +151,179 @@ class TempoAuditUpgradeTest {
 
         assertEquals(400L, AudioRouteMonitor.DEBOUNCE_MS)
         assertEquals(2600L, AudioRouteMonitor.AUTO_DISMISS_MS)
+    }
+
+    @Test
+    fun coverArtCleanQueryStripsExtensionsSiteTagsAndBitrateNoise() {
+        val cleaned = CoverArtFetcher.cleanQuery(
+            "Burna Boy - Last Last [dQw4w9WgXcQ] (Official Audio) 320kbps 128BPM Latestnaijamusic.com.mp3"
+        )
+        assertFalse("Should strip .mp3 extension: $cleaned", cleaned.contains(".mp3", ignoreCase = true))
+        assertFalse("Should strip YouTube ID: $cleaned", cleaned.contains("dQw4w9WgXcQ"))
+        assertFalse("Should strip site tag: $cleaned", cleaned.contains("latestnaijamusic", ignoreCase = true))
+        assertFalse("Should strip bitrate: $cleaned", cleaned.contains("320kbps", ignoreCase = true))
+        assertTrue("Should preserve artist & title: $cleaned", cleaned.contains("Burna Boy", ignoreCase = true) && cleaned.contains("Last Last", ignoreCase = true))
+    }
+
+    @Test
+    fun pickBestYouTubeVideoIdPrefersRegularVideoRendererOverShorts() {
+        val html = """
+            {"reelWatchEndpoint":{"videoId":"shortID1234"}}
+            {"videoRenderer":{"videoId":"goodVid5678","title":{"runs":[{"text":"Full Song"}]}}}
+        """.trimIndent()
+        assertEquals("goodVid5678", CoverArtFetcher.pickBestYouTubeVideoId(html))
+        assertNull(CoverArtFetcher.pickBestYouTubeVideoId(""))
+    }
+
+    @Test
+    fun coverArtBuildSearchQueryStripsJunkArtistsAndRejectsSpamYouTubeTitles() {
+        assertEquals(
+            "Agora Hills",
+            CoverArtFetcher.buildSearchQuery("Agora Hills.mp3", "y2mate.com", forYouTubeFallback = false)
+        )
+        assertEquals(
+            "Agora Hills official audio",
+            CoverArtFetcher.buildSearchQuery("Agora Hills (Official Video) [320kbps]", "y2mate.com", forYouTubeFallback = true)
+        )
+        assertEquals(
+            "Flex",
+            CoverArtFetcher.buildSearchQuery("Flex | JustNaija.com.mp3", "Downloads", forYouTubeFallback = false)
+        )
+        assertEquals(
+            "Flex",
+            CoverArtFetcher.buildSearchQuery("Flex (Lyrics)", "naijalord.com.ng", forYouTubeFallback = false)
+        )
+        assertEquals(
+            "Flex",
+            CoverArtFetcher.buildSearchQuery("Flex", "Soundcitiz.com", forYouTubeFallback = false)
+        )
+        assertEquals(
+            "Polo G Flex",
+            CoverArtFetcher.buildSearchQuery("Flex (Audio) Bazenation.com", "Polo G ft. Juice WRLD", forYouTubeFallback = false)
+        )
+
+        val spamHtml = """
+            {"videoRenderer":{"videoId":"spamVid1234","title":{"runs":[{"text":"Y2mate YouTube MP3 Downloader Converter"}]}}}
+            {"videoRenderer":{"videoId":"realVid5678","title":{"runs":[{"text":"Doja Cat - Agora Hills (Official Audio)"}]}}}
+        """.trimIndent()
+        assertEquals("realVid5678", CoverArtFetcher.pickBestYouTubeVideoId(spamHtml))
+
+        val onlySpamHtml = """
+            {"videoRenderer":{"videoId":"onlySpam123","title":{"runs":[{"text":"Download Video Fast Converter"}]}}}
+        """.trimIndent()
+        assertNull(CoverArtFetcher.pickBestYouTubeVideoId(onlySpamHtml))
+    }
+
+    @Test
+    fun lrcParserAndLyricsValidationRejectLiteralNullAndBlanks() {
+        assertFalse(LyricsRepository.isValidLyricsText(null))
+        assertFalse(LyricsRepository.isValidLyricsText(""))
+        assertFalse(LyricsRepository.isValidLyricsText("   "))
+        assertFalse(LyricsRepository.isValidLyricsText("null"))
+        assertFalse(LyricsRepository.isValidLyricsText("NULL"))
+        assertTrue(LyricsRepository.isValidLyricsText("Hello world"))
+
+        val parsed = LrcParser.parse(
+            """
+            [00:01.00] null
+            [00:02.00] NULL
+            [00:03.00]   
+            [00:04.00] Real lyric line
+            """.trimIndent()
+        )
+        assertEquals(1, parsed.size)
+        assertEquals("Real lyric line", parsed.first().text)
+    }
+
+    @Test
+    fun tailSilenceDetectorFiresOnceAfterSustainedQuietAndResetsOnLoudAudio() {
+        val detector = TempoEffectsAudioProcessor.TailSilenceDetector(
+            rmsThreshold = 0.012f,
+            holdDurationSec = 0.25f
+        )
+        detector.configure(8000)
+
+        var triggerCount = 0
+        // Loud signal should never trigger
+        repeat(4000) {
+            if (detector.pushSample(0.25f)) triggerCount++
+        }
+        assertEquals(0, triggerCount)
+
+        // Sustained quiet signal (~0.5s > 0.25s hold) should trigger exactly once
+        repeat(4000) {
+            if (detector.pushSample(0.001f)) triggerCount++
+        }
+        assertEquals(1, triggerCount)
+
+        // Reset allows firing again after another sustained quiet segment
+        detector.reset()
+        var secondTriggers = 0
+        repeat(4000) {
+            if (detector.pushSample(0.001f)) secondTriggers++
+        }
+        assertEquals(1, secondTriggers)
+    }
+
+    @Test
+    fun crossfadeTargetSupportsShortTracksAndBlendsQuietTails() {
+        val tracks = listOf(
+            Track("1", "u://1", "Short 1", "A", "Alb", durationMs = 6_000L),
+            Track("2", "u://2", "Short 2", "B", "Alb", durationMs = 6_000L)
+        )
+        val coordinator = PlaybackQueueCoordinator(random = Random(7))
+        coordinator.setQueue(tracks, startIndex = 0)
+
+        // Short 6s track caps 8s request to duration / 3 = 2000ms
+        val shortTarget = coordinator.crossfadeTarget(
+            crossfadeSeconds = 8,
+            durationMs = 6_000L,
+            positionMs = 4_200L,
+            isCrossfading = false,
+            sleepEndOfTrack = false,
+            tailIsQuiet = false
+        )
+        assertNotNull("Short tracks >= 4s should crossfade with capped duration", shortTarget)
+        assertEquals(1, shortTarget!!.first)
+        assertEquals(2_000L, shortTarget.second)
+
+        // Quiet tail triggers earlier (>= 5s window) instead of suppressing crossfade
+        val quietTarget = coordinator.crossfadeTarget(
+            crossfadeSeconds = 3,
+            durationMs = 20_000L,
+            positionMs = 15_500L,
+            isCrossfading = false,
+            sleepEndOfTrack = false,
+            tailIsQuiet = true
+        )
+        assertNotNull("Quiet tail should trigger crossfade earlier", quietTarget)
+        assertEquals(1, quietTarget!!.first)
+        assertEquals(3_000L, quietTarget.second)
+    }
+
+    @Test
+    fun vibeRadioPrioritizesLearnedTransitionAndCompletionRate() {
+        val seed = Track("s", "u://s", "Seed", "A", "Alb", durationMs = 180_000L)
+        val transitioned = Track("t", "u://t", "Transitioned", "B", "Alb", durationMs = 180_000L)
+        val neutral = Track("n", "u://n", "Neutral", "C", "Alb", durationMs = 180_000L)
+        val earlySkipped = Track("k", "u://k", "Skipped", "D", "Alb", durationMs = 180_000L)
+
+        val stats = mapOf(
+            "t" to TrackListenStats(contentHash = "t", playCount = 4, completions = 4, earlySkips = 0, totalScore = 4f),
+            "n" to TrackListenStats(contentHash = "n", playCount = 2, completions = 1, earlySkips = 0, totalScore = 1f),
+            "k" to TrackListenStats(contentHash = "k", playCount = 4, completions = 1, earlySkips = 2, totalScore = -1f)
+        )
+        val edges = mapOf("s" to mapOf("t" to 3))
+        val queue = SmartQueueEngine.buildVibeRadioQueue(
+            seed = seed,
+            pool = listOf(seed, earlySkipped, neutral, transitioned),
+            vibeEdges = edges,
+            moodByHash = emptyMap(),
+            profiles = emptyMap(),
+            statsByHash = stats,
+            hashFor = { it.id }
+        )
+        assertEquals("Transitioned track should rank right after seed", "t", queue[1].id)
+        assertEquals("Early-skipped track should rank last", "k", queue.last().id)
     }
 }

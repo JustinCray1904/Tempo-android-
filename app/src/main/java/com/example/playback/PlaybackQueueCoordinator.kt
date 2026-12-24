@@ -249,9 +249,8 @@ class PlaybackQueueCoordinator(
 
     /**
      * Determines whether a crossfade should start now and returns the target next index + fade duration ms.
-     * Ensures:
-     * - RepeatMode.ONE, sleepEndOfTrack, quiet tails, unknown durations, and tracks too short for a blend
-     *   do NOT start a crossfade — instead they fall through cleanly to STATE_ENDED advancing.
+     * Supports short tracks (>= 4s) via capped effective fade duration, and blends quiet endings cleanly
+     * instead of suppressing crossfade.
      */
     fun crossfadeTarget(
         crossfadeSeconds: Int,
@@ -261,15 +260,33 @@ class PlaybackQueueCoordinator(
         sleepEndOfTrack: Boolean,
         tailIsQuiet: Boolean
     ): Pair<Int, Long>? {
-        if (isCrossfading || sleepEndOfTrack || crossfadeSeconds <= 0 || tailIsQuiet) return null
+        if (isCrossfading || sleepEndOfTrack || crossfadeSeconds <= 0) return null
         if (repeatMode == RepeatMode.ONE) return null
         if (_activeQueue.size <= 1) return null
-        val fadeMs = crossfadeSeconds.coerceIn(1, 12) * 1000L
-        // Unknown duration or track too short to meaningfully blend -> let STATE_ENDED handle it
-        if (durationMs <= fadeMs + 2_000L) return null
-        if (positionMs < durationMs - fadeMs) return null
+        if (durationMs < 4_000L) return null
+        val requestedFadeMs = crossfadeSeconds.coerceIn(1, 12) * 1000L
+        val effectiveFadeMs = minOf(requestedFadeMs, durationMs / 3L).coerceAtLeast(1_000L)
+        val triggerWindowMs = if (tailIsQuiet) maxOf(effectiveFadeMs, 5_000L) else effectiveFadeMs
+        if (positionMs < durationMs - triggerWindowMs) return null
         val nextIdx = resolveNaturalEndIndex(sleepEndOfTrack = false) ?: return null
         if (nextIdx == currentIndex) return null
-        return nextIdx to fadeMs
+        return nextIdx to effectiveFadeMs
+    }
+
+    /** Resolves an immediate crossfade target triggered by live trailing-silence RMS detection. */
+    fun resolveImmediateCrossfadeTarget(
+        crossfadeSeconds: Int,
+        durationMs: Long,
+        isCrossfading: Boolean,
+        sleepEndOfTrack: Boolean
+    ): Pair<Int, Long>? {
+        if (isCrossfading || sleepEndOfTrack || crossfadeSeconds <= 0) return null
+        if (repeatMode == RepeatMode.ONE || _activeQueue.size <= 1) return null
+        if (durationMs < 4_000L) return null
+        val requestedFadeMs = crossfadeSeconds.coerceIn(1, 12) * 1000L
+        val effectiveFadeMs = minOf(requestedFadeMs, durationMs / 3L).coerceAtLeast(1_000L)
+        val nextIdx = resolveNaturalEndIndex(sleepEndOfTrack = false) ?: return null
+        if (nextIdx == currentIndex) return null
+        return nextIdx to effectiveFadeMs
     }
 }
