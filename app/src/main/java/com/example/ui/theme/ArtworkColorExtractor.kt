@@ -33,7 +33,10 @@ data class ArtworkPalette(
     val backdropBottom: Color,
     val blurredBackdrop: ImageBitmap? = null,
     val isMonochrome: Boolean = false,
-    val contentZoom: Float = 1f
+    val contentZoom: Float = 1f,
+    val auroraColors: List<Color> = emptyList(),
+    val dominantColor: Color? = null,
+    val ambientColors: AmbientColors? = null
 )
 
 @Immutable
@@ -86,17 +89,23 @@ object ArtworkColorExtractor {
         cache.remove(cacheKey)
     }
 
-    fun fallback(accent: Color, secondary: Color): ArtworkPalette = ArtworkPalette(
-        primary = accent,
-        secondary = secondary,
-        glow = accent,
-        shadow = Color.Black,
-        backdropTop = Color.Black,
-        backdropBottom = Color.Black,
-        blurredBackdrop = null,
-        isMonochrome = false,
-        contentZoom = 1f
-    )
+    fun fallback(accent: Color, secondary: Color): ArtworkPalette {
+        val around = CoverPalette.around(accent)
+        return ArtworkPalette(
+            primary = accent,
+            secondary = secondary,
+            glow = accent,
+            shadow = Color.Black,
+            backdropTop = Color.Black,
+            backdropBottom = Color.Black,
+            blurredBackdrop = null,
+            isMonochrome = false,
+            contentZoom = 1f,
+            auroraColors = around,
+            dominantColor = null,
+            ambientColors = CoverPalette.computeAmbientColors(around, accent)
+        )
+    }
 
     suspend fun extract(
         context: Context,
@@ -381,6 +390,9 @@ object ArtworkColorExtractor {
         val pixels = IntArray(w * h)
         bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
         val letterboxZoom = detectLetterboxZoom(pixels, w, h)
+        val coverPaletteColors = CoverPalette.fromPixels(pixels, w, h)
+        val pcDominantColor = CoverPalette.dominantColor(pixels, w, h)
+        val ambientColors = CoverPalette.computeAmbientColors(coverPaletteColors, fallbackPrimary)
 
         for (px in pixels) {
             val a = (px ushr 24) and 0xFF
@@ -485,7 +497,16 @@ object ArtworkColorExtractor {
                 backdropBottom = botTone,
                 blurredBackdrop = blurred.asImageBitmap(),
                 isMonochrome = true,
-                contentZoom = letterboxZoom
+                contentZoom = letterboxZoom,
+                auroraColors = coverPaletteColors,
+                dominantColor = null,
+                ambientColors = CoverPalette.computeAmbientColors(
+                    coverPaletteColors.map { c ->
+                        val g = ((c.red + c.green + c.blue) / 3f).coerceIn(0f, 1f)
+                        Color(g, g, g, 1f)
+                    },
+                    primaryTone
+                )
             )
         }
 
@@ -587,7 +608,10 @@ object ArtworkColorExtractor {
             backdropBottom = backdropBottom,
             blurredBackdrop = blurred.asImageBitmap(),
             isMonochrome = false,
-            contentZoom = letterboxZoom
+            contentZoom = letterboxZoom,
+            auroraColors = coverPaletteColors,
+            dominantColor = pcDominantColor,
+            ambientColors = ambientColors
         )
     }
 

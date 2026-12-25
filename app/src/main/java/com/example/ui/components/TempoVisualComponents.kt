@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import com.example.intelligence.SpectrumData
 import com.example.playback.PlaybackEngineBridge
 import com.example.ui.motion.LocalMotionConfig
+import com.example.ui.theme.CoverPalette
 import com.example.ui.theme.LocalTempoPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
@@ -548,16 +549,13 @@ fun TempoRadialArtworkVisualizer(
     }
 
     val primaryBarColor = if (isCrossfading) palette.secondary else artworkPrimary
-    val highlightBarColor = if (isCrossfading) palette.primaryHighlight else artworkSecondary
 
     // Pre-allocated color tables & stroke objects per tint/density (zero per-frame allocations)
-    val coreColors = remember(primaryBarColor, highlightBarColor) {
+    // Port of PC CircleVisualizer.EnsureBarPalette: gentle -18° .. +18° hue shift from bass to treble
+    val coreColors = remember(primaryBarColor) {
         Array(SpectrumVisualizerEngine.HALF + 1) { d ->
-            androidx.compose.ui.graphics.lerp(
-                primaryBarColor,
-                highlightBarColor,
-                d.toFloat() / SpectrumVisualizerEngine.HALF.toFloat()
-            )
+            val degrees = -18.0 + 36.0 * d.toDouble() / SpectrumVisualizerEngine.HALF.toDouble()
+            CoverPalette.hueShift(primaryBarColor, degrees, satMul = 1.15, valMul = 1.10)
         }
     }
     val glowColors = remember(coreColors) {

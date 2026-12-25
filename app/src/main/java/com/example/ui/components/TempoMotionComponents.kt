@@ -37,6 +37,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -69,13 +71,12 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
-import com.example.R
+import coil.compose.AsyncImagePainter
 import com.example.data.model.AudioModParams
 import com.example.data.model.formatDuration
 import com.example.ui.motion.LocalMotionConfig
@@ -956,7 +957,8 @@ fun TempoVisualizerRibbon(
 }
 
 /**
- * Album cover component with smooth Coil loading and Tempo's bespoke vinyl fallback.
+ * Album cover component with smooth Coil loading and a clean Material music note placeholder
+ * whenever artwork is missing, loading, or fails to decode.
  */
 @Composable
 fun TempoArtwork(
@@ -997,25 +999,43 @@ fun TempoArtwork(
                 .build()
         }
     }
-    AsyncImage(
-        model = model,
-        contentDescription = contentDescription,
-        placeholder = painterResource(R.drawable.img_default_album_1798021021370),
-        error = painterResource(R.drawable.img_default_album_1798021021370),
-        fallback = painterResource(R.drawable.img_default_album_1798021021370),
-        contentScale = ContentScale.Crop,
+    var showNotePlaceholder by remember(model) { mutableStateOf(model == null) }
+
+    Box(
         modifier = modifier
             .clip(RoundedCornerShape(cornerRadius))
-            .background(palette.surfaceHigh)
-            .then(
-                if (contentZoom > 1.01f) {
-                    Modifier.graphicsLayer {
-                        scaleX = contentZoom
-                        scaleY = contentZoom
-                    }
-                } else Modifier
+            .background(palette.surfaceHigh),
+        contentAlignment = Alignment.Center
+    ) {
+        if (model != null) {
+            AsyncImage(
+                model = model,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                onState = { state ->
+                    showNotePlaceholder = state !is AsyncImagePainter.State.Success
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (contentZoom > 1.01f && !showNotePlaceholder) {
+                            Modifier.graphicsLayer {
+                                scaleX = contentZoom
+                                scaleY = contentZoom
+                            }
+                        } else Modifier
+                    )
             )
-    )
+        }
+        if (showNotePlaceholder) {
+            Icon(
+                imageVector = Icons.Rounded.MusicNote,
+                contentDescription = if (model == null) contentDescription else null,
+                tint = palette.inkSecondary.copy(alpha = 0.72f),
+                modifier = Modifier.fillMaxSize(0.46f)
+            )
+        }
+    }
 }
 
 /**
