@@ -100,6 +100,11 @@ data class PendingModOverwrite(
     val rawJson: String
 )
 
+data class PendingSaveModOverwrite(
+    val name: String,
+    val params: AudioModParams
+)
+
 class TempoViewModel(application: Application) : AndroidViewModel(application) {
     private val context: Context = application.applicationContext
     private val repository = TempoRepository(context)
@@ -167,9 +172,6 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _currentCoverBytes = MutableStateFlow<ByteArray?>(null)
     val currentCoverBytes: StateFlow<ByteArray?> = _currentCoverBytes.asStateFlow()
-
-    private val _fetchedCoversByHash = MutableStateFlow<Map<String, ByteArray>>(emptyMap())
-    val fetchedCoversByHash: StateFlow<Map<String, ByteArray>> = _fetchedCoversByHash.asStateFlow()
 
     private val _artworkRevisions = MutableStateFlow<Map<String, Int>>(emptyMap())
     val artworkRevisions: StateFlow<Map<String, Int>> = _artworkRevisions.asStateFlow()
@@ -243,6 +245,9 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _pendingImportOverwrite = MutableStateFlow<PendingModOverwrite?>(null)
     val pendingImportOverwrite: StateFlow<PendingModOverwrite?> = _pendingImportOverwrite.asStateFlow()
+
+    private val _pendingSaveOverwrite = MutableStateFlow<PendingSaveModOverwrite?>(null)
+    val pendingSaveOverwrite: StateFlow<PendingSaveModOverwrite?> = _pendingSaveOverwrite.asStateFlow()
 
     private var lastPlaybackRestored = false
     private var quietAudioSyncedOnce = false
@@ -542,6 +547,7 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun bindPlaybackService() {
+        if (android.os.Build.FINGERPRINT.contains("robolectric", ignoreCase = true)) return
         val token = SessionToken(context, ComponentName(context, TempoPlaybackService::class.java))
         controllerFuture = MediaController.Builder(context, token).buildAsync().also { future ->
             future.addListener({
@@ -658,11 +664,7 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                                 forceRefresh = false,
                                 allowNetwork = false
                             )
-                            val cachedCover = _fetchedCoversByHash.value[trackHash]
-                                ?: coverArtFetcher.getCachedCoverBytes(trackHash)
-                            if (cachedCover != null && _fetchedCoversByHash.value[trackHash] == null) {
-                                _fetchedCoversByHash.value = _fetchedCoversByHash.value + (trackHash to cachedCover)
-                            }
+                            val cachedCover = coverArtFetcher.getCachedCoverBytes(trackHash)
                             if (playback.value.currentTrack?.uri == track.uri) {
                                 _currentLyrics.value = cachedLyrics
                                 _currentCoverBytes.value = cachedCover
@@ -713,23 +715,10 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 .collectLatest { library ->
                     if (library.isEmpty()) return@collectLatest
-                    // Defer full library intelligence scan and encrypted .tempo cover hydration past initial paint
+                    // Defer full library intelligence scan past initial paint
                     delay(1500L)
                     intelligenceStore.scheduleLibraryScan(library)
-                    withContext(Dispatchers.IO) {
-                        val existing = _fetchedCoversByHash.value
-                        val loaded = HashMap<String, ByteArray>()
-                        for (item in library) {
-                            val t = item.primary
-                            val hash = hashForTrack(t)
-                            if (hash in existing || !t.albumArtUri.isNullOrBlank()) continue
-                            val bytes = coverArtFetcher.getCachedCoverBytes(hash)
-                            if (bytes != null) loaded[hash] = bytes
-                        }
-                        if (loaded.isNotEmpty()) {
-                            _fetchedCoversByHash.value = _fetchedCoversByHash.value + loaded
-                        }
-                    }
+                    // Covers are loaded on demand through Coil (TempoCoverFetcher)
                 }
         }
     }
@@ -936,7 +925,6 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
             when (val res = coverArtFetcher.fetchAndCacheCover(track, hash)) {
                 is CoverArtFetchResult.Success -> {
                     val nextRev = (_artworkRevisions.value[hash] ?: 0) + 1
-                    _fetchedCoversByHash.value = _fetchedCoversByHash.value + (hash to res.jpegBytes)
                     _artworkRevisions.value = _artworkRevisions.value + (hash to nextRev)
                     ArtworkColorExtractor.evict("cover_${hash}")
                     ArtworkColorExtractor.evict("cover_${hash}_r${nextRev - 1}")
@@ -968,7 +956,6 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
             val hash = hashForTrack(track)
             coverArtFetcher.clearCover(hash)
             val nextRev = (_artworkRevisions.value[hash] ?: 0) + 1
-            _fetchedCoversByHash.value = _fetchedCoversByHash.value - hash
             _artworkRevisions.value = _artworkRevisions.value + (hash to nextRev)
             ArtworkColorExtractor.evict("cover_${hash}")
             ArtworkColorExtractor.evict("cover_${hash}_r${nextRev - 1}")
@@ -990,7 +977,6 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     fun clearAllFetchedCovers() {
         viewModelScope.launch {
             val count = coverArtFetcher.clearAllFetchedCovers()
-            _fetchedCoversByHash.value = emptyMap()
             _artworkRevisions.value = _artworkRevisions.value.mapValues { it.value + 1 }
             _currentCoverBytes.value = null
             emitToast(if (count > 0) "Cleared $count fetched cover(s)." else "No fetched covers to clear.")
@@ -1237,6 +1223,7 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     // Music Playback Controls
     fun playTrackList(tracks: List<Track>, startIndex: Int) {
         if (tracks.isEmpty()) return
+        PlaybackEngineBridge.clearSavedMusicState()
         if (videoSnapshot.value.activeVideo != null) {
             closeVideoPlayer()
         }
@@ -1319,6 +1306,7 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     fun closeVideoPlayer() {
         videoController.stopAndClear()
         _videoExpanded.value = false
+        PlaybackEngineBridge.restoreSavedMusicAfterVideo()
     }
 
     fun pauseVideoIfPlaying() = videoController.pauseIfPlaying()
@@ -1508,23 +1496,55 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun saveCustomMod(name: String) {
+    fun saveCustomMod(name: String, overwrite: Boolean = false) {
+        val cleanName = name.trim()
+        val paramsSnapshot = _audioModState.value.params
         viewModelScope.launch {
-            val result = repository.saveCustomMod(name, _audioModState.value.params)
+            val result = repository.saveCustomMod(cleanName, paramsSnapshot, overwrite = overwrite)
             result.onSuccess { id ->
                 _audioModState.value = _audioModState.value.copy(
                     activePresetId = id,
-                    activePresetName = name.trim(),
+                    activePresetName = cleanName,
                     isDirtyUnsaved = false
                 )
                 if (preferences.value.audioModStayOn) {
                     repository.preferencesRepository.setActiveSavedModId(id)
                 }
-                emitToast("Saved mod \"${name.trim()}\".")
+                emitToast(if (overwrite) "Overwrote \"$cleanName\"." else "Saved mod \"$cleanName\".")
             }.onFailure { err ->
-                emitToast(err.message ?: "Could not save custom mod.")
+                if (err is TempoRepository.ModAlreadyExistsException) {
+                    _pendingSaveOverwrite.value = PendingSaveModOverwrite(err.modName, paramsSnapshot)
+                } else {
+                    emitToast(err.message ?: "Could not save custom mod.")
+                }
             }
         }
+    }
+
+    fun confirmOverwriteSaveCustomMod() {
+        val pending = _pendingSaveOverwrite.value ?: return
+        _pendingSaveOverwrite.value = null
+        viewModelScope.launch {
+            repository.saveCustomMod(pending.name, pending.params, overwrite = true)
+                .onSuccess { id ->
+                    _audioModState.value = _audioModState.value.copy(
+                        activePresetId = id,
+                        activePresetName = pending.name,
+                        isDirtyUnsaved = false
+                    )
+                    if (preferences.value.audioModStayOn) {
+                        repository.preferencesRepository.setActiveSavedModId(id)
+                    }
+                    emitToast("Overwrote \"${pending.name}\".")
+                }
+                .onFailure { err ->
+                    emitToast(err.message ?: "Could not overwrite custom mod.")
+                }
+        }
+    }
+
+    fun cancelOverwriteSaveCustomMod() {
+        _pendingSaveOverwrite.value = null
     }
 
     fun deleteCustomMod(preset: AudioModPreset) {
@@ -1576,7 +1596,7 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         val pending = _pendingImportOverwrite.value ?: return
         _pendingImportOverwrite.value = null
         viewModelScope.launch {
-            repository.importTempModJson(pending.rawJson)
+            repository.importTempModJson(pending.rawJson, overwrite = true)
                 .onSuccess { emitToast("Overwrote \"${pending.name}\".") }
                 .onFailure { emitToast(it.message ?: "Could not overwrite preset.") }
         }

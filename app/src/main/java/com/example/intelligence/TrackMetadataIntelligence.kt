@@ -73,7 +73,7 @@ object TrackMetadataIntelligence {
         RegexOption.IGNORE_CASE
     )
     private val MULTI_SPACE_REGEX = Regex("\\s{2,}")
-    private val NON_ALNUM_REGEX = Regex("[^\\p{L}\\p{N}\\s]")
+    private val NON_ALNUM_REGEX = Regex("[^\\p{L}\\p{N}\\p{M}\\s]")
     private val KEY_HINT_REGEX = Regex("\\b[a-g][#b]?\\s*(min|maj)\\b", RegexOption.IGNORE_CASE)
     private val BPM_HINT_REGEX = Regex("\\b([6-9]\\d|1\\d\\d|200)\\s*(bpm|[a-g][#b]?\\s*(min|maj|m))\\b", RegexOption.IGNORE_CASE)
 
@@ -467,7 +467,7 @@ object TrackMetadataIntelligence {
         return kotlin.math.abs(a - b) <= toleranceMs
     }
 
-    private fun normalizeKey(raw: String): String {
+    internal fun normalizeKey(raw: String): String {
         val normalized = Normalizer.normalize(raw, Normalizer.Form.NFKC).lowercase(Locale.ROOT)
         val alnum = NON_ALNUM_REGEX.replace(normalized, " ")
         return MULTI_SPACE_REGEX.replace(alnum, " ").trim()

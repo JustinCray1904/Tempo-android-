@@ -965,14 +965,22 @@ fun TempoArtwork(
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 14.dp,
     artBytes: ByteArray? = null,
+    trackHash: String? = null,
     revision: Int = 0,
     contentZoom: Float = 1f
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val palette = LocalTempoPalette.current
+    val effectiveUri = remember(artUri, trackHash) {
+        when {
+            !artUri.isNullOrBlank() -> artUri
+            !trackHash.isNullOrBlank() -> "tempo://artwork/$trackHash"
+            else -> null
+        }
+    }
     val hasBytes = artBytes != null && artBytes.isNotEmpty()
-    val model: Any? = remember(artUri, artBytes, revision) {
-        val rawData: Any? = if (hasBytes) artBytes else artUri
+    val model: Any? = remember(effectiveUri, artBytes, revision) {
+        val rawData: Any? = if (hasBytes) artBytes else effectiveUri
         if (rawData == null) {
             null
         } else {
@@ -980,8 +988,8 @@ fun TempoArtwork(
                 .data(rawData)
                 .memoryCacheKey(
                     when {
-                        hasBytes -> "tempo_cover_bytes_${artBytes!!.contentHashCode()}_r$revision"
-                        !artUri.isNullOrBlank() && revision > 0 -> "${artUri}_r$revision"
+                        artBytes != null && artBytes.isNotEmpty() -> "tempo_cover_bytes_${artBytes.contentHashCode()}_r$revision"
+                        !effectiveUri.isNullOrBlank() && revision > 0 -> "${effectiveUri}_r$revision"
                         else -> null
                     }
                 )

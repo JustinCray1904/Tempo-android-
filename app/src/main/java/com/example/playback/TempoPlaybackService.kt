@@ -641,6 +641,71 @@ class TempoPlaybackService : MediaSessionService() {
         syncPlaybackSnapshot(posMs = startPos)
     }
 
+    internal fun snapshotMusicQueueState(): SavedMusicQueueState? {
+        if (currentVideo != null || queueCoordinator.isEmpty) return null
+        val pos = runCatching { activePlayer.currentPosition.coerceAtLeast(0L) }
+            .getOrDefault(PlaybackEngineBridge.positionMs.value.coerceAtLeast(0L))
+        return SavedMusicQueueState(
+            activeQueue = queueCoordinator.activeQueue,
+            originalQueue = queueCoordinator.getOriginalQueueSnapshot(),
+            currentIndex = queueCoordinator.currentIndex.coerceIn(0, queueCoordinator.size - 1),
+            positionMs = pos,
+            shuffleEnabled = queueCoordinator.shuffleEnabled,
+            repeatMode = queueCoordinator.repeatMode
+        )
+    }
+
+    fun restoreMusicQueueState(saved: SavedMusicQueueState) {
+        if (saved.activeQueue.isEmpty()) return
+        intelligenceStore.indexTracks(saved.activeQueue)
+        cancelCrossfade()
+        pausedAtEndBySleepTimer = false
+        currentVideo = null
+        savedMusicTrackUri = null
+        savedMusicPositionMs = 0L
+
+        queueCoordinator.restoreSnapshot(
+            activeQueue = saved.activeQueue,
+            originalQueue = saved.originalQueue,
+            index = saved.currentIndex,
+            shuffle = saved.shuffleEnabled,
+            repeat = saved.repeatMode
+        )
+        val restoredTrack = queueCoordinator.currentTrack ?: return
+        bumpPlayToken()
+
+        processorA.setVideoBypass(false)
+        processorB.setVideoBypass(false)
+        applyAudioModToDecks()
+
+        val startPos = saved.positionMs.coerceAtLeast(0L)
+        val player = activePlayer
+        standbyPlayer.stop()
+        standbyPlayer.clearMediaItems()
+        standbyPlayer.pauseAtEndOfMediaItems = false
+
+        if (crossfadeSeconds > 0) {
+            player.setMediaItem(restoredTrack.toMediaItem(), startPos)
+            player.repeatMode = if (queueCoordinator.repeatMode == RepeatMode.ONE) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        } else {
+            player.setMediaItems(
+                queueCoordinator.activeQueue.map { it.toMediaItem() },
+                queueCoordinator.currentIndex,
+                startPos
+            )
+            player.shuffleModeEnabled = false
+            player.repeatMode = queueCoordinator.repeatMode.toPlayerRepeatMode()
+        }
+        player.pauseAtEndOfMediaItems = sleepEndOfTrack
+        player.volume = effectiveVolume(restoredTrack)
+        player.prepare()
+        player.playWhenReady = false
+        rebindSession(player)
+        saveCurrentMusicPositionAsync(restoredTrack.uri, startPos)
+        PlaybackEngineBridge.updatePosition(startPos)
+        syncPlaybackSnapshot(posMs = startPos)
+    }
+
     // Standalone VideoPlaybackController handles video playback outside MediaSessionService.
 
     fun togglePlayPause() {
@@ -1317,8 +1382,10 @@ class TempoPlaybackService : MediaSessionService() {
      */
     private inner class SessionRoutingPlayer(initialPlayer: Player) : ForwardingPlayer(initialPlayer) {
 
-        override fun getAvailableCommands(): Player.Commands {
-            return super.getAvailableCommands().buildUpon()
+        private val listenerWrappers = java.util.IdentityHashMap<Player.Listener, Player.Listener>()
+
+        private fun mergeAvailableCommands(base: Player.Commands): Player.Commands {
+            return base.buildUpon()
                 .add(Player.COMMAND_PLAY_PAUSE)
                 .add(Player.COMMAND_SEEK_TO_NEXT)
                 .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
@@ -1326,6 +1393,30 @@ class TempoPlaybackService : MediaSessionService() {
                 .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
                 .add(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
                 .build()
+        }
+
+        override fun getAvailableCommands(): Player.Commands =
+            mergeAvailableCommands(super.getAvailableCommands())
+
+        override fun isCommandAvailable(command: Int): Boolean =
+            availableCommands.contains(command)
+
+        override fun addListener(listener: Player.Listener) {
+            val wrapped = synchronized(listenerWrappers) {
+                listenerWrappers.getOrPut(listener) {
+                    object : Player.Listener by listener {
+                        override fun onAvailableCommandsChanged(availableCommands: Player.Commands) {
+                            listener.onAvailableCommandsChanged(mergeAvailableCommands(availableCommands))
+                        }
+                    }
+                }
+            }
+            super.addListener(wrapped)
+        }
+
+        override fun removeListener(listener: Player.Listener) {
+            val wrapped = synchronized(listenerWrappers) { listenerWrappers.remove(listener) }
+            super.removeListener(wrapped ?: listener)
         }
 
         override fun play() = resumePlaybackInternal().also { syncPlaybackSnapshot() }
@@ -1345,6 +1436,9 @@ class TempoPlaybackService : MediaSessionService() {
         override fun hasPreviousMediaItem(): Boolean =
             currentVideo == null && !queueCoordinator.isEmpty
     }
+
+    internal val sessionPlayerForTesting: Player get() = sessionPlayer
+    internal val wrappedDeckPlayerForTesting: Player get() = activePlayer
 
     private fun Track.toMediaItem(): MediaItem {
         val meta = MediaMetadata.Builder()

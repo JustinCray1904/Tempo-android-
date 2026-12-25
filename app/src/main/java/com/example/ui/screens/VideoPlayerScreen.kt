@@ -120,6 +120,16 @@ private enum class VideoAspectFit(val label: String, val resizeMode: Int) {
 
 private enum class ActiveDragGesture { NONE, BRIGHTNESS, VOLUME, SEEK }
 
+fun applyVideoKeepScreenOn(window: android.view.Window?, isPlaying: Boolean) {
+    window?.let { win ->
+        if (isPlaying) {
+            win.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            win.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+}
+
 @OptIn(UnstableApi::class)
 @Composable
 fun VideoPlayerScreen(
@@ -195,6 +205,14 @@ fun VideoPlayerScreen(
                 lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
                 win.attributes = lp
             }
+            applyVideoKeepScreenOn(win, isPlaying = false)
+        }
+    }
+
+    DisposableEffect(snapshot.isPlaying) {
+        applyVideoKeepScreenOn(activity?.window, snapshot.isPlaying)
+        onDispose {
+            applyVideoKeepScreenOn(activity?.window, isPlaying = false)
         }
     }
 

@@ -108,7 +108,6 @@ fun AudioModSheet(
     val params = state.params
     val accent = palette.primary
     var saveDialogOpen by remember { mutableStateOf(false) }
-    var overwriteConfirmName by remember { mutableStateOf<String?>(null) }
     var selectedSection by remember { mutableIntStateOf(0) } // 0=Presets, 1=Tune, 2=Saved
 
     TempoModalBottomSheet(
@@ -317,12 +316,7 @@ fun AudioModSheet(
                     onClick = {
                         val trimmed = modName.trim()
                         if (trimmed.isNotEmpty()) {
-                            val collision = customMods.any { it.name.equals(trimmed, ignoreCase = true) }
-                            if (collision) {
-                                overwriteConfirmName = trimmed
-                            } else {
-                                onSaveCustomMod(trimmed)
-                            }
+                            onSaveCustomMod(trimmed)
                             saveDialogOpen = false
                         }
                     }
@@ -330,33 +324,6 @@ fun AudioModSheet(
             },
             dismissButton = {
                 TextButton(onClick = { saveDialogOpen = false }) { Text("Cancel", color = palette.inkSecondary) }
-            }
-        )
-    }
-
-    overwriteConfirmName?.let { existingName ->
-        AlertDialog(
-            onDismissRequest = { overwriteConfirmName = null },
-            containerColor = palette.sheetSurface,
-            title = { Text("Overwrite Preset?", color = palette.inkPrimary) },
-            text = {
-                Text(
-                    "A custom mod named \"$existingName\" already exists. Replace it with your current settings?",
-                    color = palette.inkSecondary
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onSaveCustomMod(existingName)
-                        overwriteConfirmName = null
-                    }
-                ) { Text("Overwrite", color = palette.error) }
-            },
-            dismissButton = {
-                TextButton(onClick = { overwriteConfirmName = null }) {
-                    Text("Cancel", color = palette.inkSecondary)
-                }
             }
         )
     }

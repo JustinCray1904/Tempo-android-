@@ -166,6 +166,13 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         )
         super.onCreate(savedInstanceState)
+        coil.Coil.setImageLoader(
+            coil.ImageLoader.Builder(this)
+                .components {
+                    add(com.example.data.artwork.TempoCoverFetcher.Factory(this@MainActivity))
+                }
+                .build()
+        )
         setContent {
             val inPipMode by inPipModeFlow.collectAsStateWithLifecycle()
             TempoApp(inPipMode = inPipMode)
@@ -228,11 +235,11 @@ private fun TempoApp(
     val audioContextHint by viewModel.audioContextHint.collectAsStateWithLifecycle()
     val dismissedContextPresetId by viewModel.dismissedContextPresetId.collectAsStateWithLifecycle()
     val pendingImportOverwrite by viewModel.pendingImportOverwrite.collectAsStateWithLifecycle()
+    val pendingSaveOverwrite by viewModel.pendingSaveOverwrite.collectAsStateWithLifecycle()
     val partialVideoPermission by viewModel.partialVideoPermission.collectAsStateWithLifecycle()
     val currentLyrics by viewModel.currentLyrics.collectAsStateWithLifecycle()
     val isLyricsLoading by viewModel.isLyricsLoading.collectAsStateWithLifecycle()
     val currentCoverBytes by viewModel.currentCoverBytes.collectAsStateWithLifecycle()
-    val fetchedCoversByHash by viewModel.fetchedCoversByHash.collectAsStateWithLifecycle()
     val artworkRevisions by viewModel.artworkRevisions.collectAsStateWithLifecycle()
     val pendingDeleteVideoConsent by viewModel.pendingDeleteVideoConsent.collectAsStateWithLifecycle()
     val isCoverFetching by viewModel.isCoverFetching.collectAsStateWithLifecycle()
@@ -681,7 +688,6 @@ private fun TempoApp(
                                     sortOrder = audioSortOrder,
                                     mostPlayed = mostPlayed,
                                     forgottenGems = forgottenGems,
-                                    fetchedCoversByHash = fetchedCoversByHash,
                                     artworkRevisions = artworkRevisions,
                                     hashForTrack = viewModel::hashForTrack,
                                     songsScrollIndex = prefs.songsScrollIndex,
@@ -1105,7 +1111,7 @@ private fun TempoApp(
                     onSetStayOn = viewModel::setAudioModStayOn,
                     onApplyPreset = viewModel::applyPreset,
                     onUpdateParams = viewModel::updateAudioModParams,
-                    onSaveCustomMod = viewModel::saveCustomMod,
+                    onSaveCustomMod = { modName -> viewModel.saveCustomMod(modName) },
                     onDeleteCustomMod = viewModel::deleteCustomMod,
                     onImportTempMod = { importTempModLauncher.launch(arrayOf("*/*")) },
                     onExportTempMod = { preset ->
@@ -1231,6 +1237,31 @@ private fun TempoApp(
                     },
                     dismissButton = {
                         TextButton(onClick = viewModel::cancelOverwriteImport) {
+                            Text("Cancel", color = palette.inkSecondary)
+                        }
+                    }
+                )
+            }
+
+            // Custom Mod Save Overwrite Confirmation
+            pendingSaveOverwrite?.let { pending ->
+                AlertDialog(
+                    onDismissRequest = viewModel::cancelOverwriteSaveCustomMod,
+                    containerColor = palette.sheetSurface,
+                    title = { Text("Overwrite Preset?", color = palette.inkPrimary) },
+                    text = {
+                        Text(
+                            "A custom mod named \"${pending.name}\" already exists. Replace it with your current settings?",
+                            color = palette.inkSecondary
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = viewModel::confirmOverwriteSaveCustomMod) {
+                            Text("Overwrite", color = palette.error)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = viewModel::cancelOverwriteSaveCustomMod) {
                             Text("Cancel", color = palette.inkSecondary)
                         }
                     }

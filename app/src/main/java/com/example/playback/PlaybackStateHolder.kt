@@ -34,6 +34,16 @@ data class PlaybackSnapshot(
     val hasActiveMedia: Boolean get() = currentTrack != null || currentVideo != null
 }
 
+@Immutable
+data class SavedMusicQueueState(
+    val activeQueue: List<Track>,
+    val originalQueue: List<Track>,
+    val currentIndex: Int,
+    val positionMs: Long,
+    val shuffleEnabled: Boolean,
+    val repeatMode: RepeatMode
+)
+
 /**
  * Shared in-process bridge between [TempoPlaybackService] (music + notification)
  * and the Compose UI layer.
@@ -116,7 +126,63 @@ object PlaybackEngineBridge {
         _state.update { it.copy(errorMessage = null) }
     }
 
+    @Volatile
+    var savedMusicQueueState: SavedMusicQueueState? = null
+        private set
+
+    fun clearSavedMusicState() {
+        savedMusicQueueState = null
+    }
+
+    fun saveMusicQueueBeforeVideo() {
+        val svcSnapshot = serviceInstance?.snapshotMusicQueueState()
+        if (svcSnapshot != null && svcSnapshot.activeQueue.isNotEmpty()) {
+            savedMusicQueueState = svcSnapshot
+            return
+        }
+        val currentState = _state.value
+        if (currentState.queue.isNotEmpty() && !currentState.isVideoMode) {
+            val safeIdx = currentState.currentIndex.coerceIn(0, currentState.queue.lastIndex)
+            savedMusicQueueState = SavedMusicQueueState(
+                activeQueue = currentState.queue,
+                originalQueue = currentState.queue,
+                currentIndex = safeIdx,
+                positionMs = _positionMs.value.coerceAtLeast(0L),
+                shuffleEnabled = currentState.shuffleEnabled,
+                repeatMode = currentState.repeatMode
+            )
+        }
+    }
+
+    fun restoreSavedMusicAfterVideo(): Boolean {
+        val saved = savedMusicQueueState ?: return false
+        savedMusicQueueState = null
+        if (saved.activeQueue.isEmpty()) return false
+        val svc = serviceInstance
+        if (svc != null) {
+            svc.restoreMusicQueueState(saved)
+        } else {
+            val safeIdx = saved.currentIndex.coerceIn(0, saved.activeQueue.lastIndex)
+            val track = saved.activeQueue.getOrNull(safeIdx)
+            _positionMs.value = saved.positionMs.coerceAtLeast(0L)
+            _state.value = PlaybackSnapshot(
+                currentTrack = track,
+                currentVideo = null,
+                queue = saved.activeQueue,
+                currentIndex = safeIdx,
+                isPlaying = false,
+                isBuffering = false,
+                durationMs = track?.durationMs ?: 0L,
+                shuffleEnabled = saved.shuffleEnabled,
+                repeatMode = saved.repeatMode
+            )
+            runOrQueue { it.restoreMusicQueueState(saved) }
+        }
+        return true
+    }
+
     fun playTracks(tracks: List<Track>, startIndex: Int, autoPlay: Boolean = true, initialPositionMs: Long = 0L) {
+        clearSavedMusicState()
         runOrQueue { it.playTracks(tracks, startIndex, autoPlay, initialPositionMs) }
     }
 
@@ -125,6 +191,7 @@ object PlaybackEngineBridge {
      * cleanly before starting notification-free video playback.
      */
     fun clearForVideoPlayback() {
+        saveMusicQueueBeforeVideo()
         pendingCommands.clear()
         val svc = serviceInstance
         if (svc != null) {

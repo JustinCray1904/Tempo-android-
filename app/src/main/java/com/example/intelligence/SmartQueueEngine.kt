@@ -26,16 +26,23 @@ data class HarmonicProfile(
  */
 object SmartQueueEngine {
 
-    private val BPM_TAG_REGEX = Regex(
-        "\\b([6-9]\\d|1\\d\\d|200)\\s*(?:bpm|(?=[a-g][#b]?\\s*(?:min|maj|m)\\b))",
+    private val BPM_EXPLICIT_REGEX = Regex(
+        "\\b([6-9]\\d|1\\d\\d|200)\\s*bpm\\b",
         RegexOption.IGNORE_CASE
     )
-    private val BPM_BEFORE_KEY_REGEX = Regex(
-        "\\b([6-9]\\d|1\\d\\d|200)\\s+[a-g][#b]?\\s*(min|maj)\\b",
+    private val KEY_TOKEN_PATTERN = "(?:1[0-2]|[1-9])[ab]|[a-g][#b]?\\s*(?:min|maj|m)"
+    private val BPM_THEN_KEY_REGEX = Regex(
+        "\\b([6-9]\\d|1\\d\\d|200)\\s*(?:bpm)?(?:\\s*[-–—/,|]\\s*|\\s+)($KEY_TOKEN_PATTERN)\\b",
         RegexOption.IGNORE_CASE
     )
-    private val MUSICAL_KEY_REGEX = Regex("\\b([a-g][#b]?)\\s*(min|maj|m)\\b", RegexOption.IGNORE_CASE)
-    private val CAMELOT_TAG_REGEX = Regex("\\b(1[0-2]|[1-9])([AB])\\b", RegexOption.IGNORE_CASE)
+    private val KEY_THEN_BPM_REGEX = Regex(
+        "\\b($KEY_TOKEN_PATTERN)(?:\\s*[-–—/,|]\\s*|\\s+)([6-9]\\d|1\\d\\d|200)\\s*bpm\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val BRACKET_CONTENT_REGEX = Regex("\\[([^\\]]+)]|\\(([^)]+)\\)")
+    private val SEGMENT_SPLIT_REGEX = Regex("\\s*(?:[,/|;]|[-–—])\\s*")
+    private val EXACT_MUSICAL_KEY_REGEX = Regex("^([a-g][#b]?)\\s*(min|maj|m)$", RegexOption.IGNORE_CASE)
+    private val CAMELOT_TAG_REGEX = Regex("^(1[0-2]|[1-9])([AB])$", RegexOption.IGNORE_CASE)
 
     private val KEY_TO_CAMELOT = mapOf(
         "abmin" to "1A", "g#min" to "1A", "abm" to "1A", "g#m" to "1A", "bmaj" to "1B",
@@ -52,8 +59,36 @@ object SmartQueueEngine {
         "c#min" to "12A", "dbmin" to "12A", "c#m" to "12A", "dbm" to "12A", "emaj" to "12B"
     )
 
+    private fun parseExplicitKeyToken(rawToken: String): String? {
+        val token = rawToken.trim()
+        if (CAMELOT_TAG_REGEX.matchEntire(token) != null) {
+            return token.uppercase()
+        }
+        val m = EXACT_MUSICAL_KEY_REGEX.matchEntire(token) ?: return null
+        val root = m.groupValues[1].lowercase()
+        val mode = m.groupValues[2].lowercase()
+        return KEY_TO_CAMELOT["$root$mode"]
+    }
+
+    private fun extractBracketedKey(title: String): String? {
+        for (match in BRACKET_CONTENT_REGEX.findAll(title)) {
+            val content = match.groupValues[1].ifEmpty { match.groupValues[2] }.trim()
+            if (content.isEmpty()) continue
+            val direct = parseExplicitKeyToken(content)
+            if (direct != null) return direct
+            val segments = content.split(SEGMENT_SPLIT_REGEX)
+            for (seg in segments) {
+                val parsed = parseExplicitKeyToken(seg)
+                if (parsed != null) return parsed
+            }
+        }
+        return null
+    }
+
     /**
      * Parses explicit BPM and Camelot / musical key tags from title or metadata.
+     * Musical keys are accepted ONLY when bracketed (e.g. `[Am]`, `(A min)`, `[8A]`)
+     * or adjacent to a BPM value (e.g. `120 bpm Am`, `Am 120 bpm`, `120 Am`).
      * Returns null fields when not present — never synthesizes fake values.
      */
     fun estimateHarmonicProfile(
@@ -62,18 +97,21 @@ object SmartQueueEngine {
         @Suppress("UNUSED_PARAMETER") durationMs: Long,
         @Suppress("UNUSED_PARAMETER") mood: SmartMoodCategory
     ): HarmonicProfile {
-        val taggedCamelot = CAMELOT_TAG_REGEX.find(title)?.value?.uppercase()
-        val taggedMusicalKey = MUSICAL_KEY_REGEX.find(title)?.let { m ->
-            val root = m.groupValues[1].lowercase()
-            val mode = m.groupValues[2].lowercase()
-            KEY_TO_CAMELOT["$root$mode"]
-        }
-        val taggedBpm = BPM_TAG_REGEX.find(title)?.groupValues?.getOrNull(1)?.toIntOrNull()
-            ?: BPM_BEFORE_KEY_REGEX.find(title)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val bpmThenKey = BPM_THEN_KEY_REGEX.find(title)
+        val keyThenBpm = if (bpmThenKey == null) KEY_THEN_BPM_REGEX.find(title) else null
+
+        val bpmFromPair = bpmThenKey?.groupValues?.getOrNull(1)?.toIntOrNull()
+            ?: keyThenBpm?.groupValues?.getOrNull(2)?.toIntOrNull()
+        val keyFromPair = bpmThenKey?.groupValues?.getOrNull(2)?.let(::parseExplicitKeyToken)
+            ?: keyThenBpm?.groupValues?.getOrNull(1)?.let(::parseExplicitKeyToken)
+
+        val taggedBpm = bpmFromPair
+            ?: BPM_EXPLICIT_REGEX.find(title)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val taggedKey = keyFromPair ?: extractBracketedKey(title)
 
         return HarmonicProfile(
             bpm = taggedBpm?.takeIf { it in 60..200 },
-            camelotKey = taggedCamelot ?: taggedMusicalKey
+            camelotKey = taggedKey
         )
     }
 

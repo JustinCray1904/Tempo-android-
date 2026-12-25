@@ -185,12 +185,25 @@ class LyricsRepository(
         return raw.replace(Regex("[^a-z0-9_-]"), "_").take(80).ifBlank { "unknown_track" }
     }
 
-    private fun findSiblingLyricsFile(uriString: String): File? {
+    internal fun findSiblingLyricsFile(uriString: String): File? {
         return runCatching {
             val uri = Uri.parse(uriString)
-            if (uri.scheme != "file") return null
-            val path = uri.path ?: return null
-            val audioFile = File(path)
+            val audioPath: String? = when (uri.scheme) {
+                "file" -> uri.path
+                "content" -> {
+                    // Query MediaStore DATA column where permissions allow
+                    val projection = arrayOf(android.provider.MediaStore.Audio.Media.DATA)
+                    context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val idx = cursor.getColumnIndex(android.provider.MediaStore.Audio.Media.DATA)
+                            if (idx != -1) cursor.getString(idx) else null
+                        } else null
+                    }
+                }
+                else -> null
+            }
+            if (audioPath.isNullOrBlank()) return null
+            val audioFile = File(audioPath)
             if (!audioFile.exists()) return null
             val parent = audioFile.parentFile ?: return null
             val baseName = audioFile.nameWithoutExtension
@@ -202,16 +215,103 @@ class LyricsRepository(
         }.getOrNull()
     }
 
-    private fun cleanTrackTitle(raw: String): String {
-        return raw.replace(Regex("(?i)\\b(official|music|video|audio|lyric|lyrics|remix|hd|4k|hq)\\b"), "")
-            .replace(Regex("[\\[\\(].*?[\\]\\)]"), "")
+    internal fun cleanTrackTitle(raw: String): String {
+        // Strip noise words like official, audio, video, but keep "remix"
+        val noNoise = raw.replace(Regex("(?i)\\b(official|music|video|audio|lyric|lyrics|hd|4k|hq)\\b"), "")
+        // When removing bracketed text [ ... ] or ( ... ), preserve (Remix) or [Remix]
+        val preserved = noNoise.replace(Regex("(?i)[\\[\\(](?![^\\]\\)]*\\bremix\\b).*?[\\]\\)]"), "")
+            .replace(Regex("\\s{2,}"), " ")
             .trim()
-            .ifBlank { raw.trim() }
+        return preserved.ifBlank { raw.trim() }
     }
 
-    private fun cleanTrackArtist(raw: String): String {
+    internal fun cleanTrackArtist(raw: String): String {
         if (raw.equals("<unknown>", ignoreCase = true) || raw.equals("Unknown Artist", ignoreCase = true) || raw.isBlank()) return ""
         return raw.split(Regex("[,&/]|\\bfeat\\.?|\\bft\\.?"), limit = 2).firstOrNull()?.trim() ?: raw.trim()
+    }
+
+    private fun tokenOverlap(s1: String, s2: String): Float {
+        val t1 = s1.lowercase().split(Regex("[^\\p{L}\\p{N}\\p{M}]+")).filter { it.isNotBlank() }.toSet()
+        val t2 = s2.lowercase().split(Regex("[^\\p{L}\\p{N}\\p{M}]+")).filter { it.isNotBlank() }.toSet()
+        if (t1.isEmpty() || t2.isEmpty()) return 0f
+        val common = t1.intersect(t2).size
+        return common.toFloat() / t1.size.toFloat()
+    }
+
+    internal fun pickBestSearchLyrics(
+        searchJson: String,
+        expectedTitle: String,
+        expectedArtist: String,
+        durationSeconds: Int
+    ): String? {
+        return runCatching {
+            val array = JSONArray(searchJson)
+            val cleanExpectedTitle = cleanTrackTitle(expectedTitle)
+            val cleanExpectedArtist = cleanTrackArtist(expectedArtist)
+
+            var bestSynced: String? = null
+            var bestPlain: String? = null
+            var bestScore = -1
+
+            for (i in 0 until array.length()) {
+                val item = array.getJSONObject(i)
+                val trackName = optNonNullString(item, "trackName") ?: ""
+                val artistName = optNonNullString(item, "artistName") ?: ""
+                val duration = item.optInt("duration", 0)
+
+                // 1. Verify Title match
+                val cleanCandTitle = cleanTrackTitle(trackName)
+                val titleFuzzy = com.example.util.FuzzySearch.score(cleanExpectedTitle, cleanCandTitle)
+                val titleOverlap = tokenOverlap(cleanExpectedTitle, cleanCandTitle)
+                val titleMatches = titleFuzzy >= 500 || titleOverlap >= 0.6f ||
+                    cleanCandTitle.contains(cleanExpectedTitle, ignoreCase = true) ||
+                    cleanExpectedTitle.contains(cleanCandTitle, ignoreCase = true)
+                if (!titleMatches) {
+                    continue // Title mismatch, reject candidate
+                }
+
+                // 2. Verify Artist match if expectedArtist provided
+                if (cleanExpectedArtist.isNotBlank()) {
+                    val cleanCandArtist = cleanTrackArtist(artistName)
+                    val artistFuzzy = com.example.util.FuzzySearch.score(cleanExpectedArtist, cleanCandArtist)
+                    val artistOverlap = tokenOverlap(cleanExpectedArtist, cleanCandArtist)
+                    val artistMatches = artistFuzzy >= 450 || artistOverlap >= 0.5f ||
+                        cleanCandArtist.contains(cleanExpectedArtist, ignoreCase = true) ||
+                        cleanExpectedArtist.contains(cleanCandArtist, ignoreCase = true)
+                    if (!artistMatches) {
+                        continue // Artist mismatch, reject candidate
+                    }
+                }
+
+                // 3. Verify Duration proximity if durationSeconds > 0
+                if (durationSeconds > 0 && duration > 0) {
+                    val diff = kotlin.math.abs(duration - durationSeconds)
+                    if (diff > 25) { // reject if duration differs by more than 25 seconds
+                        continue
+                    }
+                }
+
+                // Score candidate
+                var score = (titleOverlap * 100).toInt() + (if (cleanExpectedArtist.isNotBlank()) (tokenOverlap(cleanExpectedArtist, artistName) * 50).toInt() else 0)
+                if (durationSeconds > 0 && duration > 0) {
+                    val diff = kotlin.math.abs(duration - durationSeconds)
+                    score += (25 - diff).coerceAtLeast(0)
+                }
+
+                val synced = optNonNullString(item, "syncedLyrics")
+                val plain = optNonNullString(item, "plainLyrics")
+
+                if (synced != null && score > bestScore) {
+                    bestScore = score
+                    bestSynced = synced
+                } else if (plain != null && bestSynced == null && score > bestScore) {
+                    bestScore = score
+                    bestPlain = plain
+                }
+            }
+
+            bestSynced ?: bestPlain
+        }.getOrNull()
     }
 
     private fun fetchFromLrclib(title: String, artist: String, durationSeconds: Int): String? {
@@ -235,21 +335,7 @@ class LyricsRepository(
         val query = if (artist.isNotBlank()) "$title $artist" else title
         val searchUrl = "https://lrclib.net/api/search?q=${URLEncoder.encode(query, "UTF-8")}"
         val searchJson = httpGet(searchUrl) ?: return null
-
-        return runCatching {
-            val array = JSONArray(searchJson)
-            for (i in 0 until array.length()) {
-                val item = array.getJSONObject(i)
-                val synced = optNonNullString(item, "syncedLyrics")
-                if (synced != null) return@runCatching synced
-            }
-            for (i in 0 until array.length()) {
-                val item = array.getJSONObject(i)
-                val plain = optNonNullString(item, "plainLyrics")
-                if (plain != null) return@runCatching plain
-            }
-            null
-        }.getOrNull()
+        return pickBestSearchLyrics(searchJson, title, artist, durationSeconds)
     }
 
     internal fun extractLyricsFromJson(jsonStr: String): String? {

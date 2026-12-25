@@ -177,16 +177,6 @@ class TempoAuditUpgradeTest {
     }
 
     @Test
-    fun pickBestYouTubeVideoIdPrefersRegularVideoRendererOverShorts() {
-        val html = """
-            {"reelWatchEndpoint":{"videoId":"shortID1234"}}
-            {"videoRenderer":{"videoId":"goodVid5678","title":{"runs":[{"text":"Full Song"}]}}}
-        """.trimIndent()
-        assertEquals("goodVid5678", CoverArtFetcher.pickBestYouTubeVideoId(html))
-        assertNull(CoverArtFetcher.pickBestYouTubeVideoId(""))
-    }
-
-    @Test
     fun coverArtBuildSearchQueryStripsJunkArtistsAndRejectsSpamYouTubeTitles() {
         assertEquals(
             "Agora Hills",
@@ -211,61 +201,6 @@ class TempoAuditUpgradeTest {
         assertEquals(
             "Polo G Flex",
             CoverArtFetcher.buildSearchQuery("Flex (Audio) Bazenation.com", "Polo G ft. Juice WRLD", forYouTubeFallback = false)
-        )
-
-        val spamHtml = """
-            {"videoRenderer":{"videoId":"spamVid1234","title":{"runs":[{"text":"Y2mate YouTube MP3 Downloader Converter"}]}}}
-            {"videoRenderer":{"videoId":"realVid5678","title":{"runs":[{"text":"Doja Cat - Agora Hills (Official Audio)"}]}}}
-        """.trimIndent()
-        assertEquals("realVid5678", CoverArtFetcher.pickBestYouTubeVideoId(spamHtml))
-
-        val onlySpamHtml = """
-            {"videoRenderer":{"videoId":"onlySpam123","title":{"runs":[{"text":"Download Video Fast Converter"}]}}}
-        """.trimIndent()
-        assertNull(CoverArtFetcher.pickBestYouTubeVideoId(onlySpamHtml))
-    }
-
-    @Test
-    fun pickBestYouTubeVideoIdRejectsMismatchedSongTitlesAndSelectsMatchingCover() {
-        val holdMeHtml = """
-            {"videoRenderer":{"videoId":"wrongNoMe11","title":{"runs":[{"text":"Anuel AA, Rvssian, Juice WRLD - No Me Ame (Official Video)"}]}}}
-            {"videoRenderer":{"videoId":"rightHold22","title":{"runs":[{"text":"Juice WRLD - Hold Me, Don't Leave (Official Audio)"}]}}}
-        """.trimIndent()
-        assertEquals(
-            "rightHold22",
-            CoverArtFetcher.pickBestYouTubeVideoId(holdMeHtml, expectedTitle = "Hold me, Don't leave", expectedArtist = "Juice WRLD")
-        )
-
-        val goAwayHtml = """
-            {"videoRenderer":{"videoId":"wrongFace11","title":{"runs":[{"text":"Juice WRLD - Face 2 Face (Official Audio)"}]}}}
-            {"videoRenderer":{"videoId":"rightAway22","title":{"runs":[{"text":"Go Away Girl (Audio)"}]}}}
-        """.trimIndent()
-        assertEquals(
-            "rightAway22",
-            CoverArtFetcher.pickBestYouTubeVideoId(goAwayHtml, expectedTitle = "Go Away Girl", expectedArtist = "")
-        )
-
-        val allMismatchHtml = """
-            {"videoRenderer":{"videoId":"wrongNoMe11","title":{"runs":[{"text":"No Me Ame"}]}}}
-            {"videoRenderer":{"videoId":"wrongFace11","title":{"runs":[{"text":"Face 2 Face"}]}}}
-        """.trimIndent()
-        assertNull(
-            CoverArtFetcher.pickBestYouTubeVideoId(allMismatchHtml, expectedTitle = "Go Away Girl", expectedArtist = "")
-        )
-
-        val artistOnlyMismatchHtml = """
-            {"videoRenderer":{"videoId":"wrongSay111","title":{"runs":[{"text":"Lil Uzi Vert - What You Saying (Official Video)"}]}}}
-            {"videoRenderer":{"videoId":"wrongAll222","title":{"runs":[{"text":"BTS World - All Night (Official Audio)"}]}}}
-            {"videoRenderer":{"videoId":"wrongSgr333","title":{"runs":[{"text":"Davina and the Vagabonds - Sugar Drops"}]}}}
-        """.trimIndent()
-        assertNull(
-            CoverArtFetcher.pickBestYouTubeVideoId(artistOnlyMismatchHtml, expectedTitle = "How Dat Go", expectedArtist = "Lil Uzi Vert")
-        )
-        assertNull(
-            CoverArtFetcher.pickBestYouTubeVideoId(artistOnlyMismatchHtml, expectedTitle = "Late Night", expectedArtist = "")
-        )
-        assertNull(
-            CoverArtFetcher.pickBestYouTubeVideoId(artistOnlyMismatchHtml, expectedTitle = "Devil Horns", expectedArtist = "")
         )
     }
 

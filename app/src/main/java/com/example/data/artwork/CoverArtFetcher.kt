@@ -59,9 +59,7 @@ class CoverArtFetcher(
         }
 
         val itunesQuery = overrideQuery?.trim()?.ifBlank { null }
-            ?: buildSearchQuery(track.title, track.artist, forYouTubeFallback = false)
-        val youtubeQuery = overrideQuery?.trim()?.ifBlank { null }
-            ?: buildSearchQuery(track.title, track.artist, forYouTubeFallback = true)
+            ?: buildSearchQuery(track.title, track.artist)
 
         // 1. iTunes Search API (600x600 square) with strict title-match verification
         val expectedTitle = if (overrideQuery.isNullOrBlank()) {
@@ -82,13 +80,10 @@ class CoverArtFetcher(
             }
         }
 
-        // 2. YouTube 11-char ID in raw title/filename OR search scrape fallback
+        // 2. Direct YouTube 11-char ID in raw title/filename (NO search scrape)
         val directYtId = extractYouTubeVideoId(track.title) ?: extractYouTubeVideoId(track.uri)
-        val ytId = directYtId ?: if (youtubeQuery.isNotBlank()) {
-            scrapeBestYouTubeVideoId(youtubeQuery, expectedTitle, expectedArtist)
-        } else null
-        if (ytId != null) {
-            val ytBytes = fetchYouTubeThumbnail(ytId)
+        if (directYtId != null) {
+            val ytBytes = fetchYouTubeThumbnail(directYtId)
             if (ytBytes != null) {
                 val squared = centerCropSquareJpeg(ytBytes)
                 if (squared != null) {
@@ -115,19 +110,6 @@ class CoverArtFetcher(
         ) ?: return null
         if (!artworkUrl.startsWith("https://")) return null
         return httpGetBytes(artworkUrl)
-    }
-
-    private fun scrapeBestYouTubeVideoId(
-        query: String,
-        expectedTitle: String,
-        expectedArtist: String
-    ): String? {
-        val encoded = URLEncoder.encode(query, "UTF-8")
-        val html = httpGetText(
-            urlStr = "https://www.youtube.com/results?search_query=$encoded",
-            useDesktopHeaders = true
-        ) ?: return null
-        return pickBestYouTubeVideoId(html, expectedTitle = expectedTitle, expectedArtist = expectedArtist)
     }
 
     private fun fetchYouTubeThumbnail(videoId: String): ByteArray? {
@@ -206,8 +188,6 @@ class CoverArtFetcher(
     companion object {
         private const val MAX_DOWNLOAD_BYTES = 4 * 1024 * 1024
         private val YT_BRACKET_ID_REGEX = Regex("[\\[\\(]([a-zA-Z0-9_-]{11})[\\]\\)]")
-        private val VIDEO_RENDERER_ID_REGEX = Regex("\"videoRenderer\"\\s*:\\s*\\{\\s*\"videoId\"\\s*:\\s*\"([a-zA-Z0-9_-]{11})\"")
-        private val VIDEO_ID_JSON_REGEX = Regex("\"videoId\"\\s*:\\s*\"([a-zA-Z0-9_-]{11})\"")
         private val FILE_EXT_REGEX = Regex("(?i)\\.(mp3|m4a|flac|wav|ogg|opus|aac|wma)$")
         private val SITE_TAG_REGEX = Regex(
             "(?i)(?:\\s*[|\\-–—]\\s*)?\\b(" +
@@ -279,25 +259,12 @@ class CoverArtFetcher(
             return listOf(artist, title).filter { it.isNotBlank() }.joinToString(" ")
         }
 
-        private fun extractRendererTitle(snippet: String): String? {
-            val m = RENDERER_TITLE_REGEX.find(snippet) ?: return null
-            val raw = m.groupValues.getOrNull(1)?.takeIf { it.isNotBlank() }
-                ?: m.groupValues.getOrNull(2)?.takeIf { it.isNotBlank() }
-                ?: return null
-            return raw
-                .replace("\\u0026", "&")
-                .replace("\\u0027", "'")
-                .replace("\\\"", "\"")
-                .replace("\\\\", "\\")
-                .trim()
-        }
-
-        private fun normalizeMatchTokens(raw: String): List<String> {
+        internal fun normalizeMatchTokens(raw: String): List<String> {
             return raw
                 .lowercase()
                 .replace("'", "")
                 .replace("\u2019", "")
-                .split(Regex("[^a-z0-9]+"))
+                .split(Regex("[^\\p{L}\\p{N}\\p{M}]+"))
                 .filter { it.isNotBlank() }
         }
 
@@ -316,14 +283,14 @@ class CoverArtFetcher(
             }
         }
 
-        private fun scoreStrictTitleCandidate(
+        internal fun scoreStrictTitleCandidate(
             candidateTitle: String?,
             candidateArtist: String?,
             expectedTitle: String,
             expectedArtist: String,
             requireArtistMatchInCombinedTitle: Boolean = false
         ): Int? {
-            if (expectedTitle.isBlank()) return 100
+            if (expectedTitle.isBlank()) return null
             if (candidateTitle.isNullOrBlank()) return null
 
             val lowerTitle = candidateTitle.lowercase()
@@ -335,7 +302,7 @@ class CoverArtFetcher(
             val expectedTokens = normalizeMatchTokens(strippedExpected)
                 .filterNot { it in TITLE_NOISE_TOKENS }
                 .distinct()
-            if (expectedTokens.isEmpty()) return 100
+            if (expectedTokens.isEmpty()) return null
 
             val significantWords = expectedTokens.filter { it.length >= 2 }.ifEmpty { expectedTokens }
             val coreWords = expectedTokens.filter { it.length >= 3 }.ifEmpty { significantWords }
@@ -412,75 +379,6 @@ class CoverArtFetcher(
                 }
                 bestUrl
             }.getOrNull()
-        }
-
-        private fun scoreYouTubeCandidate(
-            videoTitle: String?,
-            expectedTitle: String,
-            expectedArtist: String
-        ): Int? = scoreStrictTitleCandidate(
-            candidateTitle = videoTitle,
-            candidateArtist = null,
-            expectedTitle = expectedTitle,
-            expectedArtist = expectedArtist,
-            requireArtistMatchInCombinedTitle = true
-        )
-
-        private fun isSpamYouTubeSnippet(snippet: String): Boolean {
-            val titleText = extractRendererTitle(snippet)?.lowercase()
-            val haystack = titleText ?: snippet.lowercase()
-            return SPAM_YOUTUBE_TITLE_TERMS.any { haystack.contains(it) }
-        }
-
-        fun pickBestYouTubeVideoId(
-            html: String,
-            expectedTitle: String = "",
-            expectedArtist: String = ""
-        ): String? {
-            if (html.isBlank()) return null
-            val rendererMatches = VIDEO_RENDERER_ID_REGEX.findAll(html).take(16).toList()
-            var bestId: String? = null
-            var bestScore = Int.MIN_VALUE
-            var validInspected = 0
-
-            for (i in rendererMatches.indices) {
-                val match = rendererMatches[i]
-                val id = match.groupValues.getOrNull(1) ?: continue
-                val prefixStart = (match.range.first - 80).coerceAtLeast(0)
-                val nextRendererStart = rendererMatches.getOrNull(i + 1)?.range?.first ?: html.length
-                val end = min(nextRendererStart, (match.range.last + 2200).coerceAtMost(html.length))
-                val contextWindow = html.substring(prefixStart, end)
-                val rendererBody = html.substring(match.range.first, end)
-                val isShort = contextWindow.contains("\"/shorts/$id", ignoreCase = true) ||
-                    contextWindow.contains("\"reelItemRenderer\"", ignoreCase = true)
-                if (isShort || isSpamYouTubeSnippet(rendererBody)) continue
-
-                validInspected++
-                if (expectedTitle.isBlank()) return id
-
-                val videoTitle = extractRendererTitle(rendererBody)
-                val score = scoreYouTubeCandidate(videoTitle, expectedTitle, expectedArtist)
-                if (score != null && score > bestScore) {
-                    bestScore = score
-                    bestId = id
-                }
-                if (validInspected >= 8) break
-            }
-
-            if (bestId != null) return bestId
-            if (expectedTitle.isNotBlank()) return null
-
-            // Fallback (only when no expectedTitle was supplied): scan general videoId occurrences
-            for (match in VIDEO_ID_JSON_REGEX.findAll(html)) {
-                val id = match.groupValues.getOrNull(1) ?: continue
-                val start = (match.range.first - 60).coerceAtLeast(0)
-                val end = (match.range.last + 300).coerceAtMost(html.length)
-                val snippet = html.substring(start, end)
-                if (!snippet.contains("/shorts/$id", ignoreCase = true) && !isSpamYouTubeSnippet(snippet)) {
-                    return id
-                }
-            }
-            return null
         }
 
         fun extractYouTubeVideoId(raw: String): String? {

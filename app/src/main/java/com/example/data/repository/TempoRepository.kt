@@ -44,7 +44,7 @@ import java.util.UUID
 
 class TempoRepository(private val context: Context) {
     private val db = TempoDatabase.getInstance(context)
-    private val dao: TempoDao = db.tempoDao()
+    internal val dao: TempoDao = db.tempoDao()
     val preferencesRepository = PreferencesRepository(context)
     private val scanner = LocalMediaScanner(context)
 
@@ -816,13 +816,20 @@ class TempoRepository(private val context: Context) {
         dao.replacePlaylistTracks(playlistId, updated)
     }
 
+    class ModAlreadyExistsException(val modName: String) :
+        IllegalStateException("A custom mod named \"$modName\" already exists.")
+
     suspend fun hasCustomModNamed(name: String): Boolean {
         val clean = name.trim()
         if (clean.isEmpty()) return false
         return dao.getCustomModByName(clean) != null
     }
 
-    suspend fun saveCustomMod(name: String, params: AudioModParams): Result<String> {
+    suspend fun saveCustomMod(
+        name: String,
+        params: AudioModParams,
+        overwrite: Boolean = false
+    ): Result<String> {
         val clean = name.trim()
         if (clean.isEmpty() || clean.length > 40) {
             return Result.failure(IllegalArgumentException("Name must be 1–40 characters."))
@@ -831,6 +838,9 @@ class TempoRepository(private val context: Context) {
             return Result.failure(IllegalArgumentException("Choose a different name than a built-in preset."))
         }
         val existing = dao.getCustomModByName(clean)
+        if (existing != null && !overwrite) {
+            return Result.failure(ModAlreadyExistsException(existing.name))
+        }
         val id = existing?.id ?: "custom_${UUID.randomUUID().toString().take(8)}"
         dao.upsertCustomMod(
             CustomAudioModEntity(
@@ -890,10 +900,14 @@ class TempoRepository(private val context: Context) {
         )
     }
 
-    suspend fun importTempModJson(rawJson: String): Result<String> {
+    suspend fun importTempModJson(rawJson: String, overwrite: Boolean = false): Result<String> {
         return when (val result = TempModCodec.decode(rawJson)) {
             is TempModParseResult.Error -> Result.failure(IllegalArgumentException(result.message))
-            is TempModParseResult.Success -> saveCustomMod(result.mod.name, TempModCodec.toParams(result.mod))
+            is TempModParseResult.Success -> saveCustomMod(
+                name = result.mod.name,
+                params = TempModCodec.toParams(result.mod),
+                overwrite = overwrite
+            )
         }
     }
 

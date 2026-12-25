@@ -75,6 +75,23 @@ class PlaybackQueueCoordinator(
         }
     }
 
+    fun getOriginalQueueSnapshot(): List<Track> = originalQueue.toList()
+
+    fun restoreSnapshot(
+        activeQueue: List<Track>,
+        originalQueue: List<Track>,
+        index: Int,
+        shuffle: Boolean,
+        repeat: RepeatMode
+    ) {
+        this.originalQueue = originalQueue.ifEmpty { activeQueue }.toMutableList()
+        this._activeQueue.clear()
+        this._activeQueue.addAll(activeQueue)
+        this.shuffleEnabled = shuffle
+        this.repeatMode = repeat
+        this.currentIndex = if (activeQueue.isEmpty()) -1 else index.coerceIn(0, activeQueue.lastIndex)
+    }
+
     fun setShuffleEnabled(enabled: Boolean) {
         if (shuffleEnabled == enabled) return
         shuffleEnabled = enabled

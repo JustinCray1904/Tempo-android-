@@ -156,7 +156,6 @@ fun MusicScreen(
     sortOrder: AudioSortOrder = AudioSortOrder.TITLE_ASC,
     mostPlayed: Pair<Track, TrackListenStats>? = null,
     forgottenGems: List<Track> = emptyList(),
-    fetchedCoversByHash: Map<String, ByteArray> = emptyMap(),
     artworkRevisions: Map<String, Int> = emptyMap(),
     hashForTrack: (Track) -> String = { it.id },
     songsScrollIndex: Int = 0,
@@ -410,7 +409,6 @@ fun MusicScreen(
                         tracks = tracks,
                         stackedByUri = stackedByUri,
                         searchQuery = searchQuery,
-                        fetchedCoversByHash = fetchedCoversByHash,
                         artworkRevisions = artworkRevisions,
                         hashForTrack = hashForTrack,
                         selectedMood = selectedMood,
@@ -442,7 +440,6 @@ fun MusicScreen(
                     )
                     MusicSubTab.ALBUMS -> AlbumsGrid(
                         albums = albums,
-                        fetchedCoversByHash = fetchedCoversByHash,
                         artworkRevisions = artworkRevisions,
                         hashForTrack = hashForTrack,
                         bottomContentPadding = bottomContentPadding,
@@ -453,7 +450,6 @@ fun MusicScreen(
                     )
                     MusicSubTab.ARTISTS -> ArtistsList(
                         artists = artists,
-                        fetchedCoversByHash = fetchedCoversByHash,
                         artworkRevisions = artworkRevisions,
                         hashForTrack = hashForTrack,
                         bottomContentPadding = bottomContentPadding,
@@ -469,15 +465,12 @@ fun MusicScreen(
 
     // Album drill-down sheet
     selectedAlbum?.let { album ->
-        val coverTrackHash = album.tracks.firstNotNullOfOrNull { tr ->
-            val h = hashForTrack(tr)
-            if (fetchedCoversByHash[h] != null) h else null
-        } ?: album.tracks.firstOrNull()?.let(hashForTrack)
+        val coverTrackHash = album.tracks.firstOrNull()?.let(hashForTrack)
         TrackCollectionSheet(
             title = album.title,
             subtitle = "${album.artist} • ${album.trackCount} songs",
             artUri = album.albumArtUri,
-            artBytes = coverTrackHash?.let { fetchedCoversByHash[it] },
+            trackHash = coverTrackHash,
             artworkRevision = coverTrackHash?.let { artworkRevisions[it] ?: 0 } ?: 0,
             tracks = album.tracks,
             currentTrackUri = currentTrackUri,
@@ -498,15 +491,12 @@ fun MusicScreen(
 
     // Artist drill-down sheet
     selectedArtist?.let { artist ->
-        val coverTrackHash = artist.tracks.firstNotNullOfOrNull { tr ->
-            val h = hashForTrack(tr)
-            if (fetchedCoversByHash[h] != null) h else null
-        } ?: artist.tracks.firstOrNull()?.let(hashForTrack)
+        val coverTrackHash = artist.tracks.firstOrNull()?.let(hashForTrack)
         TrackCollectionSheet(
             title = artist.name,
             subtitle = "${artist.albumCount} albums • ${artist.trackCount} songs",
             artUri = artist.albumArtUri,
-            artBytes = coverTrackHash?.let { fetchedCoversByHash[it] },
+            trackHash = coverTrackHash,
             artworkRevision = coverTrackHash?.let { artworkRevisions[it] ?: 0 } ?: 0,
             tracks = artist.tracks,
             currentTrackUri = currentTrackUri,
@@ -669,7 +659,7 @@ fun MusicScreen(
                     val detailHash = hashForTrack(track)
                     TempoArtwork(
                         artUri = track.albumArtUri,
-                        artBytes = fetchedCoversByHash[detailHash],
+                        trackHash = detailHash,
                         revision = artworkRevisions[detailHash] ?: 0,
                         contentDescription = "${track.title} cover",
                         cornerRadius = 10.dp,
@@ -966,7 +956,6 @@ private fun SongsList(
     tracks: List<Track>,
     stackedByUri: Map<String, StackedTrack>,
     searchQuery: String = "",
-    fetchedCoversByHash: Map<String, ByteArray> = emptyMap(),
     artworkRevisions: Map<String, Int> = emptyMap(),
     hashForTrack: (Track) -> String = { it.id },
     selectedMood: SmartMoodCategory,
@@ -1036,7 +1025,7 @@ private fun SongsList(
                 MostPlayedHeroCard(
                     track = heroTrack,
                     stats = heroStats,
-                    artBytes = fetchedCoversByHash[heroHash],
+                    trackHash = heroHash,
                     artworkRevision = artworkRevisions[heroHash] ?: 0,
                     onPlay = {
                         val idx = tracks.indexOfFirst { it.uri == heroTrack.uri }.coerceAtLeast(0)
@@ -1168,7 +1157,7 @@ private fun SongsList(
                                     val gemHash = hashForTrack(gem)
                                     TempoArtwork(
                                         artUri = gem.albumArtUri,
-                                        artBytes = fetchedCoversByHash[gemHash],
+                                        trackHash = gemHash,
                                         revision = artworkRevisions[gemHash] ?: 0,
                                         contentDescription = gem.title,
                                         cornerRadius = 11.dp,
@@ -1278,7 +1267,7 @@ private fun SongsList(
             }
             TrackRowCard(
                 track = track,
-                artBytes = fetchedCoversByHash[trackHash],
+                trackHash = trackHash,
                 artworkRevision = artworkRevisions[trackHash] ?: 0,
                 isCurrent = track.uri == currentTrackUri,
                 isPlaying = isPlaying && track.uri == currentTrackUri,
@@ -1324,7 +1313,7 @@ private fun SongsList(
 private fun MostPlayedHeroCard(
     track: Track,
     stats: TrackListenStats,
-    artBytes: ByteArray? = null,
+    trackHash: String? = null,
     artworkRevision: Int = 0,
     onPlay: () -> Unit,
     onStartRadio: () -> Unit
@@ -1346,7 +1335,7 @@ private fun MostPlayedHeroCard(
         ) {
             TempoArtwork(
                 artUri = track.albumArtUri,
-                artBytes = artBytes,
+                trackHash = trackHash,
                 revision = artworkRevision,
                 contentDescription = "${track.title} cover",
                 cornerRadius = 18.dp,
@@ -1424,7 +1413,7 @@ fun TrackRowCard(
     track: Track,
     isCurrent: Boolean,
     isPlaying: Boolean,
-    artBytes: ByteArray? = null,
+    trackHash: String? = null,
     artworkRevision: Int = 0,
     qualityLabel: String? = null,
     extraVersionsCount: Int = 0,
@@ -1467,7 +1456,7 @@ fun TrackRowCard(
             Box(contentAlignment = Alignment.Center) {
                 TempoArtwork(
                     artUri = track.albumArtUri,
-                    artBytes = artBytes,
+                    trackHash = trackHash,
                     revision = artworkRevision,
                     contentDescription = "${track.title} artwork",
                     cornerRadius = 12.dp,
@@ -1662,7 +1651,6 @@ fun TrackRowCard(
 @Composable
 private fun AlbumsGrid(
     albums: List<Album>,
-    fetchedCoversByHash: Map<String, ByteArray> = emptyMap(),
     artworkRevisions: Map<String, Int> = emptyMap(),
     hashForTrack: (Track) -> String = { it.id },
     bottomContentPadding: Dp,
@@ -1697,11 +1685,8 @@ private fun AlbumsGrid(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         items(albums, key = { it.key }) { album ->
-            val albumCoverHash = remember(album.key, fetchedCoversByHash, hashForTrack) {
-                album.tracks.firstNotNullOfOrNull { tr ->
-                    val h = hashForTrack(tr)
-                    if (fetchedCoversByHash[h] != null) h else null
-                } ?: album.tracks.firstOrNull()?.let(hashForTrack)
+            val albumCoverHash = remember(album.key, hashForTrack) {
+                album.tracks.firstOrNull()?.let(hashForTrack)
             }
             val onAlbumClick = remember(album.key, onSelectAlbum) { { onSelectAlbum(album) } }
             Surface(
@@ -1716,7 +1701,7 @@ private fun AlbumsGrid(
                 Column(modifier = Modifier.padding(10.dp)) {
                     TempoArtwork(
                         artUri = album.albumArtUri,
-                        artBytes = albumCoverHash?.let { fetchedCoversByHash[it] },
+                        trackHash = albumCoverHash,
                         revision = albumCoverHash?.let { artworkRevisions[it] ?: 0 } ?: 0,
                         contentDescription = "${album.title} album cover",
                         cornerRadius = 12.dp,
@@ -1748,7 +1733,6 @@ private fun AlbumsGrid(
 @Composable
 private fun ArtistsList(
     artists: List<Artist>,
-    fetchedCoversByHash: Map<String, ByteArray> = emptyMap(),
     artworkRevisions: Map<String, Int> = emptyMap(),
     hashForTrack: (Track) -> String = { it.id },
     bottomContentPadding: Dp,
@@ -1781,13 +1765,9 @@ private fun ArtistsList(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         itemsIndexed(artists, key = { _, a -> a.name }) { _, artist ->
-            val artistCoverHash = remember(artist.name, fetchedCoversByHash, hashForTrack) {
-                artist.tracks.firstNotNullOfOrNull { tr ->
-                    val h = hashForTrack(tr)
-                    if (fetchedCoversByHash[h] != null) h else null
-                } ?: artist.tracks.firstOrNull()?.let(hashForTrack)
+            val artistCoverHash = remember(artist.name, hashForTrack) {
+                artist.tracks.firstOrNull()?.let(hashForTrack)
             }
-            val artistCoverBytes = artistCoverHash?.let { fetchedCoversByHash[it] }
             val artistRevision = artistCoverHash?.let { artworkRevisions[it] ?: 0 } ?: 0
             val onArtistClick = remember(artist.name, onSelectArtist) { { onSelectArtist(artist) } }
             Surface(
@@ -1810,10 +1790,10 @@ private fun ArtistsList(
                             .background(palette.surfaceHigh),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (artist.albumArtUri != null || artistCoverBytes != null) {
+                        if (artist.albumArtUri != null || artistCoverHash != null) {
                             TempoArtwork(
                                 artUri = artist.albumArtUri,
-                                artBytes = artistCoverBytes,
+                                trackHash = artistCoverHash,
                                 revision = artistRevision,
                                 contentDescription = artist.name,
                                 cornerRadius = 25.dp,
@@ -1962,7 +1942,7 @@ private fun TrackCollectionSheet(
     tracks: List<Track>,
     currentTrackUri: String?,
     isPlaying: Boolean,
-    artBytes: ByteArray? = null,
+    trackHash: String? = null,
     artworkRevision: Int = 0,
     onDismiss: () -> Unit,
     onPlayAll: (Int) -> Unit,
@@ -1977,7 +1957,7 @@ private fun TrackCollectionSheet(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TempoArtwork(
                     artUri = artUri,
-                    artBytes = artBytes,
+                    trackHash = trackHash,
                     revision = artworkRevision,
                     contentDescription = title,
                     cornerRadius = 14.dp,
