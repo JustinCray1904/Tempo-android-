@@ -182,9 +182,20 @@ object PlaybackEngineBridge {
         return true
     }
 
-    fun playTracks(tracks: List<Track>, startIndex: Int, autoPlay: Boolean = true, initialPositionMs: Long = 0L) {
+    fun playTracks(
+        tracks: List<Track>,
+        startIndex: Int,
+        autoPlay: Boolean = true,
+        initialPositionMs: Long = 0L,
+        preserveExplicitOrder: Boolean = false
+    ) {
         clearSavedMusicState()
-        runOrQueue { it.playTracks(tracks, startIndex, autoPlay, initialPositionMs) }
+        runOrQueue { it.playTracks(tracks, startIndex, autoPlay, initialPositionMs, preserveExplicitOrder) }
+    }
+
+    fun playShuffledTracks(tracks: List<Track>, startWith: Track? = null, autoPlay: Boolean = true) {
+        clearSavedMusicState()
+        runOrQueue { it.playShuffledTracks(tracks, startWith, autoPlay) }
     }
 
     /**
@@ -288,6 +299,9 @@ object PlaybackEngineBridge {
 
     @Volatile
     var trackTailQuietProvider: ((String) -> Boolean)? = null
+
+    @Volatile
+    var trackLastPlayedMsProvider: ((Track) -> Long)? = null
 
     @Volatile
     var spectrumProvider: ((String) -> SpectrumData?)? = null

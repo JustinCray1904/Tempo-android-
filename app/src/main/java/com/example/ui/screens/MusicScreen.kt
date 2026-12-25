@@ -482,7 +482,7 @@ fun MusicScreen(
             },
             onShufflePlay = {
                 if (album.tracks.isNotEmpty()) {
-                    onPlayTracks(album.tracks.shuffled(), 0)
+                    onTrueShuffle(album.tracks)
                     selectedAlbum = null
                 }
             }
@@ -508,7 +508,7 @@ fun MusicScreen(
             },
             onShufflePlay = {
                 if (artist.tracks.isNotEmpty()) {
-                    onPlayTracks(artist.tracks.shuffled(), 0)
+                    onTrueShuffle(artist.tracks)
                     selectedArtist = null
                 }
             }

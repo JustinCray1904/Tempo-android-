@@ -810,7 +810,8 @@ private fun TempoApp(
                                     onSetPlaylistCover = viewModel::setPlaylistCover,
                                     onClearPlaylistCover = viewModel::clearPlaylistCover,
                                     onToggleFavorite = viewModel::toggleFavorite,
-                                    onPlayTracks = viewModel::playTrackList
+                                    onPlayTracks = { list, idx -> viewModel.playTrackList(list, idx) },
+                                    onTrueShuffle = { list -> viewModel.playWithTrueShuffle(list) }
                                 )
 
                                 MainTab.SETTINGS -> SettingsScreen(

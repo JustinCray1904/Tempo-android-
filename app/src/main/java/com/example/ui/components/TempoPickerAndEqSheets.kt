@@ -54,6 +54,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -73,6 +74,9 @@ import com.example.data.model.EqualizerParams
 import com.example.data.model.EqualizerPresets
 import com.example.ui.theme.LocalTempoPalette
 import com.example.ui.theme.MonoTimeStyle
+import com.example.util.FuzzySearch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 @Immutable
@@ -107,11 +111,22 @@ fun SearchableMultiPickerSheet(
     var query by remember { mutableStateOf("") }
     var selectedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
 
-    val filtered = remember(items, query) {
-        val q = query.trim().lowercase()
-        if (q.isEmpty()) items
-        else items.filter {
-            it.title.lowercase().contains(q) || it.subtitle.lowercase().contains(q)
+    val filtered by produceState(initialValue = items, items, query) {
+        value = withContext(Dispatchers.Default) {
+            val q = query.trim()
+            if (q.isEmpty()) {
+                items
+            } else {
+                items.mapNotNull { row ->
+                    val best = maxOf(
+                        FuzzySearch.score(q, row.title),
+                        FuzzySearch.score(q, row.subtitle)
+                    )
+                    if (best > 0) row to best else null
+                }
+                    .sortedByDescending { it.second }
+                    .map { it.first }
+            }
         }
     }
 

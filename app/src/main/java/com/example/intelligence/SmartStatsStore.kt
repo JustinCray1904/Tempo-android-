@@ -205,6 +205,30 @@ object SmartStatsEngine {
     }
 
     /**
+     * Records that a track started playing so shuffle memory preserves recency
+     * across app restarts even if playback pauses before completion.
+     * Existing completion, skip, and play-count stats are preserved untouched.
+     */
+    fun recordTrackStarted(
+        snapshot: SmartStatsSnapshot,
+        contentHash: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): SmartStatsSnapshot {
+        val prev = snapshot.statsByHash[contentHash] ?: TrackListenStats(
+            contentHash = contentHash,
+            firstSeenMs = nowMs
+        )
+        val nextLastPlayed = maxOf(prev.lastPlayedMs, nowMs)
+        if (prev.lastPlayedMs == nextLastPlayed && snapshot.statsByHash.containsKey(contentHash)) {
+            return snapshot
+        }
+        val updated = prev.copy(lastPlayedMs = nextLastPlayed)
+        return snapshot.copy(
+            statsByHash = snapshot.statsByHash.toMutableMap().apply { put(contentHash, updated) }
+        )
+    }
+
+    /**
      * Completion vs. Skip Score:
      * - < 15% early skip -> negative skip penalty (-1.5)
      * - >= 75% natural finish -> positive complete (+2.0, increments playCount)

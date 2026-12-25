@@ -40,6 +40,7 @@ import com.example.data.model.RepeatMode
 import com.example.data.model.Track
 import com.example.data.model.VideoItem
 import com.example.intelligence.AudioContextIntelligence
+import com.example.intelligence.SmartQueueEngine
 import com.example.intelligence.TempoIntelligenceStore
 import com.google.common.collect.ImmutableList
 import kotlinx.coroutines.CoroutineScope
@@ -50,6 +51,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -117,6 +119,9 @@ class TempoPlaybackService : MediaSessionService() {
     // Per-play-instance guard ensuring each skip/end emits exactly one listen outcome & transition
     private var playInstanceToken: Long = 0L
     private var lastOutcomeReportedToken: Long = -1L
+    private var lastStartedPlayToken: Long = -1L
+    private var queueBuildGeneration: Long = 0L
+    private var queueBuildJob: Job? = null
 
     private val activePlayer: ExoPlayer get() = if (activeDeckIsA) deckA else deckB
     private val standbyPlayer: ExoPlayer get() = if (activeDeckIsA) deckB else deckA
@@ -226,9 +231,20 @@ class TempoPlaybackService : MediaSessionService() {
         PlaybackEngineBridge.onTrackTransition?.invoke(fromTrack.uri, toTrack.uri)
     }
 
-    private fun bumpPlayToken() {
+    private fun bumpPlayToken(recordStarted: Boolean = false) {
         playInstanceToken++
+        if (recordStarted) {
+            recordCurrentTrackStartedOnce()
+        }
         prioritizeCurrentAndNextAnalysis()
+    }
+
+    private fun recordCurrentTrackStartedOnce() {
+        if (currentVideo != null) return
+        if (lastStartedPlayToken == playInstanceToken) return
+        val uri = queueCoordinator.currentTrack?.uri ?: return
+        lastStartedPlayToken = playInstanceToken
+        intelligenceStore.recordTrackStarted(uri)
     }
 
     private fun prioritizeCurrentAndNextAnalysis() {
@@ -368,6 +384,9 @@ class TempoPlaybackService : MediaSessionService() {
         PlaybackEngineBridge.trackTailQuietProvider = { uri ->
             intelligenceStore.isTailQuietForUri(uri)
         }
+        PlaybackEngineBridge.trackLastPlayedMsProvider = { track ->
+            intelligenceStore.lastPlayedMsForTrack(track)
+        }
         PlaybackEngineBridge.onTrackListenOutcome = { uri, listenedMs, durationMs, isManualSkip ->
             intelligenceStore.recordListenOutcome(uri, listenedMs, durationMs, isManualSkip)
         }
@@ -462,6 +481,7 @@ class TempoPlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         flushPlaybackPositionBlocking(timeoutMs = 300L)
+        queueBuildJob?.cancel()
         crossfadeJob?.cancel()
         positionTickerJob?.cancel()
         sleepTimerJob?.cancel()
@@ -592,7 +612,7 @@ class TempoPlaybackService : MediaSessionService() {
                 if (playerIdx in 0 until queueCoordinator.size && playerIdx != queueCoordinator.currentIndex) {
                     reportListenOutcomeOnce(isManualSkip = false, forceFullDuration = true)
                     queueCoordinator.jumpTo(playerIdx)
-                    bumpPlayToken()
+                    bumpPlayToken(recordStarted = true)
                     val nextTrack = queueCoordinator.currentTrack
                     reportTransition(prevTrack, nextTrack)
                     activePlayer.volume = effectiveVolume(nextTrack)
@@ -616,8 +636,18 @@ class TempoPlaybackService : MediaSessionService() {
         }
     }
 
-    fun playTracks(tracks: List<Track>, startIndex: Int, autoPlay: Boolean = true, initialPositionMs: Long = 0L) {
+    fun playTracks(
+        tracks: List<Track>,
+        startIndex: Int,
+        autoPlay: Boolean = true,
+        initialPositionMs: Long = 0L,
+        preserveExplicitOrder: Boolean = false
+    ) {
         if (tracks.isEmpty()) return
+        queueBuildGeneration++
+        queueBuildJob?.cancel()
+        val generation = queueBuildGeneration
+
         intelligenceStore.indexTracks(tracks)
         val prevTrack = queueCoordinator.currentTrack
         cancelCrossfade()
@@ -626,17 +656,154 @@ class TempoPlaybackService : MediaSessionService() {
         savedMusicTrackUri = null
         savedMusicPositionMs = 0L
 
+        val effectiveShuffle = if (preserveExplicitOrder) false else queueCoordinator.shuffleEnabled
+        val repeat = queueCoordinator.repeatMode
+
+        if (tracks.size > ASYNC_QUEUE_THRESHOLD) {
+            val clampedStart = startIndex.coerceIn(0, tracks.lastIndex)
+            val useTrueShuffle = PlaybackEngineBridge.trueShuffleEnabled
+            queueBuildJob = serviceScope.launch {
+                val (ordered, mediaItems, startIdx) = withContext(Dispatchers.Default) {
+                    val computedOrder = if (effectiveShuffle && tracks.size > 1) {
+                        val anchor = tracks[clampedStart]
+                        if (useTrueShuffle) {
+                            SmartQueueEngine.trueShuffle(
+                                tracks = tracks,
+                                startWith = anchor,
+                                artistCooldown = 2,
+                                lastPlayedMsFor = intelligenceStore::lastPlayedMsForTrack
+                            )
+                        } else {
+                            listOf(anchor) + tracks.filterIndexed { idx, _ -> idx != clampedStart }.shuffled()
+                        }
+                    } else {
+                        tracks
+                    }
+                    val idx = if (effectiveShuffle && tracks.size > 1) 0 else clampedStart
+                    val items = if (crossfadeSeconds == 0) computedOrder.map { it.toMediaItem() } else emptyList()
+                    Triple(computedOrder, items, idx)
+                }
+                if (generation != queueBuildGeneration) return@launch
+                if (effectiveShuffle && tracks.size > 1) {
+                    queueCoordinator.setPreShuffledQueue(tracks, ordered, repeat)
+                } else {
+                    queueCoordinator.restoreSnapshot(
+                        activeQueue = ordered,
+                        originalQueue = tracks,
+                        index = startIdx,
+                        shuffle = effectiveShuffle,
+                        repeat = repeat
+                    )
+                }
+                commitPreparedQueueToPlayer(
+                    prevTrack = prevTrack,
+                    mediaItems = mediaItems,
+                    autoPlay = autoPlay,
+                    initialPositionMs = initialPositionMs
+                )
+            }
+            return
+        }
+
         queueCoordinator.setQueue(
             tracks = tracks,
             startIndex = startIndex,
-            shuffle = queueCoordinator.shuffleEnabled,
-            repeat = queueCoordinator.repeatMode
+            shuffle = effectiveShuffle,
+            repeat = repeat
         )
+        val items = if (crossfadeSeconds == 0) queueCoordinator.activeQueue.map { it.toMediaItem() } else emptyList()
+        commitPreparedQueueToPlayer(
+            prevTrack = prevTrack,
+            mediaItems = items,
+            autoPlay = autoPlay,
+            initialPositionMs = initialPositionMs
+        )
+    }
+
+    fun playShuffledTracks(tracks: List<Track>, startWith: Track? = null, autoPlay: Boolean = true) {
+        if (tracks.isEmpty()) return
+        queueBuildGeneration++
+        queueBuildJob?.cancel()
+        val generation = queueBuildGeneration
+
+        intelligenceStore.indexTracks(tracks)
+        val prevTrack = queueCoordinator.currentTrack
+        cancelCrossfade()
+        pausedAtEndBySleepTimer = false
+        currentVideo = null
+        savedMusicTrackUri = null
+        savedMusicPositionMs = 0L
+
+        val repeat = queueCoordinator.repeatMode
+        val useTrueShuffle = PlaybackEngineBridge.trueShuffleEnabled
+
+        if (tracks.size > ASYNC_QUEUE_THRESHOLD) {
+            queueBuildJob = serviceScope.launch {
+                val (ordered, mediaItems) = withContext(Dispatchers.Default) {
+                    val shuffled = if (useTrueShuffle) {
+                        SmartQueueEngine.trueShuffle(
+                            tracks = tracks,
+                            startWith = startWith,
+                            artistCooldown = 2,
+                            lastPlayedMsFor = intelligenceStore::lastPlayedMsForTrack
+                        )
+                    } else {
+                        if (startWith != null) {
+                            listOf(startWith) + tracks.filter { it.uri != startWith.uri }.shuffled()
+                        } else {
+                            tracks.shuffled()
+                        }
+                    }
+                    val items = if (crossfadeSeconds == 0) shuffled.map { it.toMediaItem() } else emptyList()
+                    shuffled to items
+                }
+                if (generation != queueBuildGeneration) return@launch
+                queueCoordinator.setPreShuffledQueue(tracks, ordered, repeat)
+                commitPreparedQueueToPlayer(
+                    prevTrack = prevTrack,
+                    mediaItems = mediaItems,
+                    autoPlay = autoPlay,
+                    initialPositionMs = 0L
+                )
+            }
+            return
+        }
+
+        val shuffled = if (useTrueShuffle) {
+            SmartQueueEngine.trueShuffle(
+                tracks = tracks,
+                startWith = startWith,
+                artistCooldown = 2,
+                lastPlayedMsFor = intelligenceStore::lastPlayedMsForTrack
+            )
+        } else {
+            if (startWith != null) {
+                listOf(startWith) + tracks.filter { it.uri != startWith.uri }.shuffled()
+            } else {
+                tracks.shuffled()
+            }
+        }
+        queueCoordinator.setPreShuffledQueue(tracks, shuffled, repeat)
+        val items = if (crossfadeSeconds == 0) queueCoordinator.activeQueue.map { it.toMediaItem() } else emptyList()
+        commitPreparedQueueToPlayer(
+            prevTrack = prevTrack,
+            mediaItems = items,
+            autoPlay = autoPlay,
+            initialPositionMs = 0L
+        )
+    }
+
+    private fun commitPreparedQueueToPlayer(
+        prevTrack: Track?,
+        mediaItems: List<MediaItem>,
+        autoPlay: Boolean,
+        initialPositionMs: Long
+    ) {
         val newTrack = queueCoordinator.currentTrack ?: return
         if (prevTrack != null && prevTrack.uri != newTrack.uri) {
             reportTransition(prevTrack, newTrack)
         }
-        bumpPlayToken()
+        bumpPlayToken(recordStarted = autoPlay)
 
         processorA.setVideoBypass(false)
         processorB.setVideoBypass(false)
@@ -653,7 +820,7 @@ class TempoPlaybackService : MediaSessionService() {
             player.repeatMode = if (queueCoordinator.repeatMode == RepeatMode.ONE) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         } else {
             player.setMediaItems(
-                queueCoordinator.activeQueue.map { it.toMediaItem() },
+                mediaItems,
                 queueCoordinator.currentIndex,
                 startPos
             )
@@ -819,6 +986,7 @@ class TempoPlaybackService : MediaSessionService() {
 
         activePlayer.volume = effectiveVolume()
         rebindSession(activePlayer)
+        recordCurrentTrackStartedOnce()
         activePlayer.playWhenReady = true
         activePlayer.play()
         if (isCrossfading && crossfadePaused) {
@@ -854,7 +1022,7 @@ class TempoPlaybackService : MediaSessionService() {
         val incoming = queueCoordinator.activeQueue.getOrNull(nextIdx)
         reportTransition(outgoing, incoming)
         queueCoordinator.jumpTo(nextIdx)
-        bumpPlayToken()
+        bumpPlayToken(recordStarted = true)
 
         if (crossfadeSeconds == 0 && activePlayer.mediaItemCount == queueCoordinator.size) {
             activePlayer.seekTo(nextIdx, 0L)
@@ -878,7 +1046,7 @@ class TempoPlaybackService : MediaSessionService() {
         pausedAtEndBySleepTimer = false
         val prevIdx = queueCoordinator.resolveSkipPreviousIndex() ?: return
         queueCoordinator.jumpTo(prevIdx)
-        bumpPlayToken()
+        bumpPlayToken(recordStarted = true)
         val incoming = queueCoordinator.currentTrack
 
         if (crossfadeSeconds == 0 && activePlayer.mediaItemCount == queueCoordinator.size) {
@@ -900,7 +1068,7 @@ class TempoPlaybackService : MediaSessionService() {
         cancelCrossfade()
         pausedAtEndBySleepTimer = false
         val incoming = queueCoordinator.jumpTo(index) ?: return
-        bumpPlayToken()
+        bumpPlayToken(recordStarted = true)
         reportTransition(outgoing, incoming)
 
         if (crossfadeSeconds == 0 && activePlayer.mediaItemCount == queueCoordinator.size) {
@@ -1032,7 +1200,68 @@ class TempoPlaybackService : MediaSessionService() {
 
     fun setShuffleEnabled(enabled: Boolean) {
         if (queueCoordinator.shuffleEnabled == enabled) return
+        queueBuildGeneration++
+        queueBuildJob?.cancel()
+        val generation = queueBuildGeneration
         cancelCrossfade()
+
+        if (queueCoordinator.size > ASYNC_QUEUE_THRESHOLD && currentVideo == null) {
+            val activeSnap = queueCoordinator.activeQueue
+            val origSnap = queueCoordinator.getOriginalQueueSnapshot()
+            val curTrack = queueCoordinator.currentTrack
+            val repeatSnap = queueCoordinator.repeatMode
+            val useTrueShuffle = PlaybackEngineBridge.trueShuffleEnabled
+
+            queueBuildJob = serviceScope.launch {
+                val (nextQueue, nextIndex, mediaItems) = withContext(Dispatchers.Default) {
+                    val anchor = curTrack ?: activeSnap.first()
+                    if (enabled) {
+                        val shuffled = if (useTrueShuffle) {
+                            SmartQueueEngine.trueShuffle(
+                                tracks = activeSnap,
+                                startWith = anchor,
+                                artistCooldown = 2,
+                                lastPlayedMsFor = intelligenceStore::lastPlayedMsForTrack
+                            )
+                        } else {
+                            listOf(anchor) + activeSnap.filter { it.uri != anchor.uri }.shuffled()
+                        }
+                        val items = if (crossfadeSeconds == 0) shuffled.map { it.toMediaItem() } else emptyList()
+                        Triple(shuffled, 0, items)
+                    } else {
+                        val base = origSnap.ifEmpty { activeSnap }
+                        val restoredIdx = curTrack?.let { c -> base.indexOfFirst { it.uri == c.uri } }?.takeIf { it >= 0 } ?: 0
+                        val items = if (crossfadeSeconds == 0) base.map { it.toMediaItem() } else emptyList()
+                        Triple(base, restoredIdx, items)
+                    }
+                }
+                if (generation != queueBuildGeneration) return@launch
+                queueCoordinator.restoreSnapshot(
+                    activeQueue = nextQueue,
+                    originalQueue = origSnap,
+                    index = nextIndex,
+                    shuffle = enabled,
+                    repeat = repeatSnap
+                )
+                if (currentVideo == null && !queueCoordinator.isEmpty && crossfadeSeconds == 0) {
+                    val pos = activePlayer.currentPosition.coerceAtLeast(0L)
+                    val playing = activePlayer.playWhenReady
+                    activePlayer.setMediaItems(
+                        mediaItems,
+                        queueCoordinator.currentIndex,
+                        pos
+                    )
+                    activePlayer.shuffleModeEnabled = false
+                    activePlayer.repeatMode = queueCoordinator.repeatMode.toPlayerRepeatMode()
+                    activePlayer.pauseAtEndOfMediaItems = sleepEndOfTrack
+                    activePlayer.prepare()
+                    activePlayer.playWhenReady = playing
+                }
+                syncPlaybackSnapshot()
+            }
+            return
+        }
+
         queueCoordinator.setShuffleEnabled(enabled)
         if (currentVideo == null && !queueCoordinator.isEmpty && crossfadeSeconds == 0) {
             // Re-sync ExoPlayer sequentially to the coordinator's new materialized order without interrupting audio
@@ -1133,7 +1362,7 @@ class TempoPlaybackService : MediaSessionService() {
         val prevTrack = queueCoordinator.currentTrack
         val track = queueCoordinator.jumpTo(index) ?: return
         pausedAtEndBySleepTimer = false
-        bumpPlayToken()
+        bumpPlayToken(recordStarted = autoPlay)
         val player = activePlayer
         val continuous = isContinuousGaplessPair(prevTrack, track)
         val incomingAnalysis = intelligenceStore.analysisForUri(track.uri)
@@ -1317,7 +1546,7 @@ class TempoPlaybackService : MediaSessionService() {
 
             activeDeckIsA = !activeDeckIsA
             queueCoordinator.jumpTo(crossfadeTargetIdx)
-            bumpPlayToken()
+            bumpPlayToken(recordStarted = true)
 
             isCrossfading = false
             crossfadePaused = false
@@ -1554,6 +1783,7 @@ class TempoPlaybackService : MediaSessionService() {
     companion object {
         private const val CHANNEL_ID = "tempo_playback"
         internal const val PERIODIC_SAVE_INTERVAL_MS = 5_000L
+        internal const val ASYNC_QUEUE_THRESHOLD = 128
 
         internal fun shouldSavePeriodicPlayback(
             lastSavedAtMs: Long,

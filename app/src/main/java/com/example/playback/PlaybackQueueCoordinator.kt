@@ -19,7 +19,10 @@ import kotlin.random.Random
  */
 class PlaybackQueueCoordinator(
     private val random: Random = Random.Default,
-    private val useTrueShuffleProvider: () -> Boolean = { PlaybackEngineBridge.trueShuffleEnabled }
+    private val useTrueShuffleProvider: () -> Boolean = { PlaybackEngineBridge.trueShuffleEnabled },
+    private val lastPlayedMsProvider: (Track) -> Long = {
+        PlaybackEngineBridge.trackLastPlayedMsProvider?.invoke(it) ?: 0L
+    }
 ) {
     private var originalQueue: MutableList<Track> = mutableListOf()
     private val _activeQueue: MutableList<Track> = mutableListOf()
@@ -60,6 +63,7 @@ class PlaybackQueueCoordinator(
                     tracks = tracks,
                     startWith = anchor,
                     artistCooldown = 2,
+                    lastPlayedMsFor = lastPlayedMsProvider,
                     random = random
                 )
                 _activeQueue.addAll(ordered)
@@ -73,6 +77,19 @@ class PlaybackQueueCoordinator(
             _activeQueue.addAll(tracks)
             currentIndex = clampedStart
         }
+    }
+
+    fun setPreShuffledQueue(
+        originalTracks: List<Track>,
+        shuffledTracks: List<Track>,
+        repeat: RepeatMode = repeatMode
+    ) {
+        originalQueue = originalTracks.toMutableList()
+        shuffleEnabled = true
+        repeatMode = repeat
+        _activeQueue.clear()
+        _activeQueue.addAll(shuffledTracks)
+        currentIndex = if (shuffledTracks.isEmpty()) -1 else 0
     }
 
     fun getOriginalQueueSnapshot(): List<Track> = originalQueue.toList()
@@ -108,6 +125,7 @@ class PlaybackQueueCoordinator(
                     tracks = snapshot,
                     startWith = anchor,
                     artistCooldown = 2,
+                    lastPlayedMsFor = lastPlayedMsProvider,
                     random = random
                 )
                 _activeQueue.addAll(ordered)

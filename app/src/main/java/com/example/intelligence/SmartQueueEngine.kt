@@ -3,6 +3,8 @@ package com.example.intelligence
 import androidx.compose.runtime.Immutable
 import com.example.data.model.Track
 import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.min
 import kotlin.random.Random
 
@@ -247,9 +249,30 @@ object SmartQueueEngine {
         hashFor: (Track) -> String
     ): List<Track> = buildDjFlowResult(seed, pool, profiles, hashFor).queue
 
+    fun isUnknownArtist(artist: String): Boolean {
+        val norm = artist.trim().lowercase()
+        return norm.isEmpty() ||
+            norm == "unknown" ||
+            norm == "unknown artist" ||
+            norm == "<unknown>" ||
+            norm == "various artists" ||
+            norm == "va"
+    }
+
+    private fun artistCooldownKey(artist: String): String? =
+        if (isUnknownArtist(artist)) null else artist.trim().lowercase()
+
+    private data class ScoredCandidate(
+        val track: Track,
+        val score: Float,
+        val penalized: Boolean
+    )
+
     /**
      * Local "Vibe Graph" offline radio builder using learned A -> B transitions,
-     * shared mood/artist affinity, and real harmonic compatibility (when available).
+     * shared mood/artist affinity, listen history, and real harmonic compatibility.
+     * Picks randomly (weighted by score) among the top matches so the same seed
+     * creates varied queues while spacing artists and demoting skipped songs.
      */
     fun buildVibeRadioQueue(
         seed: Track,
@@ -258,7 +281,8 @@ object SmartQueueEngine {
         moodByHash: Map<String, SmartMoodCategory>,
         profiles: Map<String, HarmonicProfile>,
         hashFor: (Track) -> String,
-        statsByHash: Map<String, TrackListenStats> = emptyMap()
+        statsByHash: Map<String, TrackListenStats> = emptyMap(),
+        random: Random = Random.Default
     ): List<Track> {
         val seedHash = hashFor(seed)
         val seedMood = moodByHash[seedHash] ?: TrackMetadataIntelligence.classifyMood(seed)
@@ -269,7 +293,7 @@ object SmartQueueEngine {
         if (candidates.isEmpty()) return listOf(seed)
 
         val outgoing = vibeEdges[seedHash].orEmpty()
-        val ranked = candidates.sortedByDescending { cand ->
+        val scored = candidates.map { cand ->
             val candHash = hashFor(cand)
             val directEdge = outgoing[candHash] ?: 0
             val reverseEdge = vibeEdges[candHash]?.get(seedHash) ?: 0
@@ -280,78 +304,272 @@ object SmartQueueEngine {
             var score = 0f
             score += directEdge * 6.0f + reverseEdge * 2.5f
             if (candMood == seedMood) score += 2.0f
-            if (cand.artist.equals(seed.artist, ignoreCase = true) && cand.artist != "Unknown Artist") {
+            if (!isUnknownArtist(cand.artist) && cand.artist.equals(seed.artist, ignoreCase = true)) {
                 score += 1.2f
             }
-            if (cand.album.equals(seed.album, ignoreCase = true) && cand.album != "Unknown Album") {
+            val normAlbum = cand.album.trim()
+            if (normAlbum.isNotEmpty() && !normAlbum.equals("Unknown Album", ignoreCase = true) &&
+                cand.album.equals(seed.album, ignoreCase = true)
+            ) {
                 score += 0.6f
             }
             if (seedProfile.hasKnownData && candProfile.hasKnownData) {
                 score += djCompatibilityScore(seedProfile, candProfile) * 2.2f
             }
             val stats = statsByHash[candHash]
+            val isPenalized = stats != null &&
+                (stats.earlySkips >= 2 || stats.earlySkips > stats.completions || stats.totalScore <= -1.5f)
             if (stats != null) {
                 score += stats.totalScore.coerceIn(-6f, 8f) * 0.9f
                 val completionRate = stats.completions.toFloat() / stats.playCount.coerceAtLeast(1).toFloat()
                 if (stats.playCount > 0) {
                     score += completionRate * 2.8f
                 }
-                if (stats.earlySkips >= 2 || stats.earlySkips > stats.completions || stats.totalScore <= -1.5f) {
+                if (isPenalized) {
                     score -= 6.5f
                 }
             }
-            score
+            ScoredCandidate(cand, score, isPenalized)
         }
 
-        return listOf(seed) + applyArtistCooldown(ranked, artistCooldown = 2)
+        val goodPool = scored.filterNot { it.penalized }
+        val penalizedPool = scored.filter { it.penalized }
+
+        val weightedOrder = ArrayList<Track>(candidates.size)
+        weightedOrder.addAll(sampleWeightedByScore(goodPool, temperature = 1.8, random = random))
+        weightedOrder.addAll(sampleWeightedByScore(penalizedPool, temperature = 2.0, random = random))
+
+        val cooled = reorderWithArtistCooldown(
+            candidates = weightedOrder,
+            initialRecentArtists = listOf(seed.artist),
+            artistCooldown = 2
+        )
+        return listOf(seed) + cooled
+    }
+
+    private fun sampleWeightedByScore(
+        items: List<ScoredCandidate>,
+        temperature: Double,
+        random: Random
+    ): List<Track> {
+        if (items.size <= 1) return items.map { it.track }
+        val maxScore = items.maxOf { it.score }.toDouble()
+        val keyed = ArrayList<Pair<Double, Track>>(items.size)
+        for (item in items) {
+            val delta = ((item.score.toDouble() - maxScore) / temperature).coerceIn(-14.0, 0.0)
+            val weight = exp(delta)
+            val u = random.nextDouble().coerceIn(1e-12, 1.0 - 1e-12)
+            val sortKey = -ln(u) / weight
+            keyed.add(sortKey to item.track)
+        }
+        keyed.sortBy { it.first }
+        return keyed.map { it.second }
     }
 
     /**
-     * True Shuffle (Anti-Clump): cooldown-based shuffle pushing recently played artists
-     * away so back-to-back repeats are avoided whenever alternatives exist.
+     * True Shuffle (Anti-Clump + Freshness Memory):
+     * - Every song plays once before any repeats.
+     * - Songs with older or zero [lastPlayedMsFor] timestamps tend to appear earlier.
+     * - Spreads artists using O(N) cooldown lookahead, ignoring "Unknown Artist" / blank.
+     * - Runs in O(N log N) so large libraries stay instant.
      */
     fun trueShuffle(
         tracks: List<Track>,
         startWith: Track? = null,
         recentArtists: List<String> = emptyList(),
         artistCooldown: Int = 2,
+        lastPlayedMsFor: (Track) -> Long = { 0L },
         random: Random = Random.Default
     ): List<Track> {
         if (tracks.size <= 1) return tracks
-        val remaining = tracks.toMutableList()
-        val result = mutableListOf<Track>()
-        val cooldownWindow = recentArtists.map { it.lowercase() }.toMutableList()
 
+        var anchor: Track? = null
+        val pool = ArrayList<Track>(tracks.size)
         if (startWith != null) {
-            val idx = remaining.indexOfFirst { it.uri == startWith.uri }
-            if (idx >= 0) {
-                val chosen = remaining.removeAt(idx)
-                result.add(chosen)
-                cooldownWindow.add(chosen.artist.lowercase())
+            for (t in tracks) {
+                if (anchor == null && t.uri == startWith.uri) {
+                    anchor = t
+                } else {
+                    pool.add(t)
+                }
             }
+        } else {
+            pool.addAll(tracks)
         }
 
-        while (remaining.isNotEmpty()) {
-            val recent = cooldownWindow.takeLast(artistCooldown.coerceAtLeast(1)).toSet()
-            val freshCandidates = remaining.filter { it.artist.lowercase() !in recent }
-            val pickPool = if (freshCandidates.isNotEmpty()) freshCandidates else remaining
-            val picked = pickPool[random.nextInt(pickPool.size)]
-            remaining.remove(picked)
-            result.add(picked)
-            cooldownWindow.add(picked.artist.lowercase())
+        // Uniform baseline shuffle breaks ties randomly
+        pool.shuffle(random)
+
+        val baseOrder: List<Track> = if (pool.size > 1) {
+            val times = LongArray(pool.size)
+            var hasHistory = false
+            var playedCount = 0
+            for (i in pool.indices) {
+                val ts = lastPlayedMsFor(pool[i]).coerceAtLeast(0L)
+                times[i] = ts
+                if (ts > 0L) {
+                    hasHistory = true
+                    playedCount++
+                }
+            }
+            if (!hasHistory) {
+                pool
+            } else {
+                // Rank indices by lastPlayedMs ascending (0L first, oldest -> newest), tie-broken uniformly by pool order
+                val sortedPlayedIndices = (0 until pool.size)
+                    .filter { times[it] > 0L }
+                    .sortedBy { times[it] }
+                val rankOfIndex = IntArray(pool.size) { -1 }
+                for (r in sortedPlayedIndices.indices) {
+                    rankOfIndex[sortedPlayedIndices[r]] = r
+                }
+
+                val keyed = ArrayList<Pair<Double, Track>>(pool.size)
+                val maxPlayedRank = (playedCount - 1).coerceAtLeast(1).toDouble()
+                for (i in pool.indices) {
+                    val weight = if (times[i] <= 0L) {
+                        8.0
+                    } else {
+                        val ageFraction = 1.0 - (rankOfIndex[i].toDouble() / maxPlayedRank)
+                        1.0 + 3.5 * ageFraction
+                    }
+                    val u = random.nextDouble().coerceIn(1e-12, 1.0 - 1e-12)
+                    val sortKey = -ln(u) / weight
+                    keyed.add(sortKey to pool[i])
+                }
+                keyed.sortBy { it.first }
+                keyed.map { it.second }
+            }
+        } else {
+            pool
         }
-        return result
+
+        val initialRecent = if (anchor != null) recentArtists + anchor.artist else recentArtists
+        val spaced = reorderWithArtistCooldown(
+            candidates = baseOrder,
+            initialRecentArtists = initialRecent,
+            artistCooldown = artistCooldown
+        )
+        return if (anchor != null) {
+            ArrayList<Track>(spaced.size + 1).apply {
+                add(anchor)
+                addAll(spaced)
+            }
+        } else {
+            spaced
+        }
     }
 
-    private fun applyArtistCooldown(ordered: List<Track>, artistCooldown: Int): List<Track> {
-        if (ordered.size <= 2) return ordered
-        val remaining = ordered.toMutableList()
-        val result = mutableListOf<Track>()
-        while (remaining.isNotEmpty()) {
-            val recent = result.takeLast(artistCooldown).map { it.artist.lowercase() }.toSet()
-            val nextIdx = remaining.indexOfFirst { it.artist.lowercase() !in recent }.takeIf { it >= 0 } ?: 0
-            result.add(remaining.removeAt(nextIdx))
+    private data class DeferredTrack(
+        val seq: Int,
+        val track: Track,
+        val artistKey: String
+    )
+
+    private fun reorderWithArtistCooldown(
+        candidates: List<Track>,
+        initialRecentArtists: List<String>,
+        artistCooldown: Int
+    ): List<Track> {
+        val cooldown = artistCooldown.coerceAtLeast(1)
+        if (candidates.size <= 1) return candidates
+
+        val recentDeque = ArrayDeque<String>(cooldown + 1)
+        for (artist in initialRecentArtists) {
+            val key = artistCooldownKey(artist) ?: continue
+            if (recentDeque.size >= cooldown) recentDeque.removeFirst()
+            recentDeque.addLast(key)
         }
+
+        fun pushRecent(key: String?) {
+            if (key == null) return
+            if (recentDeque.size >= cooldown) recentDeque.removeFirst()
+            recentDeque.addLast(key)
+        }
+
+        val deferredByArtist = HashMap<String, ArrayDeque<DeferredTrack>>()
+        var cursor = 0
+        var seqCounter = 0
+        val result = ArrayList<Track>(candidates.size)
+
+        while (result.size < candidates.size) {
+            // 1. Drain earliest deferred item whose artist is no longer on cooldown
+            var eligibleKey: String? = null
+            var bestSeq = Int.MAX_VALUE
+            if (deferredByArtist.isNotEmpty()) {
+                for ((key, q) in deferredByArtist) {
+                    if (!recentDeque.contains(key)) {
+                        val seq = q.first().seq
+                        if (seq < bestSeq) {
+                            bestSeq = seq
+                            eligibleKey = key
+                        }
+                    }
+                }
+            }
+            if (eligibleKey != null) {
+                val q = deferredByArtist[eligibleKey]!!
+                val chosen = q.removeFirst()
+                if (q.isEmpty()) deferredByArtist.remove(eligibleKey)
+                result.add(chosen.track)
+                pushRecent(chosen.artistKey)
+                continue
+            }
+
+            // 2. Scan forward in candidates for an off-cooldown track (or unknown artist)
+            var picked: Track? = null
+            var pickedKey: String? = null
+            while (cursor < candidates.size) {
+                val cand = candidates[cursor]
+                val seq = seqCounter++
+                cursor++
+                val key = artistCooldownKey(cand.artist)
+                if (key == null || !recentDeque.contains(key)) {
+                    picked = cand
+                    pickedKey = key
+                    break
+                } else {
+                    deferredByArtist.getOrPut(key) { ArrayDeque() }
+                        .addLast(DeferredTrack(seq, cand, key))
+                }
+            }
+
+            if (picked != null) {
+                result.add(picked)
+                pushRecent(pickedKey)
+                continue
+            }
+
+            // 3. All remaining tracks are currently in deferredByArtist; avoid immediate back-to-back if possible
+            val lastArtist = recentDeque.lastOrNull()
+            var fallbackKey: String? = null
+            var fallbackSeq = Int.MAX_VALUE
+            for ((key, q) in deferredByArtist) {
+                if (key != lastArtist) {
+                    val seq = q.first().seq
+                    if (seq < fallbackSeq) {
+                        fallbackSeq = seq
+                        fallbackKey = key
+                    }
+                }
+            }
+            if (fallbackKey == null) {
+                for ((key, q) in deferredByArtist) {
+                    val seq = q.first().seq
+                    if (seq < fallbackSeq) {
+                        fallbackSeq = seq
+                        fallbackKey = key
+                    }
+                }
+            }
+            val keyToPop = fallbackKey ?: break
+            val q = deferredByArtist[keyToPop]!!
+            val chosen = q.removeFirst()
+            if (q.isEmpty()) deferredByArtist.remove(keyToPop)
+            result.add(chosen.track)
+            pushRecent(chosen.artistKey)
+        }
+
         return result
     }
 

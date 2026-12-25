@@ -46,6 +46,7 @@ class TempoIntelligenceStore private constructor(private val appContext: Context
 
     private val tracksByUri = ConcurrentHashMap<String, Track>()
     private val uriToContentHash = ConcurrentHashMap<String, String>()
+    private val liveLastPlayedMsByUri = ConcurrentHashMap<String, Long>()
     private val inFlightUris = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile
@@ -205,6 +206,29 @@ class TempoIntelligenceStore private constructor(private val appContext: Context
         }
     }
 
+    fun recordTrackStarted(uri: String, nowMs: Long = System.currentTimeMillis()) {
+        if (uri.isBlank()) return
+        liveLastPlayedMsByUri[uri] = maxOf(liveLastPlayedMsByUri[uri] ?: 0L, nowMs)
+        scope.launch {
+            ensureLoaded()
+            val hash = hashForUri(uri) ?: return@launch
+            mutateSmartStats { snapshot ->
+                SmartStatsEngine.recordTrackStarted(
+                    snapshot = snapshot,
+                    contentHash = hash,
+                    nowMs = nowMs
+                )
+            }
+        }
+    }
+
+    fun lastPlayedMsForTrack(track: Track): Long {
+        val live = liveLastPlayedMsByUri[track.uri] ?: 0L
+        val hash = hashForTrack(track)
+        val persisted = _smartStats.value.statsByHash[hash]?.lastPlayedMs ?: 0L
+        return maxOf(live, persisted)
+    }
+
     fun recordListenOutcome(
         uri: String,
         listenedMs: Long,
@@ -212,6 +236,8 @@ class TempoIntelligenceStore private constructor(private val appContext: Context
         isManualSkip: Boolean
     ) {
         if (durationMs <= 0L) return
+        val nowMs = System.currentTimeMillis()
+        liveLastPlayedMsByUri[uri] = maxOf(liveLastPlayedMsByUri[uri] ?: 0L, nowMs)
         val ratio = (listenedMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
         scope.launch {
             ensureLoaded()
@@ -221,6 +247,7 @@ class TempoIntelligenceStore private constructor(private val appContext: Context
                     snapshot = snapshot,
                     contentHash = hash,
                     listenRatio = ratio,
+                    nowMs = nowMs,
                     manualOutroSkip = isManualSkip
                 )
             }

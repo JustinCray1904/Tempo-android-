@@ -167,30 +167,32 @@ fun VideosScreen(
     var renamePlaylistTarget by remember { mutableStateOf<VideoPlaylistSummary?>(null) }
     var pickerForPlaylist by remember { mutableStateOf<VideoPlaylistSummary?>(null) }
 
-    val sortedVideos = remember(videos, searchQuery, sortMode) {
-        val q = searchQuery.trim()
-        val matched = if (q.isEmpty()) {
-            videos
-        } else {
-            videos.mapNotNull { video ->
-                val best = maxOf(
-                    FuzzySearch.score(q, video.title),
-                    FuzzySearch.score(q, video.folderName)
-                )
-                if (best > 0) video to best else null
+    val sortedVideos by produceState(initialValue = videos, videos, searchQuery, sortMode) {
+        value = withContext(Dispatchers.Default) {
+            val q = searchQuery.trim()
+            val matched = if (q.isEmpty()) {
+                videos
+            } else {
+                videos.mapNotNull { video ->
+                    val best = maxOf(
+                        FuzzySearch.score(q, video.title),
+                        FuzzySearch.score(q, video.folderName)
+                    )
+                    if (best > 0) video to best else null
+                }
+                    .sortedByDescending { it.second }
+                    .map { it.first }
             }
-                .sortedByDescending { it.second }
-                .map { it.first }
-        }
-        if (q.isNotEmpty()) {
-            matched
-        } else {
-            when (sortMode) {
-                VideoSortOrder.NAME_ASC -> matched.sortedBy { it.title.lowercase() }
-                VideoSortOrder.DATE_DESC -> matched.sortedByDescending { it.addedAt }
-                VideoSortOrder.DURATION_DESC -> matched.sortedByDescending { it.durationMs }
-                VideoSortOrder.DURATION_ASC -> matched.sortedBy { it.durationMs }
-                VideoSortOrder.SIZE_DESC -> matched.sortedByDescending { it.sizeBytes }
+            if (q.isNotEmpty()) {
+                matched
+            } else {
+                when (sortMode) {
+                    VideoSortOrder.NAME_ASC -> matched.sortedBy { it.title.lowercase() }
+                    VideoSortOrder.DATE_DESC -> matched.sortedByDescending { it.addedAt }
+                    VideoSortOrder.DURATION_DESC -> matched.sortedByDescending { it.durationMs }
+                    VideoSortOrder.DURATION_ASC -> matched.sortedBy { it.durationMs }
+                    VideoSortOrder.SIZE_DESC -> matched.sortedByDescending { it.sizeBytes }
+                }
             }
         }
     }

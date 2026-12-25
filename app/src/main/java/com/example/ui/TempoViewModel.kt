@@ -756,7 +756,8 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                     hashFor = ::hashForTrack
                 )
             }
-            playTrackList(radioQueue, 0)
+            playTrackList(radioQueue, 0, preserveExplicitOrder = true)
+            repository.preferencesRepository.setShuffle(false)
             emitToast("Started offline radio from \"${seed.title}\"")
         }
     }
@@ -764,23 +765,15 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     fun playWithTrueShuffle(tracks: List<Track>, startWith: Track? = null) {
         if (tracks.isEmpty()) return
         val useTrue = preferences.value.trueShuffleEnabled
-        val recent = recentArtistsPlayed.toList()
-        viewModelScope.launch {
-            val queue = withContext(Dispatchers.Default) {
-                if (useTrue) {
-                    SmartQueueEngine.trueShuffle(
-                        tracks = tracks,
-                        startWith = startWith,
-                        recentArtists = recent,
-                        artistCooldown = 2
-                    )
-                } else {
-                    tracks.shuffled()
-                }
-            }
-            playTrackList(queue, 0)
-            emitToast(if (useTrue) "True Shuffle started" else "Shuffle started")
+        PlaybackEngineBridge.clearSavedMusicState()
+        if (videoSnapshot.value.activeVideo != null) {
+            closeVideoPlayer()
         }
+        ensureServiceBound()
+        intelligenceStore.indexTracks(tracks)
+        PlaybackEngineBridge.playShuffledTracks(tracks, startWith = startWith, autoPlay = true)
+        viewModelScope.launch { repository.preferencesRepository.setShuffle(true) }
+        emitToast(if (useTrue) "True Shuffle started" else "Shuffle started")
     }
 
     fun playDjFlow(tracks: List<Track>, seed: Track? = null) {
@@ -792,7 +785,8 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                 val profiles = analysis.mapValues { (_, a) -> HarmonicProfile(a.bpm, a.camelotKey) }
                 SmartQueueEngine.buildDjFlowResult(start, tracks, profiles, ::hashForTrack)
             }
-            playTrackList(result.queue, 0)
+            playTrackList(result.queue, 0, preserveExplicitOrder = true)
+            repository.preferencesRepository.setShuffle(false)
             if (result.hasEnoughData) {
                 emitToast("DJ Flow active • ${result.tracksWithHarmonicData}/${result.totalTracks} tracks matched")
             } else {
@@ -1291,7 +1285,7 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun prepareShareUri(track: Track): Uri? = repository.prepareShareableUri(track)
 
     // Music Playback Controls
-    fun playTrackList(tracks: List<Track>, startIndex: Int) {
+    fun playTrackList(tracks: List<Track>, startIndex: Int, preserveExplicitOrder: Boolean = false) {
         if (tracks.isEmpty()) return
         PlaybackEngineBridge.clearSavedMusicState()
         if (videoSnapshot.value.activeVideo != null) {
@@ -1299,7 +1293,12 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         }
         ensureServiceBound()
         intelligenceStore.indexTracks(tracks)
-        PlaybackEngineBridge.playTracks(tracks, startIndex, autoPlay = true)
+        PlaybackEngineBridge.playTracks(
+            tracks = tracks,
+            startIndex = startIndex,
+            autoPlay = true,
+            preserveExplicitOrder = preserveExplicitOrder
+        )
     }
 
     fun togglePlayPause() {

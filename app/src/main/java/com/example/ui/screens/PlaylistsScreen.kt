@@ -104,7 +104,8 @@ fun PlaylistsScreen(
     onSetPlaylistCover: (Long, Uri) -> Unit = { _, _ -> },
     onClearPlaylistCover: (Long) -> Unit = {},
     onToggleFavorite: (Track) -> Unit = {},
-    onPlayTracks: (List<Track>, Int) -> Unit
+    onPlayTracks: (List<Track>, Int) -> Unit,
+    onTrueShuffle: (List<Track>) -> Unit = { onPlayTracks(it.shuffled(), 0) }
 ) {
     val palette = LocalTempoPalette.current
     var createDialogOpen by remember { mutableStateOf(false) }
@@ -321,7 +322,7 @@ fun PlaylistsScreen(
                             onBack = { openTarget = null },
                             onPlayAll = { idx -> onPlayTracks(plTracks, idx) },
                             onShufflePlay = {
-                                if (plTracks.isNotEmpty()) onPlayTracks(plTracks.shuffled(), 0)
+                                if (plTracks.isNotEmpty()) onTrueShuffle(plTracks)
                             },
                             onPickCover = { uri -> onSetPlaylistCover(freshPl.id, uri) },
                             onClearCover = { onClearPlaylistCover(freshPl.id) },
@@ -348,7 +349,7 @@ fun PlaylistsScreen(
                         onBack = { openTarget = null },
                         onPlayAll = { idx -> onPlayTracks(favoriteTracks, idx) },
                         onShufflePlay = {
-                            if (favoriteTracks.isNotEmpty()) onPlayTracks(favoriteTracks.shuffled(), 0)
+                            if (favoriteTracks.isNotEmpty()) onTrueShuffle(favoriteTracks)
                         },
                         onPickCover = null,
                         onClearCover = null,
