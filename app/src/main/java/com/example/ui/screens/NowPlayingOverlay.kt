@@ -82,6 +82,7 @@ import com.example.data.model.formatDuration
 import com.example.playback.PlaybackSnapshot
 import com.example.ui.components.AmbientMeshBackdrop
 import com.example.ui.components.AnimatedEqualizerBars
+import com.example.ui.components.AuroraBackground
 import com.example.ui.components.TempoArtwork
 import com.example.ui.components.TempoLiquidScrubber
 import com.example.ui.components.TempoRadialArtworkVisualizer
@@ -110,6 +111,7 @@ import com.example.ui.components.AnimatedFavoriteHeartButton
 import com.example.ui.theme.contrastingInk
 import kotlinx.coroutines.flow.StateFlow
 import com.example.intelligence.AudioContextHint
+import com.example.ui.theme.CoverPalette
 import com.example.ui.theme.LocalTempoPalette
 import com.example.ui.theme.MonoBadgeStyle
 import kotlin.math.roundToInt
@@ -653,13 +655,30 @@ fun NowPlayingScreen(
                 )
         )
 
-        // Drifting soft liquid ambient blobs tinted by artwork (silver/white/grey on monochrome covers)
-        AmbientMeshBackdrop(
-            isPlaying = playback.isPlaying,
-            primaryGlow = smoothArtPrimary,
-            secondaryGlow = if (playback.isCrossfading) palette.secondary else smoothArtSecondary,
-            modifier = Modifier.fillMaxSize()
-        )
+        // Liquid Aurora backdrop on dark / Liquid Glass themes (light theme intentionally unchanged)
+        if (palette.isLight) {
+            AmbientMeshBackdrop(
+                isPlaying = playback.isPlaying,
+                primaryGlow = smoothArtPrimary,
+                secondaryGlow = if (playback.isCrossfading) palette.secondary else smoothArtSecondary,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            val auroraColors = remember(artPalette.auroraColors, smoothArtPrimary, playback.isCrossfading, palette.secondary) {
+                when {
+                    playback.isCrossfading -> CoverPalette.around(palette.secondary)
+                    artPalette.auroraColors.isNotEmpty() -> artPalette.auroraColors
+                    else -> CoverPalette.around(smoothArtPrimary)
+                }
+            }
+            AuroraBackground(
+                colors = auroraColors,
+                motionEnabled = motion.enableAmbientMesh,
+                alpha = if (artPalette.isMonochrome) 0.42f else if (palette.isLiquidGlass) 0.80f else 0.68f,
+                veilStrength = 1f,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
         Column(
             modifier = Modifier
