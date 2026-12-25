@@ -74,7 +74,8 @@ data class Track(
     val isImportedSaf: Boolean = false,
     val folderName: String = "",
     val sizeBytes: Long = 0L,
-    val lastModifiedMs: Long = 0L
+    val lastModifiedMs: Long = 0L,
+    val trackNumber: Int = 0
 )
 
 @Immutable

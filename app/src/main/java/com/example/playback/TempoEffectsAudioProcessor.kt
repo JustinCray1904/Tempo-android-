@@ -33,6 +33,9 @@ class TempoEffectsAudioProcessor(
     @Volatile
     private var normalizationGain: Float = 1.0f
 
+    private var currentNormGain: Float = 1.0f
+    private var normGainStep: Float = 1.0f / (44100f * 0.25f)
+
     @Volatile
     private var forceBypassForVideo: Boolean = false
 
@@ -82,9 +85,16 @@ class TempoEffectsAudioProcessor(
         targetEq = eq
     }
 
-    /** Linear loudness normalization gain (-6 dB..+6 dB -> 0.5f..2.0f), applied pre-limiter. */
-    fun setNormalizationGain(gain: Float) {
-        normalizationGain = gain.coerceIn(0.5f, 2.0f)
+    /**
+     * Linear loudness normalization gain (-6 dB..+6 dB -> 0.5f..2.0f), applied pre-limiter.
+     * When [snap] is false, ramps smoothly over ~250 ms to avoid clicks when analysis completes mid-song.
+     */
+    fun setNormalizationGain(gain: Float, snap: Boolean = false) {
+        val clamped = gain.coerceIn(0.5f, 2.0f)
+        normalizationGain = clamped
+        if (snap) {
+            currentNormGain = clamped
+        }
     }
 
     fun setVideoBypass(bypass: Boolean) {
@@ -109,6 +119,7 @@ class TempoEffectsAudioProcessor(
         }
         sampleRate = inputAudioFormat.sampleRate.coerceAtLeast(8000)
         channelCount = inputAudioFormat.channelCount
+        normGainStep = 1.0f / (sampleRate * 0.25f).coerceAtLeast(1f)
         beatTracker.configure(sampleRate)
         tailSilenceDetector.configure(sampleRate)
         initBuffers(sampleRate)
@@ -149,8 +160,8 @@ class TempoEffectsAudioProcessor(
                 params.saturationAmount > 0
             )
 
-        val normGain = if (forceBypassForVideo) 1f else normalizationGain
-        val hasNormGain = abs(normGain - 1f) > 0.005f
+        val targetNormGain = if (forceBypassForVideo) 1f else normalizationGain
+        val hasNormGain = abs(targetNormGain - 1f) > 0.005f || abs(currentNormGain - targetNormGain) > 0.001f
         val bandsCallback = if (forceBypassForVideo) null else onVisualizerBands
         val detectTailSilence = tailSilenceDetectionEnabled && !forceBypassForVideo && onQuietEndingDetected != null
 
@@ -281,8 +292,13 @@ class TempoEffectsAudioProcessor(
                     r = r * (1f - reverbWet * 0.22f) + wetR * reverbWet
                 }
 
-                // Pre-limiter loudness normalization (-6..+6 dB) + DSP headroom compensation
-                val totalGain = compGain * normGain
+                // Pre-limiter loudness normalization (-6..+6 dB) with smooth mid-song ramp
+                if (currentNormGain != targetNormGain) {
+                    val diff = targetNormGain - currentNormGain
+                    currentNormGain = if (abs(diff) <= normGainStep) targetNormGain
+                    else currentNormGain + if (diff > 0f) normGainStep else -normGainStep
+                }
+                val totalGain = compGain * currentNormGain
                 l *= totalGain
                 r *= totalGain
                 if (limiter) {
@@ -339,7 +355,12 @@ class TempoEffectsAudioProcessor(
                     }
                     m = m * (1f - reverbWet * 0.22f) + wet * reverbWet
                 }
-                m *= compGain * normGain
+                if (currentNormGain != targetNormGain) {
+                    val diff = targetNormGain - currentNormGain
+                    currentNormGain = if (abs(diff) <= normGainStep) targetNormGain
+                    else currentNormGain + if (diff > 0f) normGainStep else -normGainStep
+                }
+                m *= compGain * currentNormGain
                 m = if (limiter) TempoDspMath.softLimit(m) else m.coerceIn(-1f, 1f)
                 fftBars.pushMonoSample(m, bandsCallback)
                 if (detectTailSilence && tailSilenceDetector.pushSample(m)) {

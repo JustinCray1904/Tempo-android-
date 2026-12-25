@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -32,6 +33,7 @@ class TempoIntelligenceStore private constructor(private val appContext: Context
 
     private val prefsRepo = PreferencesRepository(appContext)
     private val dao = TempoDatabase.getInstance(appContext).tempoDao()
+    private val spectrumCache = SpectrumCache(File(appContext.cacheDir, "spectrum_cache"))
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val statsMutex = Mutex()
     private val loadMutex = Mutex()
@@ -44,11 +46,17 @@ class TempoIntelligenceStore private constructor(private val appContext: Context
 
     private val tracksByUri = ConcurrentHashMap<String, Track>()
     private val uriToContentHash = ConcurrentHashMap<String, String>()
+    private val inFlightUris = ConcurrentHashMap.newKeySet<String>()
+
+    @Volatile
+    var onAnalysisUpdated: ((uri: String, entry: AudioAnalysisEntry) -> Unit)? = null
 
     @Volatile
     private var loaded = false
     private var backgroundScanJob: Job? = null
+    private var priorityScanJob: Job? = null
     private var lastScannedLibrarySignature: Int = 0
+    private var lastPriorityPair: Pair<String?, String?> = null to null
 
     init {
         scope.launch {
@@ -90,15 +98,111 @@ class TempoIntelligenceStore private constructor(private val appContext: Context
         return SmartStatsEngine.fallbackContentHash(track)
     }
 
+    fun analysisForUri(uri: String): AudioAnalysisEntry? {
+        val hash = hashForUri(uri) ?: return null
+        return _smartStats.value.analysisByHash[hash]
+    }
+
+    fun loadSpectrumForUri(uri: String): SpectrumData? {
+        val analysis = analysisForUri(uri) ?: return null
+        val key = analysis.spectrumKey ?: return null
+        return spectrumCache.load(key)
+    }
+
     fun normalizationGainForUri(uri: String): Float {
-        val hash = hashForUri(uri) ?: return 1f
-        val analysis = _smartStats.value.analysisByHash[hash] ?: return 1f
+        val analysis = analysisForUri(uri) ?: return 1f
         return AudioContextIntelligence.dbToLinearGain(analysis.gainDbOffset)
     }
 
     fun isTailQuietForUri(uri: String): Boolean {
-        val hash = hashForUri(uri) ?: return false
-        return _smartStats.value.analysisByHash[hash]?.tailIsQuiet ?: false
+        return analysisForUri(uri)?.tailIsQuiet ?: false
+    }
+
+    /**
+     * Prioritizes single-pass analysis of the currently playing track first, then the next
+     * queued track, cancelling stale priority work if playback switches again.
+     */
+    fun prioritizeTracks(currentUri: String?, nextUri: String?) {
+        val pair = currentUri to nextUri
+        if (pair == lastPriorityPair && priorityScanJob?.isActive == true) return
+        lastPriorityPair = pair
+        priorityScanJob?.cancel()
+        if (currentUri.isNullOrBlank() && nextUri.isNullOrBlank()) return
+
+        priorityScanJob = scope.launch {
+            ensureLoaded()
+            val targets = listOfNotNull(currentUri, nextUri).distinct()
+            for (uri in targets) {
+                val track = tracksByUri[uri] ?: continue
+                val mood = TrackMetadataIntelligence.classifyMood(track)
+                val analyzed = analyzeAndCommitSingleTrack(track, mood) { priorityScanJob?.isCancelled == true }
+                if (analyzed != null) {
+                    onAnalysisUpdated?.invoke(track.uri, analyzed)
+                }
+            }
+        }
+    }
+
+    private suspend fun analyzeAndCommitSingleTrack(
+        track: Track,
+        mood: SmartMoodCategory,
+        isCancelled: () -> Boolean
+    ): AudioAnalysisEntry? {
+        val snapNow = _smartStats.value
+        val fingerprint = AudioContextIntelligence.readFileFingerprint(appContext, track.uri)
+        val cachedMapping = snapNow.uriMappings[track.uri]
+        val cachedAnalysis = cachedMapping?.let { snapNow.analysisByHash[it.contentHash] }
+        if (SmartStatsEngine.isCachedMappingValid(
+                mapping = cachedMapping,
+                analysis = cachedAnalysis,
+                currentSizeBytes = fingerprint.sizeBytes,
+                currentLastModifiedMs = fingerprint.lastModifiedMs
+            )
+        ) {
+            uriToContentHash[track.uri] = cachedMapping!!.contentHash
+            return cachedAnalysis
+        }
+        if (!inFlightUris.add(track.uri)) return null
+        try {
+            val spectrumKey = SpectrumCache.buildCacheKey(
+                uri = track.uri,
+                sizeBytes = fingerprint.sizeBytes,
+                lastModifiedMs = fingerprint.lastModifiedMs
+            )
+            val result = AudioContextIntelligence.analyzeTrackSinglePass(
+                context = appContext,
+                track = track,
+                mood = mood,
+                spectrumKey = spectrumKey,
+                isCancelled = isCancelled
+            ) ?: return null
+            val (hash, payload) = result
+            if (payload.spectrum != null) {
+                spectrumCache.save(spectrumKey, payload.spectrum)
+            }
+            val entry = payload.entry
+            uriToContentHash[track.uri] = hash
+            val fallback = SmartStatsEngine.fallbackContentHash(track)
+            val mapping = UriHashMapping(
+                uri = track.uri,
+                contentHash = hash,
+                sizeBytes = fingerprint.sizeBytes,
+                lastModifiedMs = fingerprint.lastModifiedMs
+            )
+            mutateSmartStats { snap ->
+                var next = snap.copy(
+                    analysisByHash = snap.analysisByHash + (hash to entry),
+                    uriMappings = snap.uriMappings + (track.uri to mapping)
+                )
+                if (fallback != hash) {
+                    next = SmartStatsEngine.migrateFallbackHash(next, fallback, hash)
+                }
+                next
+            }
+            return entry
+        } finally {
+            inFlightUris.remove(track.uri)
+        }
     }
 
     fun recordListenOutcome(
@@ -222,7 +326,32 @@ class TempoIntelligenceStore private constructor(private val appContext: Context
                     break
                 }
 
-                val (hash, entry) = AudioContextIntelligence.analyzeTrackLightweight(appContext, track, item.mood)
+                if (!inFlightUris.add(track.uri)) {
+                    continue
+                }
+                val result = try {
+                    val spectrumKey = SpectrumCache.buildCacheKey(
+                        uri = track.uri,
+                        sizeBytes = fingerprint.sizeBytes,
+                        lastModifiedMs = fingerprint.lastModifiedMs
+                    )
+                    AudioContextIntelligence.analyzeTrackSinglePass(
+                        context = appContext,
+                        track = track,
+                        mood = item.mood,
+                        spectrumKey = spectrumKey,
+                        isCancelled = { backgroundScanJob?.isCancelled == true }
+                    )?.also { (_, payload) ->
+                        if (payload.spectrum != null) {
+                            spectrumCache.save(spectrumKey, payload.spectrum)
+                        }
+                    }
+                } finally {
+                    inFlightUris.remove(track.uri)
+                } ?: continue
+
+                val (hash, payload) = result
+                val entry = payload.entry
                 uriToContentHash[track.uri] = hash
                 pendingAnalysis[hash] = entry
                 pendingMappings[track.uri] = UriHashMapping(
@@ -235,14 +364,15 @@ class TempoIntelligenceStore private constructor(private val appContext: Context
                 if (fallback != hash) {
                     pendingMigrations.add(fallback to hash)
                 }
+                onAnalysisUpdated?.invoke(track.uri, entry)
                 analyzedCount++
 
-                if (pendingAnalysis.size >= 20) {
+                if (pendingAnalysis.size >= 10) {
                     commitScanBatch(pendingAnalysis, pendingMappings, pendingMigrations)
                     _scannerStatusText.value =
                         AudioContextIntelligence.scannerStatusLabel(appContext, analyzedCount, library.size)
                 }
-                delay(60L)
+                delay(80L)
             }
 
             if (pendingAnalysis.isNotEmpty() || pendingMappings.isNotEmpty() || pendingMigrations.isNotEmpty()) {

@@ -164,7 +164,8 @@ class LocalMediaScanner(private val context: Context) {
             MediaStore.Audio.Media.DATE_MODIFIED,
             MediaStore.Audio.Media.SIZE,
             MediaStore.Audio.Media.MIME_TYPE,
-            MediaStore.Audio.Media.IS_MUSIC
+            MediaStore.Audio.Media.IS_MUSIC,
+            MediaStore.Audio.Media.TRACK
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             projectionList.add(MediaStore.Audio.Media.RELATIVE_PATH)
@@ -196,6 +197,7 @@ class LocalMediaScanner(private val context: Context) {
                 val modCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
                 val sizeCol = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE)
                 val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE)
+                val trackCol = cursor.getColumnIndex(MediaStore.Audio.Media.TRACK)
                 val relPathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
                 } else -1
@@ -231,6 +233,8 @@ class LocalMediaScanner(private val context: Context) {
 
                     val modSec = if (modCol >= 0) cursor.getLong(modCol).coerceAtLeast(0L) else 0L
                     val sizeBytes = if (sizeCol >= 0) cursor.getLong(sizeCol).coerceAtLeast(0L) else 0L
+                    val rawTrackNum = if (trackCol >= 0 && !cursor.isNull(trackCol)) cursor.getInt(trackCol) else 0
+                    val trackNumber = if (rawTrackNum > 0) rawTrackNum % 1000 else 0
 
                     tracks.add(
                         Track(
@@ -246,7 +250,8 @@ class LocalMediaScanner(private val context: Context) {
                             mimeType = cursor.getString(mimeCol) ?: "audio/*",
                             folderName = folderName,
                             sizeBytes = sizeBytes,
-                            lastModifiedMs = modSec * 1000L
+                            lastModifiedMs = modSec * 1000L,
+                            trackNumber = trackNumber
                         )
                     )
                 }

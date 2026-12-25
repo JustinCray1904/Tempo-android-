@@ -12,6 +12,7 @@ import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
+import android.os.Process
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
@@ -34,10 +35,9 @@ data class AudioContextHint(
     val suggestionReason: String?
 )
 
-data class DecodedWindowStats(
-    val rmsLevel: Float,
-    val tailIsQuiet: Boolean,
-    val replayGainDb: Float? = null
+data class SinglePassAnalysisResult(
+    val entry: AudioAnalysisEntry,
+    val spectrum: SpectrumData?
 )
 
 data class FileFingerprint(
@@ -58,6 +58,13 @@ object AudioContextIntelligence {
     private const val MAX_GAIN_DB = 6f
     private const val TARGET_RMS = 0.18f
     private const val SILENCE_RMS_THRESHOLD = 0.015f
+    const val SEQUENTIAL_SPECTRUM_LIMIT_MS = 25L * 60L * 1000L
+
+    private val GENERIC_ALBUM_NAMES = setOf(
+        "", "<unknown>", "unknown", "unknown album", "singles", "single",
+        "downloads", "download", "music", "imported", "audio", "local file",
+        "various", "various artists"
+    )
 
     private val REPLAYGAIN_DB_REGEX = Regex("REPLAYGAIN_TRACK_GAIN[=:\\x00\\s]{1,8}([+-]?\\d+(?:\\.\\d+)?)\\s*dB", RegexOption.IGNORE_CASE)
 
@@ -125,6 +132,52 @@ object AudioContextIntelligence {
     fun smartCrossfadeMs(configuredSeconds: Int, outgoingTailIsQuiet: Boolean): Long {
         if (configuredSeconds <= 0) return 0L
         return if (outgoingTailIsQuiet) 0L else configuredSeconds.coerceIn(2, 12) * 1000L
+    }
+
+    /**
+     * Exact Revised Gapless Rule:
+     * - When [crossfadeSeconds] <= 0, playback stays strictly gapless (no crossfade, no trim).
+     * - When [crossfadeSeconds] > 0, treat two tracks as continuous (no trim, no crossfade) ONLY if:
+     *   1. Either track carries an explicit gapless tag (`pgap` / `GAPLESS`), OR
+     *   2. ALL FOUR hold:
+     *      (a) consecutive tracks of the same non-empty, non-generic album
+     *          (consecutive trackNumber when both > 0, else adjacent order in queue),
+     *      (b) shuffleEnabled == false,
+     *      (c) outgoing track has sound above -50 dBFS in its last 250 ms, AND
+     *      (d) incoming track has sound above -50 dBFS in its first 250 ms.
+     * Being on the same album in order is NOT enough on its own.
+     */
+    fun isContinuousGaplessPair(
+        crossfadeSeconds: Int,
+        outgoing: Track,
+        incoming: Track,
+        shuffleEnabled: Boolean,
+        outgoingAnalysis: AudioAnalysisEntry?,
+        incomingAnalysis: AudioAnalysisEntry?,
+        areAdjacentInQueue: Boolean = true
+    ): Boolean {
+        if (crossfadeSeconds <= 0) return true
+        if (outgoingAnalysis?.explicitGaplessTag == true || incomingAnalysis?.explicitGaplessTag == true) {
+            return true
+        }
+        if (shuffleEnabled) return false
+
+        val outAlbum = outgoing.album.trim().lowercase()
+        val inAlbum = incoming.album.trim().lowercase()
+        if (outAlbum.isEmpty() || outAlbum in GENERIC_ALBUM_NAMES || outAlbum != inAlbum) {
+            return false
+        }
+
+        val isConsecutive = if (outgoing.trackNumber > 0 && incoming.trackNumber > 0) {
+            incoming.trackNumber == outgoing.trackNumber + 1
+        } else {
+            areAdjacentInQueue
+        }
+        if (!isConsecutive) return false
+
+        val outHasSound = outgoingAnalysis?.hasSoundInLast250Ms == true
+        val inHasSound = incomingAnalysis?.hasSoundInFirst250Ms == true
+        return outHasSound && inHasSound
     }
 
     /**
@@ -251,86 +304,131 @@ object AudioContextIntelligence {
     }
 
     /**
-     * Computes a SHA-256 content hash from sampled bytes, reads ReplayGain tag if present,
-     * and decodes short PCM windows via MediaExtractor + MediaCodec for accurate loudness
-     * normalization and tail-silence detection.
+     * Single-pass audio analysis at low thread priority:
+     * - Computes sampled SHA-256 content hash + reads ReplayGain & explicit gapless tags
+     * - Decodes the audio ONCE sequentially to compute:
+     *   1. 48-band log-spaced FFT spectrum @ 30 fps (for tracks <= 25 min)
+     *   2. Whole-song EBU R128 / ITU-R BS.1770 K-weighted gated loudness + sample peak
+     *   3. 50 ms / -50 dBFS leading & trailing silence bounds + first/last 250 ms sound flags
+     * - Respects [isCancelled] so track switches abort stale background work promptly.
      */
-    fun analyzeTrackLightweight(
+    fun analyzeTrackSinglePass(
         context: Context,
         track: Track,
-        mood: SmartMoodCategory
-    ): Pair<String, AudioAnalysisEntry> {
-        var contentHash = SmartStatsEngine.fallbackContentHash(track)
-        var replayGainDb: Float? = null
-        val uri = Uri.parse(track.uri)
+        mood: SmartMoodCategory,
+        spectrumKey: String? = null,
+        isCancelled: () -> Boolean = { false }
+    ): Pair<String, SinglePassAnalysisResult>? {
+        if (isCancelled()) return null
+        val prevPriority = runCatching { Process.getThreadPriority(Process.myTid()) }.getOrNull()
+        val javaThread = Thread.currentThread()
+        val prevJavaPriority = javaThread.priority
+        runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
+        runCatching { javaThread.priority = Thread.MIN_PRIORITY }
 
-        // 1. Sample head + tail bytes for content hash and optional ReplayGain header tag
-        runCatching {
-            val digest = MessageDigest.getInstance("SHA-256")
-            var bytesReadTotal = 0L
-            context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
-                val fileSize = afd.length
-                afd.createInputStream().use { stream ->
-                    val headBuf = ByteArray(64 * 1024)
-                    val headRead = stream.read(headBuf)
-                    if (headRead > 0) {
-                        digest.update(headBuf, 0, headRead)
-                        bytesReadTotal += headRead
-                        replayGainDb = parseReplayGainDbFromHeader(headBuf, headRead)
-                    }
-                    if (fileSize > 128 * 1024L) {
-                        val toSkip = fileSize - 64 * 1024L - headRead.coerceAtLeast(0)
-                        if (toSkip > 0L) runCatching { stream.skip(toSkip) }
-                        val tailBuf = ByteArray(64 * 1024)
-                        val tailRead = stream.read(tailBuf)
-                        if (tailRead > 0) {
-                            digest.update(tailBuf, 0, tailRead)
-                            bytesReadTotal += tailRead
-                            if (replayGainDb == null) {
-                                replayGainDb = parseReplayGainDbFromHeader(tailBuf, tailRead)
+        try {
+            var contentHash = SmartStatsEngine.fallbackContentHash(track)
+            var replayGainDb: Float? = null
+            var hasGaplessTag = false
+            val uri = Uri.parse(track.uri)
+
+            // 1. Sample head + tail bytes for content hash, ReplayGain, and explicit gapless tags
+            runCatching {
+                val digest = MessageDigest.getInstance("SHA-256")
+                var bytesReadTotal = 0L
+                context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                    val fileSize = afd.length
+                    afd.createInputStream().use { stream ->
+                        val headBuf = ByteArray(128 * 1024)
+                        val headRead = stream.read(headBuf)
+                        if (headRead > 0) {
+                            digest.update(headBuf, 0, headRead)
+                            bytesReadTotal += headRead
+                            replayGainDb = parseReplayGainDbFromHeader(headBuf, headRead)
+                            hasGaplessTag = GaplessTagParser.hasExplicitGaplessTag(headBuf, headRead)
+                        }
+                        if (fileSize > 256 * 1024L) {
+                            val toSkip = fileSize - 128 * 1024L - headRead.coerceAtLeast(0)
+                            if (toSkip > 0L) runCatching { stream.skip(toSkip) }
+                            val tailBuf = ByteArray(128 * 1024)
+                            val tailRead = stream.read(tailBuf)
+                            if (tailRead > 0) {
+                                digest.update(tailBuf, 0, tailRead)
+                                bytesReadTotal += tailRead
+                                if (replayGainDb == null) {
+                                    replayGainDb = parseReplayGainDbFromHeader(tailBuf, tailRead)
+                                }
+                                if (!hasGaplessTag) {
+                                    hasGaplessTag = GaplessTagParser.hasExplicitGaplessTag(tailBuf, tailRead)
+                                }
                             }
                         }
-                    }
-                    if (fileSize > 0L) {
-                        digest.update(fileSize.toString().toByteArray(Charsets.UTF_8))
+                        if (fileSize > 0L) {
+                            digest.update(fileSize.toString().toByteArray(Charsets.UTF_8))
+                        }
                     }
                 }
+                if (bytesReadTotal > 0L) {
+                    contentHash = digest.digest().joinToString("") { "%02x".format(it) }.take(24)
+                }
             }
-            if (bytesReadTotal > 0L) {
-                contentHash = digest.digest().joinToString("") { "%02x".format(it) }.take(24)
-            }
+            if (isCancelled()) return null
+
+            // 2. Single-pass sequential decode for spectrum + EBU R128 loudness + silence bounds
+            val decoded = decodeSinglePass(context, uri, track.durationMs, isCancelled)
+            if (isCancelled()) return null
+
+            val lufs = decoded?.integratedLufs
+            val peak = decoded?.samplePeakLinear ?: 0f
+            val gainDb = LoudnessMeter.computeTargetGainDb(
+                measuredLufs = lufs,
+                samplePeakLinear = peak,
+                replayGainDb = replayGainDb
+            )
+            val silence = decoded?.silenceBounds
+            val harmonic = SmartQueueEngine.estimateHarmonicProfile(contentHash, track.title, track.durationMs, mood)
+            val spectrum = decoded?.spectrum
+
+            val entry = AudioAnalysisEntry(
+                contentHash = contentHash,
+                rmsLevel = if (lufs != null) (10.0.pow((lufs + 0.691) / 20.0)).toFloat().coerceIn(0f, 1f) else TARGET_RMS,
+                gainDbOffset = gainDb,
+                tailIsQuiet = silence?.tailIsQuiet ?: false,
+                bpm = harmonic.bpm,
+                camelotKey = harmonic.camelotKey,
+                integratedLufs = lufs,
+                samplePeakLinear = peak,
+                replayGainDb = replayGainDb,
+                leadingSilenceMs = silence?.leadingSilenceMs ?: 0L,
+                trailingSilenceMs = silence?.trailingSilenceMs ?: 0L,
+                hasSoundInFirst250Ms = silence?.hasSoundInFirst250Ms ?: false,
+                hasSoundInLast250Ms = silence?.hasSoundInLast250Ms ?: false,
+                explicitGaplessTag = hasGaplessTag,
+                hasSpectrum = spectrum != null,
+                spectrumKey = if (spectrum != null) spectrumKey else null,
+                analysisVersion = AudioAnalysisEntry.ANALYSIS_VERSION,
+                analyzedAtMs = System.currentTimeMillis()
+            )
+            return contentHash to SinglePassAnalysisResult(entry = entry, spectrum = spectrum)
+        } finally {
+            if (prevPriority != null) runCatching { Process.setThreadPriority(prevPriority) }
+            runCatching { javaThread.priority = prevJavaPriority }
         }
-
-        // 2. Real PCM decoding via MediaExtractor + MediaCodec for short loudness & tail windows
-        val decoded = decodePcmWindows(context, uri, track.durationMs)
-        val rmsLevel = decoded?.rmsLevel ?: TARGET_RMS
-        val tailQuiet = decoded?.tailIsQuiet ?: false
-        val gainDb = replayGainDb ?: computeNormalizationGainDb(rmsLevel)
-
-        // 3. Parse ONLY real explicit BPM / Camelot key tags from title (null if unknown)
-        val harmonic = SmartQueueEngine.estimateHarmonicProfile(contentHash, track.title, track.durationMs, mood)
-
-        return contentHash to AudioAnalysisEntry(
-            contentHash = contentHash,
-            rmsLevel = rmsLevel,
-            gainDbOffset = gainDb,
-            tailIsQuiet = tailQuiet,
-            bpm = harmonic.bpm,
-            camelotKey = harmonic.camelotKey,
-            analysisVersion = AudioAnalysisEntry.ANALYSIS_VERSION,
-            analyzedAtMs = System.currentTimeMillis()
-        )
     }
 
-    /**
-     * Decodes two tiny PCM windows (middle ~1.5s for loudness RMS + last ~2s for tail silence)
-     * using Android MediaExtractor + MediaCodec.
-     */
-    private fun decodePcmWindows(
+    private data class SinglePassDecodeData(
+        val integratedLufs: Float?,
+        val samplePeakLinear: Float,
+        val silenceBounds: SilenceBoundsResult,
+        val spectrum: SpectrumData?
+    )
+
+    private fun decodeSinglePass(
         context: Context,
         uri: Uri,
-        hintDurationMs: Long
-    ): DecodedWindowStats? {
+        hintDurationMs: Long,
+        isCancelled: () -> Boolean
+    ): SinglePassDecodeData? {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         return try {
@@ -348,32 +446,142 @@ object AudioContextIntelligence {
             }
             if (audioTrackIndex < 0 || format == null) return null
             val mime = format.getString(MediaFormat.KEY_MIME) ?: return null
-            val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) {
-                format.getLong(MediaFormat.KEY_DURATION)
+            val durationMs = if (format.containsKey(MediaFormat.KEY_DURATION)) {
+                (format.getLong(MediaFormat.KEY_DURATION) / 1000L).coerceAtLeast(hintDurationMs)
             } else {
-                hintDurationMs.coerceAtLeast(0L) * 1000L
+                hintDurationMs.coerceAtLeast(0L)
             }
+            if (durationMs in 1L..999L) return null
+
+            val buildSpectrum = durationMs <= 0L || durationMs <= SEQUENTIAL_SPECTRUM_LIMIT_MS
+            var sampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                format.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
+            } else 44100
+            var channelCount = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 8)
+            } else 2
+            var isFloatPcm = false
+
+            var loudness = LoudnessMeter(sampleRate, channelCount.coerceAtMost(2))
+            var silence = SilenceBoundsDetector(sampleRate)
+            var spectrumBuilder = if (buildSpectrum) SpectrumBuilder(sampleRate) else null
 
             extractor.selectTrack(audioTrackIndex)
             codec = MediaCodec.createDecoderByType(mime)
             codec.configure(format, null, null, 0)
             codec.start()
 
-            // Mid window (~40% through) for representative loudness RMS
-            val midSeekUs = if (durationUs > 6_000_000L) (durationUs * 2L) / 5L else 0L
-            val midRms = decodeWindowRms(extractor, codec, midSeekUs, windowDurationUs = 1_500_000L)
+            val info = MediaCodec.BufferInfo()
+            var inputDone = false
+            var outputDone = false
+            var anySamples = false
+            var tryAgainLoops = 0
 
-            // Tail window (final 2 seconds) for dead-silence detection
-            val tailRms = if (durationUs > 4_000_000L) {
-                decodeWindowRms(extractor, codec, durationUs - 2_000_000L, windowDurationUs = 2_000_000L)
-            } else {
-                midRms
+            while (!outputDone) {
+                if (isCancelled()) return null
+                if (!inputDone) {
+                    val inIdx = codec.dequeueInputBuffer(5_000L)
+                    if (inIdx >= 0) {
+                        val inBuf = codec.getInputBuffer(inIdx)
+                        if (inBuf != null) {
+                            val sampleSize = extractor.readSampleData(inBuf, 0)
+                            if (sampleSize < 0) {
+                                codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                inputDone = true
+                            } else {
+                                val pts = extractor.sampleTime.coerceAtLeast(0L)
+                                codec.queueInputBuffer(inIdx, 0, sampleSize, pts, 0)
+                                extractor.advance()
+                            }
+                        }
+                    }
+                }
+
+                val outIdx = codec.dequeueOutputBuffer(info, 5_000L)
+                when {
+                    outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        val outFmt = codec.outputFormat
+                        val newSr = if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                            outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
+                        } else sampleRate
+                        val newCh = if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                            outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 8)
+                        } else channelCount
+                        val newFloat = outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
+                            outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING) == android.media.AudioFormat.ENCODING_PCM_FLOAT
+                        if (!anySamples && (newSr != sampleRate || newCh != channelCount)) {
+                            sampleRate = newSr
+                            channelCount = newCh
+                            loudness = LoudnessMeter(sampleRate, channelCount.coerceAtMost(2))
+                            silence = SilenceBoundsDetector(sampleRate)
+                            spectrumBuilder = if (buildSpectrum) SpectrumBuilder(sampleRate) else null
+                        }
+                        isFloatPcm = newFloat
+                    }
+                    outIdx >= 0 -> {
+                        tryAgainLoops = 0
+                        val outBuf = codec.getOutputBuffer(outIdx)
+                        if (outBuf != null && info.size > 0) {
+                            outBuf.position(info.offset)
+                            outBuf.limit(info.offset + info.size)
+                            outBuf.order(ByteOrder.LITTLE_ENDIAN)
+                            val ch = channelCount.coerceAtLeast(1)
+                            if (isFloatPcm) {
+                                val fb = outBuf.asFloatBuffer()
+                                val frames = fb.remaining() / ch
+                                if (frames > 0) anySamples = true
+                                for (f in 0 until frames) {
+                                    val base = f * ch
+                                    val l = fb.get(base).coerceIn(-1.5f, 1.5f)
+                                    val r = if (ch >= 2) fb.get(base + 1).coerceIn(-1.5f, 1.5f) else l
+                                    val mono = if (ch == 1) l else {
+                                        var sum = 0f
+                                        for (c in 0 until ch) sum += fb.get(base + c)
+                                        sum / ch
+                                    }
+                                    loudness.pushFrame(l, r)
+                                    silence.pushMono(mono)
+                                    spectrumBuilder?.push(mono)
+                                }
+                            } else {
+                                val sb = outBuf.asShortBuffer()
+                                val frames = sb.remaining() / ch
+                                if (frames > 0) anySamples = true
+                                val invScale = 1f / 32768f
+                                for (f in 0 until frames) {
+                                    val base = f * ch
+                                    val l = sb.get(base) * invScale
+                                    val r = if (ch >= 2) sb.get(base + 1) * invScale else l
+                                    val mono = if (ch == 1) l else if (ch == 2) (l + r) * 0.5f else {
+                                        var sum = 0f
+                                        for (c in 0 until ch) sum += sb.get(base + c) * invScale
+                                        sum / ch
+                                    }
+                                    loudness.pushFrame(l, r)
+                                    silence.pushMono(mono)
+                                    spectrumBuilder?.push(mono)
+                                }
+                            }
+                        }
+                        codec.releaseOutputBuffer(outIdx, false)
+                        if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                            outputDone = true
+                        }
+                    }
+                    outIdx == MediaCodec.INFO_TRY_AGAIN_LATER && inputDone -> {
+                        tryAgainLoops++
+                        if (tryAgainLoops > 40) outputDone = true
+                    }
+                }
             }
 
-            if (midRms == null) null
-            else DecodedWindowStats(
-                rmsLevel = midRms,
-                tailIsQuiet = (tailRms ?: midRms) <= SILENCE_RMS_THRESHOLD
+            if (!anySamples) return null
+            val peakLinear = loudness.samplePeakLinear
+            SinglePassDecodeData(
+                integratedLufs = loudness.computeIntegratedLufs(),
+                samplePeakLinear = peakLinear,
+                silenceBounds = silence.build(),
+                spectrum = if (peakLinear < 0.0001f) null else spectrumBuilder?.build()
             )
         } catch (_: Exception) {
             null
@@ -382,66 +590,6 @@ object AudioContextIntelligence {
             runCatching { codec?.release() }
             runCatching { extractor.release() }
         }
-    }
-
-    private fun decodeWindowRms(
-        extractor: MediaExtractor,
-        codec: MediaCodec,
-        seekUs: Long,
-        windowDurationUs: Long
-    ): Float? {
-        extractor.seekTo(seekUs.coerceAtLeast(0L), MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-        codec.flush()
-        val info = MediaCodec.BufferInfo()
-        var inputDone = false
-        var outputDone = false
-        var sumSq = 0.0
-        var totalSamples = 0L
-        var loops = 0
-        val endUs = seekUs + windowDurationUs
-
-        while (!outputDone && loops < 120) {
-            loops++
-            if (!inputDone) {
-                val inIdx = codec.dequeueInputBuffer(5_000L)
-                if (inIdx >= 0) {
-                    val inBuf = codec.getInputBuffer(inIdx) ?: continue
-                    val sampleSize = extractor.readSampleData(inBuf, 0)
-                    if (sampleSize < 0 || extractor.sampleTime > endUs + 500_000L) {
-                        codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                        inputDone = true
-                    } else {
-                        val pts = extractor.sampleTime.coerceAtLeast(0L)
-                        codec.queueInputBuffer(inIdx, 0, sampleSize, pts, 0)
-                        extractor.advance()
-                    }
-                }
-            }
-            val outIdx = codec.dequeueOutputBuffer(info, 5_000L)
-            if (outIdx >= 0) {
-                val outBuf = codec.getOutputBuffer(outIdx)
-                if (outBuf != null && info.size >= 2) {
-                    outBuf.position(info.offset)
-                    outBuf.limit(info.offset + info.size)
-                    val shortBuf = outBuf.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-                    val count = shortBuf.remaining()
-                    var i = 0
-                    while (i < count) {
-                        val s = shortBuf.get(i).toDouble() / 32768.0
-                        sumSq += s * s
-                        totalSamples++
-                        i += 2
-                    }
-                }
-                codec.releaseOutputBuffer(outIdx, false)
-                if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0 || info.presentationTimeUs >= endUs) {
-                    outputDone = true
-                }
-            } else if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER && inputDone) {
-                outputDone = true
-            }
-        }
-        return if (totalSamples > 0L) sqrt(sumSq / totalSamples).toFloat().coerceIn(0f, 1f) else null
     }
 
     /**

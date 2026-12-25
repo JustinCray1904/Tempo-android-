@@ -40,11 +40,21 @@ data class AudioAnalysisEntry(
     val tailIsQuiet: Boolean = false,
     val bpm: Int? = null,
     val camelotKey: String? = null,
+    val integratedLufs: Float? = null,
+    val samplePeakLinear: Float = 0f,
+    val replayGainDb: Float? = null,
+    val leadingSilenceMs: Long = 0L,
+    val trailingSilenceMs: Long = 0L,
+    val hasSoundInFirst250Ms: Boolean = true,
+    val hasSoundInLast250Ms: Boolean = true,
+    val explicitGaplessTag: Boolean = false,
+    val hasSpectrum: Boolean = false,
+    val spectrumKey: String? = null,
     val analysisVersion: Int = ANALYSIS_VERSION,
     val analyzedAtMs: Long = System.currentTimeMillis()
 ) {
     companion object {
-        const val ANALYSIS_VERSION = 2
+        const val ANALYSIS_VERSION = 3
     }
 }
 

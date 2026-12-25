@@ -39,6 +39,7 @@ import com.example.data.model.EqualizerParams
 import com.example.data.model.RepeatMode
 import com.example.data.model.Track
 import com.example.data.model.VideoItem
+import com.example.intelligence.AudioContextIntelligence
 import com.example.intelligence.TempoIntelligenceStore
 import com.google.common.collect.ImmutableList
 import kotlinx.coroutines.CoroutineScope
@@ -197,13 +198,13 @@ class TempoPlaybackService : MediaSessionService() {
     }
 
     /** ExoPlayer volume strictly manages sleep fade + transient ducking (0..1); loudness boost runs pre-limiter in DSP. */
-    private fun effectiveVolume(track: Track? = queueCoordinator.currentTrack): Float {
-        activeProcessor.setNormalizationGain(trackGainMultiplier(track))
+    private fun effectiveVolume(track: Track? = queueCoordinator.currentTrack, snapGain: Boolean = true): Float {
+        activeProcessor.setNormalizationGain(trackGainMultiplier(track), snap = snapGain)
         return (sleepGainMultiplier * duckGainMultiplier).coerceIn(0f, 1f)
     }
 
-    fun refreshActiveVolume() {
-        activeProcessor.setNormalizationGain(trackGainMultiplier())
+    fun refreshActiveVolume(snapGain: Boolean = false) {
+        activeProcessor.setNormalizationGain(trackGainMultiplier(), snap = snapGain)
         if (!isCrossfading) {
             activePlayer.volume = (sleepGainMultiplier * duckGainMultiplier).coerceIn(0f, 1f)
         }
@@ -227,6 +228,29 @@ class TempoPlaybackService : MediaSessionService() {
 
     private fun bumpPlayToken() {
         playInstanceToken++
+        prioritizeCurrentAndNextAnalysis()
+    }
+
+    private fun prioritizeCurrentAndNextAnalysis() {
+        if (currentVideo != null) return
+        val currentUri = queueCoordinator.currentTrack?.uri
+        val nextIdx = queueCoordinator.resolveNaturalEndIndex(sleepEndOfTrack = false)
+        val nextUri = nextIdx?.let { queueCoordinator.activeQueue.getOrNull(it)?.uri }
+        intelligenceStore.prioritizeTracks(currentUri, nextUri)
+    }
+
+    private fun isContinuousGaplessPair(outgoing: Track?, incoming: Track?): Boolean {
+        if (crossfadeSeconds <= 0) return true
+        if (outgoing == null || incoming == null) return false
+        return AudioContextIntelligence.isContinuousGaplessPair(
+            crossfadeSeconds = crossfadeSeconds,
+            outgoing = outgoing,
+            incoming = incoming,
+            shuffleEnabled = queueCoordinator.shuffleEnabled,
+            outgoingAnalysis = intelligenceStore.analysisForUri(outgoing.uri),
+            incomingAnalysis = intelligenceStore.analysisForUri(incoming.uri),
+            areAdjacentInQueue = true
+        )
     }
 
     private val deckAListener = createPlayerListener(isDeckA = true)
@@ -349,6 +373,12 @@ class TempoPlaybackService : MediaSessionService() {
         }
         PlaybackEngineBridge.onTrackTransition = { fromUri, toUri ->
             intelligenceStore.recordTransition(fromUri, toUri)
+        }
+        intelligenceStore.onAnalysisUpdated = { uri, _ ->
+            if (currentVideo == null && queueCoordinator.currentTrack?.uri == uri) {
+                // Smoothly ramp gain mid-song when background single-pass analysis finishes
+                activeProcessor.setNormalizationGain(trackGainMultiplier(queueCoordinator.currentTrack), snap = false)
+            }
         }
     }
 
@@ -1096,24 +1126,32 @@ class TempoPlaybackService : MediaSessionService() {
     }
 
     private fun loadSingleTrackOnActiveDeck(index: Int, autoPlay: Boolean) {
+        val prevTrack = queueCoordinator.currentTrack
         val track = queueCoordinator.jumpTo(index) ?: return
         pausedAtEndBySleepTimer = false
         bumpPlayToken()
         val player = activePlayer
-        player.setMediaItem(track.toMediaItem())
+        val continuous = isContinuousGaplessPair(prevTrack, track)
+        val incomingAnalysis = intelligenceStore.analysisForUri(track.uri)
+        val startOffsetMs = if (!continuous && crossfadeSeconds > 0 && incomingAnalysis != null && track.durationMs > 4_000L) {
+            incomingAnalysis.leadingSilenceMs.coerceIn(0L, (track.durationMs - 2_000L).coerceAtLeast(0L))
+        } else {
+            0L
+        }
+        player.setMediaItem(track.toMediaItem(), startOffsetMs)
         player.repeatMode = if (crossfadeSeconds > 0) {
             if (queueCoordinator.repeatMode == RepeatMode.ONE) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         } else {
             queueCoordinator.repeatMode.toPlayerRepeatMode()
         }
         player.pauseAtEndOfMediaItems = sleepEndOfTrack && currentVideo == null
-        player.volume = effectiveVolume(track)
+        player.volume = effectiveVolume(track, snapGain = true)
         player.prepare()
         player.playWhenReady = autoPlay && requestAudioFocusForPlayback()
         applyAudioModToDecks()
-        saveCurrentMusicPositionAsync(track.uri, 0L)
-        PlaybackEngineBridge.updatePosition(0L)
-        syncPlaybackSnapshot(posMs = 0L)
+        saveCurrentMusicPositionAsync(track.uri, startOffsetMs)
+        PlaybackEngineBridge.updatePosition(startOffsetMs)
+        syncPlaybackSnapshot(posMs = startOffsetMs)
     }
 
     private fun handleNaturalTrackEnd() {
@@ -1145,28 +1183,39 @@ class TempoPlaybackService : MediaSessionService() {
                     }
                 }
 
-                // Arm live trailing-silence RMS detector inside final 20s when crossfade is eligible
+                // Arm live trailing-silence RMS detector ONLY inside final 5s when unanalyzed & not continuous
+                val outgoing = queueCoordinator.currentTrack
+                val nextIdxForCheck = queueCoordinator.resolveNaturalEndIndex(sleepEndOfTrack = sleepEndOfTrack)
+                val incomingForCheck = nextIdxForCheck?.let { queueCoordinator.activeQueue.getOrNull(it) }
+                val outgoingAnalysis = outgoing?.let { intelligenceStore.analysisForUri(it.uri) }
+                val isContinuous = isContinuousGaplessPair(outgoing, incomingForCheck)
+
                 val canMonitorTail = player.isPlaying &&
                     currentVideo == null &&
                     crossfadeSeconds > 0 &&
                     !isCrossfading &&
                     !sleepEndOfTrack &&
+                    !isContinuous &&
+                    outgoingAnalysis == null &&
                     queueCoordinator.size > 1 &&
                     queueCoordinator.repeatMode != RepeatMode.ONE &&
                     dur >= 4_000L &&
-                    (dur - pos) in 1L..20_000L
+                    (dur - pos) in 1L..5_000L
                 activeProcessor.setTailSilenceDetectionEnabled(canMonitorTail)
                 standbyProcessor.setTailSilenceDetectionEnabled(false)
 
-                // Trigger equal-power dual-deck crossfade when eligible
-                if (player.isPlaying && currentVideo == null) {
-                    val outgoing = queueCoordinator.currentTrack
+                // Trigger equal-power dual-deck crossfade when eligible and pair is not continuous/gapless
+                if (player.isPlaying && currentVideo == null && !isContinuous) {
                     val tailQuiet = if (PlaybackEngineBridge.smartCrossfadeEnabled && outgoing != null) {
-                        PlaybackEngineBridge.trackTailQuietProvider?.invoke(outgoing.uri) ?: false
+                        outgoingAnalysis?.tailIsQuiet ?: false
                     } else false
+                    val effectiveDur = if (crossfadeSeconds > 0 && outgoingAnalysis != null && dur > 4_000L) {
+                        val trimMs = outgoingAnalysis.trailingSilenceMs.coerceIn(0L, (dur - 2_000L).coerceAtLeast(0L))
+                        (dur - trimMs).coerceAtLeast(4_000L)
+                    } else dur
                     val xf = queueCoordinator.crossfadeTarget(
                         crossfadeSeconds = crossfadeSeconds,
-                        durationMs = dur,
+                        durationMs = effectiveDur,
                         positionMs = pos,
                         isCrossfading = isCrossfading,
                         sleepEndOfTrack = sleepEndOfTrack,
@@ -1186,9 +1235,13 @@ class TempoPlaybackService : MediaSessionService() {
         if (isDeckA != activeDeckIsA || currentVideo != null) return
         val player = activePlayer
         if (!player.isPlaying || isCrossfading) return
-        val dur = player.duration.coerceAtLeast(queueCoordinator.currentTrack?.durationMs ?: 0L)
+        val outgoing = queueCoordinator.currentTrack
+        val nextIdx = queueCoordinator.resolveNaturalEndIndex(sleepEndOfTrack = sleepEndOfTrack)
+        val incoming = nextIdx?.let { queueCoordinator.activeQueue.getOrNull(it) }
+        if (isContinuousGaplessPair(outgoing, incoming)) return
+        val dur = player.duration.coerceAtLeast(outgoing?.durationMs ?: 0L)
         val pos = player.currentPosition.coerceAtLeast(0L)
-        if (dur <= 0L || dur - pos > 20_500L) return
+        if (dur <= 0L || dur - pos > 5_500L) return
         val xf = queueCoordinator.resolveImmediateCrossfadeTarget(
             crossfadeSeconds = crossfadeSeconds,
             durationMs = dur,
@@ -1211,7 +1264,15 @@ class TempoPlaybackService : MediaSessionService() {
         crossfadeDurationMs = durationMs.coerceAtLeast(1L)
         crossfadeElapsedMs = 0L
 
-        incoming.setMediaItem(nextTrack.toMediaItem())
+        val incomingAnalysis = intelligenceStore.analysisForUri(nextTrack.uri)
+        val startOffsetMs = if (!isContinuousGaplessPair(outgoingTrack, nextTrack) &&
+            crossfadeSeconds > 0 && incomingAnalysis != null && nextTrack.durationMs > 4_000L
+        ) {
+            incomingAnalysis.leadingSilenceMs.coerceIn(0L, (nextTrack.durationMs - 2_000L).coerceAtLeast(0L))
+        } else {
+            0L
+        }
+        incoming.setMediaItem(nextTrack.toMediaItem(), startOffsetMs)
         standbyProcessor.setVideoBypass(false)
         standbyProcessor.updateParams(audioModParams)
         standbyProcessor.updateEqualizer(equalizerParams)
@@ -1222,8 +1283,8 @@ class TempoPlaybackService : MediaSessionService() {
 
         crossfadeJob?.cancel()
         crossfadeJob = serviceScope.launch {
-            activeProcessor.setNormalizationGain(trackGainMultiplier(outgoingTrack))
-            standbyProcessor.setNormalizationGain(trackGainMultiplier(nextTrack))
+            activeProcessor.setNormalizationGain(trackGainMultiplier(outgoingTrack), snap = false)
+            standbyProcessor.setNormalizationGain(trackGainMultiplier(nextTrack), snap = true)
             var lastTickMs = System.currentTimeMillis()
             while (true) {
                 val now = System.currentTimeMillis()

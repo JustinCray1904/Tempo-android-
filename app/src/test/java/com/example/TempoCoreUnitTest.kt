@@ -503,13 +503,13 @@ class TempoCoreUnitTest {
         val codec = com.example.intelligence.SmartStatsCodec
         val snap = com.example.intelligence.SmartStatsSnapshot(
             analysisByHash = mapOf(
-                "old" to com.example.intelligence.AudioAnalysisEntry(contentHash = "old", analysisVersion = 1),
-                "new" to com.example.intelligence.AudioAnalysisEntry(contentHash = "new", analysisVersion = 2, bpm = 128, camelotKey = "8A")
+                "old" to com.example.intelligence.AudioAnalysisEntry(contentHash = "old", analysisVersion = 2),
+                "new" to com.example.intelligence.AudioAnalysisEntry(contentHash = "new", analysisVersion = 3, bpm = 128, camelotKey = "8A")
             )
         )
         val decoded = codec.decode(codec.encode(snap))
-        assertFalse("Stale v1 entry must be discarded", decoded.analysisByHash.containsKey("old"))
-        assertTrue("Current v2 entry must be kept", decoded.analysisByHash.containsKey("new"))
+        assertFalse("Stale v2 entry must be discarded", decoded.analysisByHash.containsKey("old"))
+        assertTrue("Current v3 entry must be kept", decoded.analysisByHash.containsKey("new"))
     }
 
     @Test
