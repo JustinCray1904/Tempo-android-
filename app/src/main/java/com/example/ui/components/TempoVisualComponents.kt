@@ -41,11 +41,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -53,13 +58,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
+import com.example.intelligence.SpectrumData
+import com.example.playback.PlaybackEngineBridge
 import com.example.ui.motion.LocalMotionConfig
 import com.example.ui.theme.LocalTempoPalette
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -412,8 +424,11 @@ fun SunMoonSliderToggle(
 }
 
 /**
- * Circular cover artwork with a rich artwork-tinted shadow and a live radial bar
- * spectrum visualizer that smoothly disappears when paused.
+ * Circular cover artwork with a rich artwork-tinted shadow and a live 96-bar mirrored
+ * radial spectrum visualizer powered by [SpectrumVisualizerEngine].
+ *
+ * All per-frame updates run via [withFrameNanos] and are read exclusively in the draw /
+ * graphicsLayer phases so NowPlayingScreen never recomposes on visualizer ticks.
  * Intentionally does NOT rotate the cover image.
  */
 @Composable
@@ -421,11 +436,16 @@ fun TempoRadialArtworkVisualizer(
     artUri: String?,
     contentDescription: String,
     isPlaying: Boolean,
-    audioEnergy: Float,
     audioModEnabled: Boolean,
     isCrossfading: Boolean,
+    trackUri: String = "",
+    durationMs: Long = 0L,
+    positionMsFlow: StateFlow<Long>? = null,
+    audioEnergyFlow: StateFlow<Float>? = null,
     visualizerStrength: Float = 1.0f,
-    visualizerBands: FloatArray? = null,
+    visualizerBandsFlow: StateFlow<FloatArray>? = null,
+    spectrumProvider: ((String) -> SpectrumData?)? = PlaybackEngineBridge.spectrumProvider,
+    analysisCompletedFlow: StateFlow<Pair<String, Int>>? = PlaybackEngineBridge.analysisCompleted,
     artworkPrimary: Color = LocalTempoPalette.current.primary,
     artworkSecondary: Color = LocalTempoPalette.current.secondary,
     artworkShadow: Color = LocalTempoPalette.current.primary,
@@ -436,127 +456,224 @@ fun TempoRadialArtworkVisualizer(
 ) {
     val palette = LocalTempoPalette.current
     val motion = LocalMotionConfig.current
-
-    val vizVisibility by animateFloatAsState(
-        targetValue = if (isPlaying && motion.enableVisualizer) 1f else 0f,
-        animationSpec = tween(durationMillis = 180),
-        label = "radial_viz_visibility"
-    )
+    val density = LocalDensity.current
 
     val clampedStrength = visualizerStrength.coerceIn(0.2f, 2.0f)
-    val beatDrivenTarget = if (isPlaying) {
-        (0.08f + (audioEnergy * clampedStrength) * 1.1f).coerceIn(0.08f, 1.45f)
-    } else 0f
+    val vizEnabled = motion.enableVisualizer
+    val engine = remember { SpectrumVisualizerEngine() }
 
-    val smoothEnergy by animateFloatAsState(
-        targetValue = beatDrivenTarget,
-        animationSpec = tween(24),
-        label = "radial_energy"
-    )
+    // Load cached Phase 1 SpectrumData off the main thread for the active track
+    var loadedSpectrum by remember(trackUri) { mutableStateOf<SpectrumData?>(null) }
+    val latestSpectrumProvider by rememberUpdatedState(spectrumProvider)
+    LaunchedEffect(trackUri) {
+        engine.reset()
+        loadedSpectrum = if (trackUri.isNotBlank()) {
+            withContext(Dispatchers.IO) { latestSpectrumProvider?.invoke(trackUri) }
+        } else null
+    }
+    LaunchedEffect(trackUri, analysisCompletedFlow) {
+        val flow = analysisCompletedFlow ?: return@LaunchedEffect
+        if (trackUri.isBlank()) return@LaunchedEffect
+        flow.collect { (analyzedUri, _) ->
+            if (analyzedUri == trackUri) {
+                loadedSpectrum = withContext(Dispatchers.IO) { latestSpectrumProvider?.invoke(trackUri) }
+            }
+        }
+    }
 
-    val artBeatScale = if (isPlaying && motion.enableVisualizer) {
-        1f + (audioEnergy * clampedStrength * 0.036f).coerceIn(0f, 0.065f)
-    } else 0.94f
+    val latestSpectrum by rememberUpdatedState(loadedSpectrum)
+    val latestStrength by rememberUpdatedState(clampedStrength)
+    val latestDurationMs by rememberUpdatedState(durationMs)
+    val latestPlaying by rememberUpdatedState(isPlaying)
+    val latestPosFlow by rememberUpdatedState(positionMsFlow)
+    val latestBandsFlow by rememberUpdatedState(visualizerBandsFlow)
+    val latestEnergyFlow by rememberUpdatedState(audioEnergyFlow)
 
-    val artScale by animateFloatAsState(
-        targetValue = artBeatScale,
-        animationSpec = tween(32),
-        label = "radial_art_scale"
-    )
+    // Updated inside withFrameNanos; read ONLY inside Canvas draw / graphicsLayer lambdas
+    var frameTick by remember { mutableLongStateOf(0L) }
+    var showVizCanvas by remember { mutableStateOf(isPlaying && vizEnabled) }
+
+    LaunchedEffect(isPlaying, vizEnabled, trackUri) {
+        if (!vizEnabled) {
+            engine.reset()
+            showVizCanvas = false
+            frameTick++
+            return@LaunchedEffect
+        }
+        if (!isPlaying && !engine.hasActiveEnergy) {
+            showVizCanvas = false
+            frameTick++
+            return@LaunchedEffect
+        }
+        showVizCanvas = true
+
+        var lastNano = 0L
+        var lastObservedPosMs = -1L
+        var anchorNano = 0L
+        while (true) {
+            val keepRunning = withFrameNanos { nowNano ->
+                val dt = if (lastNano == 0L) 1.0 / 60.0 else (nowNano - lastNano) / 1_000_000_000.0
+                lastNano = nowNano
+
+                val posFlow = latestPosFlow
+                val reportedPosMs = posFlow?.value ?: 0L
+                if (anchorNano == 0L || reportedPosMs != lastObservedPosMs) {
+                    lastObservedPosMs = reportedPosMs
+                    anchorNano = nowNano
+                }
+                val playingNow = latestPlaying
+                val elapsedSec = if (playingNow) {
+                    ((nowNano - anchorNano).coerceAtLeast(0L) / 1_000_000_000.0).coerceAtMost(0.5)
+                } else 0.0
+                val positionSeconds = (reportedPosMs.coerceAtLeast(0L) / 1000.0) + elapsedSec
+                val durationSeconds = latestDurationMs.coerceAtLeast(0L) / 1000.0
+
+                engine.step(
+                    dtSeconds = dt,
+                    isPlaying = playingNow,
+                    positionSeconds = positionSeconds,
+                    durationSeconds = durationSeconds,
+                    spectrum = latestSpectrum,
+                    liveFftBands = latestBandsFlow?.value,
+                    strength = latestStrength
+                )
+                frameTick++
+                playingNow || engine.hasActiveEnergy
+            }
+            if (!keepRunning) {
+                showVizCanvas = false
+                break
+            }
+        }
+    }
 
     val primaryBarColor = if (isCrossfading) palette.secondary else artworkPrimary
     val highlightBarColor = if (isCrossfading) palette.primaryHighlight else artworkSecondary
 
-    val barCount = 64
+    // Pre-allocated color tables & stroke objects per tint/density (zero per-frame allocations)
+    val coreColors = remember(primaryBarColor, highlightBarColor) {
+        Array(SpectrumVisualizerEngine.HALF + 1) { d ->
+            androidx.compose.ui.graphics.lerp(
+                primaryBarColor,
+                highlightBarColor,
+                d.toFloat() / SpectrumVisualizerEngine.HALF.toFloat()
+            )
+        }
+    }
+    val glowColors = remember(coreColors) {
+        Array(SpectrumVisualizerEngine.HALF + 1) { d ->
+            coreColors[d].copy(alpha = 0.18f)
+        }
+    }
+    val stillRingColor = remember(primaryBarColor) {
+        primaryBarColor.copy(alpha = 0.28f)
+    }
+    val stillRingStroke = remember(density) {
+        Stroke(width = with(density) { 1.2.dp.toPx() })
+    }
+    val barCoreStrokePx = remember(density) { with(density) { 3.2.dp.toPx() } }
+    val barGlowStrokePx = remember(density) { with(density) { 6.8.dp.toPx() } }
+    val minBarLenPx = remember(density) { with(density) { 3.5.dp.toPx() } }
+    val barGapPx = remember(density) { with(density) { 9.dp.toPx() } }
+    val outerPadPx = remember(density) { with(density) { 4.dp.toPx() } }
+    val bassExpandPx = remember(density) { with(density) { 4.dp.toPx() } }
+    val ringOffsetPx = remember(density) { with(density) { 3.5.dp.toPx() } }
 
     Box(
         modifier = modifier.aspectRatio(1f),
         contentAlignment = Alignment.Center
     ) {
-        if (vizVisibility > 0.01f) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val center = Offset(size.width / 2f, size.height / 2f)
+        if (showVizCanvas) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val ambientBrush = Brush.radialGradient(
+                            colors = listOf(primaryBarColor, Color.Transparent),
+                            center = Offset(size.width / 2f, size.height / 2f),
+                            radius = size.minDimension * 0.50f
+                        )
+                        onDrawBehind {
+                            if (motion.enableAmbientMesh) {
+                                val tick = frameTick
+                                if (tick >= 0L) {
+                                    val live = engine.live.toFloat()
+                                    val energy = if (latestSpectrum != null) {
+                                        engine.pulse.toFloat()
+                                    } else {
+                                        (latestEnergyFlow?.value ?: engine.pulse.toFloat())
+                                    }
+                                    val alpha = ((0.24f * energy * latestStrength) + if (audioModEnabled) 0.12f else 0f)
+                                        .coerceIn(0f, 0.54f) * live
+                                    if (alpha > 0.005f) {
+                                        drawCircle(
+                                            brush = ambientBrush,
+                                            radius = size.minDimension * 0.50f,
+                                            center = Offset(size.width / 2f, size.height / 2f),
+                                            alpha = alpha
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+            ) {
+                val tick = frameTick
+                if (tick < 0L) return@Canvas
+
+                val live = engine.live
+                val liveF = live.toFloat()
+                if (liveF <= 0.01f) return@Canvas
+
+                val cx = size.width / 2f
+                val cy = size.height / 2f
                 val minSide = size.minDimension
                 val discRadius = minSide * 0.34f
-                val baseBarStart = discRadius + 10.dp.toPx()
-                val maxBarLen = ((minSide / 2f) - baseBarStart - 4.dp.toPx()).coerceAtLeast(10.dp.toPx())
+                val baseBarStart = discRadius + barGapPx
+                val maxBarLen = ((minSide / 2f) - baseBarStart - outerPadPx).coerceAtLeast(minBarLenPx + 6f)
+                val growSpan = (maxBarLen - minBarLenPx).coerceAtLeast(0f)
 
-                if (motion.enableAmbientMesh) {
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                primaryBarColor.copy(
-                                    alpha = ((0.28f * smoothEnergy) + if (audioModEnabled) 0.12f else 0f).coerceIn(0f, 0.58f) * vizVisibility
-                                ),
-                                Color.Transparent
-                            ),
-                            center = center,
-                            radius = minSide * 0.50f
-                        ),
-                        radius = minSide * 0.50f,
-                        center = center
-                    )
-                }
+                val bass = engine.bass
+                val r0 = baseBarStart + (bass * live * bassExpandPx).toFloat()
+                val strengthNow = latestStrength.toDouble()
+                val cosTable = engine.cosTable
+                val sinTable = engine.sinTable
+                val mirrorIndex = engine.mirrorIndex
 
-                // 64 bold rounded radial bars sampling live DSP FFT bands directly without extra UI damping
-                val strokeW = 4.2.dp.toPx()
-                val glowStrokeW = 7.0.dp.toPx()
-                val bands = visualizerBands
-                val bandCount = bands?.size ?: 0
-                fun rawBarFor(idx: Int): Float {
-                    if (!isPlaying || bands == null || bandCount <= 0) return 0f
-                    val circleFrac = idx.toFloat() / barCount.toFloat()
-                    val symFrac = if (circleFrac <= 0.5f) circleFrac * 2f else (1f - circleFrac) * 2f
-                    val activeSpan = (bandCount - 2).coerceAtLeast(1).toFloat()
-                    val pos = 1f + symFrac * activeSpan
-                    val i0 = pos.toInt().coerceIn(0, bandCount - 1)
-                    val i1 = (i0 + 1).coerceIn(0, bandCount - 1)
-                    val frac = pos - pos.toInt()
-                    val mainBand = bands[i0] * (1f - frac) + bands[i1] * frac
-                    val harmonicIdx = ((bandCount * 0.38f).toInt() + (idx % (bandCount / 2).coerceAtLeast(1))).coerceIn(0, bandCount - 1)
-                    val blended = mainBand * 0.78f + bands[harmonicIdx] * 0.22f
-                    return if (blended > 0.001f) {
-                        Math.pow((blended * 1.18f * clampedStrength).toDouble(), 0.78).toFloat().coerceIn(0f, 1.32f)
-                    } else 0f
-                }
+                // 96 mirrored radial bars (48 per side, bass bottom PI/2, treble top -PI/2)
+                for (i in 0 until SpectrumVisualizerEngine.BAR_COUNT) {
+                    val d = mirrorIndex[i]
+                    val cosA = cosTable[i]
+                    val sinA = sinTable[i]
+                    val mag = (engine.smoothedAt(d) * strengthNow * live).coerceIn(0.0, 1.0)
+                    val len = (minBarLenPx + growSpan * mag.toFloat()).coerceIn(0f, maxBarLen)
 
-                for (i in 0 until barCount) {
-                    val angleRad = (i.toFloat() / barCount) * (2f * PI).toFloat() - (PI / 2f).toFloat()
-                    val cosA = cos(angleRad)
-                    val sinA = sin(angleRad)
-
-                    val prevNeighbor = rawBarFor((i - 1 + barCount) % barCount)
-                    val curVal = rawBarFor(i)
-                    val nextNeighbor = rawBarFor((i + 1) % barCount)
-                    val bandMag = (prevNeighbor * 0.16f + curVal * 0.68f + nextNeighbor * 0.16f)
-                        .coerceIn(0f, 1.32f)
-
-                    val restingBase = if (isPlaying) 0.15f else 0f
-                    val len = (maxBarLen * (restingBase + bandMag * 0.85f) * vizVisibility)
-                        .coerceIn(0f, maxBarLen.coerceAtLeast(6.dp.toPx()))
-                    if (len < 1f) continue
-
-                    val start = Offset(center.x + cosA * baseBarStart, center.y + sinA * baseBarStart)
-                    val end = Offset(center.x + cosA * (baseBarStart + len), center.y + sinA * (baseBarStart + len))
-
-                    val ratio = (len / maxBarLen.coerceAtLeast(1f)).coerceIn(0f, 1f)
-                    val barColor = androidx.compose.ui.graphics.lerp(primaryBarColor, highlightBarColor, ratio)
+                    val start = Offset(cx + cosA * r0, cy + sinA * r0)
+                    val end = Offset(cx + cosA * (r0 + len), cy + sinA * (r0 + len))
 
                     drawLine(
-                        color = barColor.copy(alpha = (0.14f + 0.18f * ratio) * vizVisibility),
+                        color = glowColors[d].copy(alpha = 0.18f * liveF),
                         start = start,
                         end = end,
-                        strokeWidth = glowStrokeW,
+                        strokeWidth = barGlowStrokePx,
                         cap = StrokeCap.Round
                     )
                     drawLine(
-                        color = barColor.copy(alpha = (0.72f + 0.28f * ratio) * vizVisibility),
+                        color = coreColors[d].copy(alpha = liveF),
                         start = start,
                         end = end,
-                        strokeWidth = strokeW,
+                        strokeWidth = barCoreStrokePx,
                         cap = StrokeCap.Round
                     )
                 }
+
+                // Subtle static ring framing the cover (matches PC CircleVisualizer.DrawBars)
+                drawCircle(
+                    color = stillRingColor.copy(alpha = 0.28f * liveF),
+                    radius = discRadius + ringOffsetPx,
+                    center = Offset(cx, cy),
+                    style = stillRingStroke
+                )
             }
         }
 
@@ -564,8 +681,12 @@ fun TempoRadialArtworkVisualizer(
             modifier = Modifier
                 .fillMaxSize(0.84f)
                 .graphicsLayer {
-                    scaleX = artScale
-                    scaleY = artScale
+                    val s = if (vizEnabled) {
+                        val tick = frameTick
+                        if (tick >= 0L) engine.coverScale else 1f
+                    } else 1f
+                    scaleX = s
+                    scaleY = s
                 }
         ) {
             val center = Offset(size.width / 2f, size.height / 2f + 6.dp.toPx())
@@ -588,8 +709,12 @@ fun TempoRadialArtworkVisualizer(
             modifier = Modifier
                 .fillMaxSize(0.68f)
                 .graphicsLayer {
-                    scaleX = artScale
-                    scaleY = artScale
+                    val s = if (vizEnabled) {
+                        val tick = frameTick
+                        if (tick >= 0L) engine.coverScale else 1f
+                    } else 1f
+                    scaleX = s
+                    scaleY = s
                 }
                 .shadow(
                     elevation = if (isPlaying) 28.dp else 18.dp,

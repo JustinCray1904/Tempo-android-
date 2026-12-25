@@ -7,6 +7,7 @@ import com.example.data.model.EqualizerParams
 import com.example.data.model.RepeatMode
 import com.example.data.model.Track
 import com.example.data.model.VideoItem
+import com.example.intelligence.SpectrumData
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -287,6 +288,16 @@ object PlaybackEngineBridge {
 
     @Volatile
     var trackTailQuietProvider: ((String) -> Boolean)? = null
+
+    @Volatile
+    var spectrumProvider: ((String) -> SpectrumData?)? = null
+
+    private val _analysisCompleted = MutableStateFlow("" to 0)
+    val analysisCompleted: StateFlow<Pair<String, Int>> = _analysisCompleted.asStateFlow()
+
+    fun notifyTrackAnalyzed(uri: String) {
+        _analysisCompleted.value = uri to (_analysisCompleted.value.second + 1)
+    }
 
     @Volatile
     var onTrackListenOutcome: ((trackUri: String, listenedMs: Long, durationMs: Long, isManualSkip: Boolean) -> Unit)? = null

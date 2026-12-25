@@ -496,11 +496,7 @@ fun NowPlayingScreen(
     val motion = LocalMotionConfig.current
     val haptics = LocalHapticFeedback.current
     val positionMs by positionMsFlow.collectAsStateWithLifecycle()
-    val audioEnergy by audioEnergyFlow.collectAsStateWithLifecycle()
     val crossfadeProgress by crossfadeProgressFlow.collectAsStateWithLifecycle()
-    val visualizerBands = if (visualizerBandsFlow != null && playback.isPlaying && motion.enableVisualizer) {
-        visualizerBandsFlow.collectAsStateWithLifecycle().value
-    } else null
     var overflowMenuOpen by remember { mutableStateOf(false) }
 
     var artPalette by androidx.compose.runtime.remember(track.id) {
@@ -962,11 +958,14 @@ fun NowPlayingScreen(
                         artUri = track.albumArtUri,
                         contentDescription = "${track.title} cover art",
                         isPlaying = playback.isPlaying,
-                        audioEnergy = audioEnergy,
                         audioModEnabled = audioModEnabled,
                         isCrossfading = playback.isCrossfading,
+                        trackUri = track.uri,
+                        durationMs = playback.durationMs.coerceAtLeast(track.durationMs),
+                        positionMsFlow = positionMsFlow,
+                        audioEnergyFlow = audioEnergyFlow,
                         visualizerStrength = visualizerStrength,
-                        visualizerBands = visualizerBands,
+                        visualizerBandsFlow = visualizerBandsFlow,
                         artworkPrimary = smoothArtPrimary,
                         artworkSecondary = smoothArtSecondary,
                         artworkShadow = smoothArtShadow,

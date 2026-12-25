@@ -374,7 +374,11 @@ class TempoPlaybackService : MediaSessionService() {
         PlaybackEngineBridge.onTrackTransition = { fromUri, toUri ->
             intelligenceStore.recordTransition(fromUri, toUri)
         }
+        PlaybackEngineBridge.spectrumProvider = { uri ->
+            intelligenceStore.loadSpectrumForUri(uri)
+        }
         intelligenceStore.onAnalysisUpdated = { uri, _ ->
+            PlaybackEngineBridge.notifyTrackAnalyzed(uri)
             if (currentVideo == null && queueCoordinator.currentTrack?.uri == uri) {
                 // Smoothly ramp gain mid-song when background single-pass analysis finishes
                 activeProcessor.setNormalizationGain(trackGainMultiplier(queueCoordinator.currentTrack), snap = false)
