@@ -63,6 +63,8 @@ data class AppPreferences(
     val hasSeenSplash: Boolean = false,
     val hasSeenMissingCoverPrompt: Boolean = false,
     val hasSeenMissingLyricsPrompt: Boolean = false,
+    val youtubeCoverFallbackEnabled: Boolean = false,
+    val hasSeenYoutubeFallbackPrompt: Boolean = false,
     val favoriteVideoIds: Set<String> = emptySet(),
     // Persisted Scroll Positions
     val songsScrollIndex: Int = 0,
@@ -129,6 +131,8 @@ class PreferencesRepository(private val context: Context) {
         val HAS_SEEN_SPLASH = booleanPreferencesKey("has_seen_splash")
         val SEEN_MISSING_COVER_PROMPT = booleanPreferencesKey("seen_missing_cover_prompt")
         val SEEN_MISSING_LYRICS_PROMPT = booleanPreferencesKey("seen_missing_lyrics_prompt")
+        val YOUTUBE_COVER_FALLBACK = booleanPreferencesKey("youtube_cover_fallback")
+        val SEEN_YOUTUBE_FALLBACK_PROMPT = booleanPreferencesKey("seen_youtube_fallback_prompt")
         val FAVORITE_VIDEO_IDS = stringSetPreferencesKey("favorite_video_ids")
 
         val SONGS_SCROLL_INDEX = intPreferencesKey("songs_scroll_index")
@@ -197,6 +201,8 @@ class PreferencesRepository(private val context: Context) {
             hasSeenSplash = prefs[Keys.HAS_SEEN_SPLASH] ?: false,
             hasSeenMissingCoverPrompt = prefs[Keys.SEEN_MISSING_COVER_PROMPT] ?: false,
             hasSeenMissingLyricsPrompt = prefs[Keys.SEEN_MISSING_LYRICS_PROMPT] ?: false,
+            youtubeCoverFallbackEnabled = prefs[Keys.YOUTUBE_COVER_FALLBACK] ?: false,
+            hasSeenYoutubeFallbackPrompt = prefs[Keys.SEEN_YOUTUBE_FALLBACK_PROMPT] ?: false,
             favoriteVideoIds = prefs[Keys.FAVORITE_VIDEO_IDS] ?: emptySet(),
             songsScrollIndex = (prefs[Keys.SONGS_SCROLL_INDEX] ?: 0).coerceAtLeast(0),
             songsScrollOffset = (prefs[Keys.SONGS_SCROLL_OFFSET] ?: 0).coerceAtLeast(0),
@@ -360,6 +366,14 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setHasSeenMissingLyricsPrompt(seen: Boolean) {
         context.tempoDataStore.edit { it[Keys.SEEN_MISSING_LYRICS_PROMPT] = seen }
+    }
+
+    suspend fun setYoutubeCoverFallbackEnabled(enabled: Boolean) {
+        context.tempoDataStore.edit { it[Keys.YOUTUBE_COVER_FALLBACK] = enabled }
+    }
+
+    suspend fun setHasSeenYoutubeFallbackPrompt(seen: Boolean) {
+        context.tempoDataStore.edit { it[Keys.SEEN_YOUTUBE_FALLBACK_PROMPT] = seen }
     }
 
     suspend fun toggleFavoriteVideo(videoId: String): Boolean {

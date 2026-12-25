@@ -18,5 +18,7 @@ data class TrackLyrics(
     val artist: String,
     val isSynced: Boolean,
     val lines: List<LyricLine>,
-    val source: LyricsSource
+    val source: LyricsSource,
+    /** True when matched lyric duration differs from the track duration by more than 6 seconds. */
+    val isApproximate: Boolean = false
 )

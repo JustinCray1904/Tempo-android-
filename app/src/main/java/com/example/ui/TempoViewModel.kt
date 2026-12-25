@@ -182,6 +182,12 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     private val _isCoverFetching = MutableStateFlow(false)
     val isCoverFetching: StateFlow<Boolean> = _isCoverFetching.asStateFlow()
 
+    private val _skippedEmbeddedHashes = MutableStateFlow<Set<String>>(emptySet())
+    val skippedEmbeddedHashes: StateFlow<Set<String>> = _skippedEmbeddedHashes.asStateFlow()
+
+    private val _showYoutubeFallbackDialog = MutableStateFlow(false)
+    val showYoutubeFallbackDialog: StateFlow<Boolean> = _showYoutubeFallbackDialog.asStateFlow()
+
     private val _showLyricsView = MutableStateFlow(false)
     val showLyricsView: StateFlow<Boolean> = _showLyricsView.asStateFlow()
 
@@ -619,6 +625,9 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun initSmartIntelligence() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _skippedEmbeddedHashes.value = coverArtFetcher.getAllSkippedEmbeddedHashes()
+        }
         viewModelScope.launch {
             preferences.collect { p ->
                 PlaybackEngineBridge.loudnessNormalizationEnabled = p.loudnessNormalizationEnabled
@@ -880,6 +889,9 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                 is LyricsFetchResult.Offline -> {
                     emitToast(result.message)
                 }
+                is LyricsFetchResult.RateLimited -> {
+                    emitToast(result.message)
+                }
                 is LyricsFetchResult.NotFound -> {
                     if (allowNetwork || forceRefresh) {
                         _currentLyrics.value = null
@@ -921,8 +933,16 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isCoverFetching.value = true
             val hash = hashForTrack(track)
+            val ytEnabled = repository.preferencesRepository.current().youtubeCoverFallbackEnabled
             // Never delete existing cached .tempo cover before a replacement downloads cleanly
-            when (val res = coverArtFetcher.fetchAndCacheCover(track, hash)) {
+            when (
+                val res = coverArtFetcher.fetchAndCacheCover(
+                    track = track,
+                    contentHash = hash,
+                    youtubeFallbackEnabled = ytEnabled,
+                    forceRefresh = forceRefresh
+                )
+            ) {
                 is CoverArtFetchResult.Success -> {
                     val nextRev = (_artworkRevisions.value[hash] ?: 0) + 1
                     _artworkRevisions.value = _artworkRevisions.value + (hash to nextRev)
@@ -947,6 +967,32 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             _isCoverFetching.value = false
+        }
+    }
+
+    /** "This cover is wrong": rejects current URL (including YouTube), removes cached cover, and skips embedded art. */
+    fun rejectCurrentCover() {
+        val track = playback.value.currentTrack ?: return
+        viewModelScope.launch {
+            val hash = hashForTrack(track)
+            coverArtFetcher.rejectCover(hash)
+            _skippedEmbeddedHashes.value = _skippedEmbeddedHashes.value + hash
+            val nextRev = (_artworkRevisions.value[hash] ?: 0) + 1
+            _artworkRevisions.value = _artworkRevisions.value + (hash to nextRev)
+            ArtworkColorExtractor.evict("cover_${hash}")
+            ArtworkColorExtractor.evict("cover_${hash}_r${nextRev - 1}")
+            ArtworkColorExtractor.evict("tempo_cover_${track.id}_r${nextRev - 1}")
+            ArtworkColorExtractor.evict("tempo_cover_${track.id}_r$nextRev")
+            if (!track.albumArtUri.isNullOrBlank()) {
+                ArtworkColorExtractor.evict(track.albumArtUri)
+            }
+            withContext(Dispatchers.IO) {
+                runCatching { Coil.imageLoader(context).memoryCache?.clear() }
+            }
+            if (playback.value.currentTrack?.uri == track.uri) {
+                _currentCoverBytes.value = null
+            }
+            emitToast("Cover marked as wrong. Tap Look again to search for another.")
         }
     }
 
@@ -993,6 +1039,30 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
 
     fun markSeenMissingLyricsPrompt() {
         viewModelScope.launch { repository.preferencesRepository.setHasSeenMissingLyricsPrompt(true) }
+    }
+
+    /**
+     * Toggles opt-in YouTube cover fallback. Turning it ON clears all remembered "no cover"
+     * markers (without starting any search) and shows the one-time notice if not yet shown.
+     */
+    fun setYoutubeCoverFallback(enabled: Boolean) {
+        viewModelScope.launch {
+            val current = repository.preferencesRepository.current()
+            repository.preferencesRepository.setYoutubeCoverFallbackEnabled(enabled)
+            if (enabled) {
+                coverArtFetcher.clearAllNoCoverMarkers()
+                if (!current.hasSeenYoutubeFallbackPrompt) {
+                    _showYoutubeFallbackDialog.value = true
+                }
+            }
+        }
+    }
+
+    fun dismissYoutubeFallbackPrompt() {
+        _showYoutubeFallbackDialog.value = false
+        viewModelScope.launch {
+            repository.preferencesRepository.setHasSeenYoutubeFallbackPrompt(true)
+        }
     }
 
     fun toggleFavoriteVideo(videoId: String) {

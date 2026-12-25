@@ -473,9 +473,11 @@ fun NowPlayingScreen(
     coverArtBytes: ByteArray? = null,
     artworkRevision: Int = 0,
     isCoverFetching: Boolean = false,
+    skipEmbeddedArt: Boolean = false,
     hasSeenMissingCoverPrompt: Boolean = true,
     onFindCoverArt: () -> Unit = {},
     onRefetchCoverArt: () -> Unit = {},
+    onRejectCoverArt: () -> Unit = {},
     onClearCoverArt: () -> Unit = {},
     onDismissMissingCoverPrompt: () -> Unit = {},
     lyrics: com.example.data.lyrics.TrackLyrics? = null,
@@ -506,7 +508,8 @@ fun NowPlayingScreen(
             com.example.ui.theme.ArtworkColorExtractor.fallback(palette.primary, palette.secondary)
         )
     }
-    androidx.compose.runtime.LaunchedEffect(track.albumArtUri, coverArtBytes, artworkRevision, palette.primary, palette.secondary) {
+    val effectiveEmbeddedArtUri = if (skipEmbeddedArt) null else track.albumArtUri
+    androidx.compose.runtime.LaunchedEffect(effectiveEmbeddedArtUri, coverArtBytes, artworkRevision, palette.primary, palette.secondary) {
         artPalette = if (coverArtBytes != null && coverArtBytes.isNotEmpty()) {
             com.example.ui.theme.ArtworkColorExtractor.extractFromBytes(
                 cacheKey = "tempo_cover_${track.id}_r$artworkRevision",
@@ -514,10 +517,10 @@ fun NowPlayingScreen(
                 fallbackPrimary = palette.primary,
                 fallbackSecondary = palette.secondary
             )
-        } else if (!track.albumArtUri.isNullOrBlank()) {
+        } else if (!effectiveEmbeddedArtUri.isNullOrBlank()) {
             com.example.ui.theme.ArtworkColorExtractor.extract(
                 context = context,
-                artUri = track.albumArtUri,
+                artUri = effectiveEmbeddedArtUri,
                 fallbackPrimary = palette.primary,
                 fallbackSecondary = palette.secondary
             )
@@ -805,13 +808,25 @@ fun NowPlayingScreen(
                             border = if (palette.isLiquidGlass) BorderStroke(1.dp, palette.cardBorderBrush()) else null
                         ) {
                             DropdownMenuItem(
-                                text = { Text("Refetch cover art", color = palette.inkPrimary) },
+                                text = { Text(androidx.compose.ui.res.stringResource(com.example.R.string.action_cover_look_again), color = palette.inkPrimary) },
                                 leadingIcon = { Icon(Icons.Rounded.Image, null, tint = smoothArtPrimary) },
                                 onClick = {
                                     overflowMenuOpen = false
                                     onRefetchCoverArt()
-                                }
+                                },
+                                modifier = Modifier.testTag("cover_look_again_menu_item")
                             )
+                            if (coverArtBytes != null || !effectiveEmbeddedArtUri.isNullOrBlank()) {
+                                DropdownMenuItem(
+                                    text = { Text(androidx.compose.ui.res.stringResource(com.example.R.string.action_cover_is_wrong), color = palette.inkPrimary) },
+                                    leadingIcon = { Icon(Icons.Rounded.Close, null, tint = palette.error) },
+                                    onClick = {
+                                        overflowMenuOpen = false
+                                        onRejectCoverArt()
+                                    },
+                                    modifier = Modifier.testTag("cover_wrong_menu_item")
+                                )
+                            }
                             if (coverArtBytes != null) {
                                 DropdownMenuItem(
                                     text = { Text("Clear fetched cover", color = palette.inkPrimary) },
@@ -974,7 +989,7 @@ fun NowPlayingScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     TempoRadialArtworkVisualizer(
-                        artUri = track.albumArtUri,
+                        artUri = effectiveEmbeddedArtUri,
                         contentDescription = "${track.title} cover art",
                         isPlaying = playback.isPlaying,
                         audioModEnabled = audioModEnabled,

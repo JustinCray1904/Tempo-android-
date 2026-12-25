@@ -2,4 +2,10 @@
     <string name="app_name">Tempo</string>
     <string name="playback_channel_name">Tempo Playback</string>
     <string name="playback_channel_description">Media controls for music and video playback</string>
+    <string name="youtube_fallback_title">Use YouTube as a cover fallback</string>
+    <string name="youtube_fallback_subtitle">Only after embedded art, Deezer, iTunes, and MusicBrainz find nothing</string>
+    <string name="youtube_fallback_dialog_message">YouTube fallback is on. If no other source has a cover, Tempo will search YouTube when you ask it to look, sending the song\'s title and artist. Thumbnails can sometimes be wrong. You can turn this off in Settings.</string>
+    <string name="action_ok">OK</string>
+    <string name="action_cover_look_again">Look again</string>
+    <string name="action_cover_is_wrong">This cover is wrong</string>
 </resources>

@@ -358,8 +358,10 @@ private fun LyricsControlsHeader(
             else -> Icons.Rounded.Search
         }
         val badgeText = when {
+            lyrics?.isSynced == true && lyrics.isApproximate -> "Synced Lyrics • Approx timing"
             lyrics?.isSynced == true -> "Synced Lyrics"
             lyrics?.source == LyricsSource.CACHED_OFFLINE -> "Offline Lyrics"
+            lyrics != null && lyrics.isApproximate -> "Plain Lyrics • Approx"
             lyrics != null -> "Plain Lyrics"
             isLoading -> "Searching..."
             else -> "Lyrics"

@@ -243,6 +243,8 @@ private fun TempoApp(
     val artworkRevisions by viewModel.artworkRevisions.collectAsStateWithLifecycle()
     val pendingDeleteVideoConsent by viewModel.pendingDeleteVideoConsent.collectAsStateWithLifecycle()
     val isCoverFetching by viewModel.isCoverFetching.collectAsStateWithLifecycle()
+    val skippedEmbeddedHashes by viewModel.skippedEmbeddedHashes.collectAsStateWithLifecycle()
+    val showYoutubeFallbackDialog by viewModel.showYoutubeFallbackDialog.collectAsStateWithLifecycle()
     val showLyricsView by viewModel.showLyricsView.collectAsStateWithLifecycle()
     val showLyricsSearchDialog by viewModel.showLyricsSearchDialog.collectAsStateWithLifecycle()
     val audioSortOrder by viewModel.audioSortOrder.collectAsStateWithLifecycle()
@@ -849,6 +851,7 @@ private fun TempoApp(
                                     onClearCache = viewModel::clearCache,
                                     onClearFetchedLyrics = viewModel::clearAllFetchedLyrics,
                                     onClearFetchedCovers = viewModel::clearAllFetchedCovers,
+                                    onSetYoutubeCoverFallback = viewModel::setYoutubeCoverFallback,
                                     onReplayTutorial = viewModel::replayTutorial,
                                     onSetLoudnessNormalization = viewModel::setLoudnessNormalization,
                                     onSetContextAwareAudioMod = viewModel::setContextAwareAudioMod,
@@ -1009,9 +1012,11 @@ private fun TempoApp(
                         coverArtBytes = currentCoverBytes,
                         artworkRevision = currentArtworkRevision,
                         isCoverFetching = isCoverFetching,
+                        skipEmbeddedArt = skippedEmbeddedHashes.contains(viewModel.hashForTrack(track)),
                         hasSeenMissingCoverPrompt = prefs.hasSeenMissingCoverPrompt,
                         onFindCoverArt = { viewModel.fetchCoverArtForCurrentTrack(forceRefresh = false) },
                         onRefetchCoverArt = { viewModel.fetchCoverArtForCurrentTrack(forceRefresh = true) },
+                        onRejectCoverArt = viewModel::rejectCurrentCover,
                         onClearCoverArt = viewModel::clearCoverArtForCurrentTrack,
                         onDismissMissingCoverPrompt = viewModel::markSeenMissingCoverPrompt,
                         lyrics = currentLyrics,
@@ -1263,6 +1268,31 @@ private fun TempoApp(
                     dismissButton = {
                         TextButton(onClick = viewModel::cancelOverwriteSaveCustomMod) {
                             Text("Cancel", color = palette.inkSecondary)
+                        }
+                    }
+                )
+            }
+
+            // One-time YouTube cover fallback disclosure
+            if (showYoutubeFallbackDialog) {
+                AlertDialog(
+                    onDismissRequest = viewModel::dismissYoutubeFallbackPrompt,
+                    containerColor = palette.sheetSurface,
+                    text = {
+                        Text(
+                            text = androidx.compose.ui.res.stringResource(com.example.R.string.youtube_fallback_dialog_message),
+                            color = palette.inkSecondary
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = viewModel::dismissYoutubeFallbackPrompt,
+                            modifier = Modifier.testTag("youtube_fallback_dialog_ok_button")
+                        ) {
+                            Text(
+                                text = androidx.compose.ui.res.stringResource(com.example.R.string.action_ok),
+                                color = palette.primary
+                            )
                         }
                     }
                 )

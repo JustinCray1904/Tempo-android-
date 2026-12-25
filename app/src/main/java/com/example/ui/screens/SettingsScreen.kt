@@ -128,6 +128,7 @@ fun SettingsScreen(
     onClearCache: () -> Unit,
     onClearFetchedLyrics: () -> Unit = {},
     onClearFetchedCovers: () -> Unit = {},
+    onSetYoutubeCoverFallback: (Boolean) -> Unit = {},
     onReplayTutorial: () -> Unit,
     onSetLoudnessNormalization: (Boolean) -> Unit,
     onSetContextAwareAudioMod: (Boolean) -> Unit,
@@ -761,6 +762,17 @@ fun SettingsScreen(
                         valueColor = palette.inkMuted,
                         onClick = onClearFetchedLyrics,
                         testTag = "settings_clear_lyrics_row"
+                    )
+                    SettingsDivider()
+                    SettingsToggleRow(
+                        icon = Icons.Rounded.Image,
+                        iconTint = if (prefs.youtubeCoverFallbackEnabled) palette.secondary else palette.inkSecondary,
+                        title = androidx.compose.ui.res.stringResource(com.example.R.string.youtube_fallback_title),
+                        subtitle = androidx.compose.ui.res.stringResource(com.example.R.string.youtube_fallback_subtitle),
+                        checked = prefs.youtubeCoverFallbackEnabled,
+                        accentColor = palette.secondary,
+                        onCheckedChange = onSetYoutubeCoverFallback,
+                        testTag = "settings_youtube_fallback_switch"
                     )
                     SettingsDivider()
                     SimpleValueActionRow(
