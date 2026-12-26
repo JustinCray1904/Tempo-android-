@@ -1,0 +1,7 @@
+Replace Tempo's app icon with the files in icon/res. Don't redraw or resize them.
+1. Copy icon/res/mipmap-* and icon/res/values into app/src/main/res, replacing existing launcher files. Delete any old launcher .webp with the same name.
+2. Delete drawable/ic_launcher_foreground.xml, ic_launcher_background.xml and ic_launcher_monochrome.xml after checking nothing else uses them.
+3. Keep android:icon and android:roundIcon in the manifest as they are. Keep the notification icons.
+4. If the app shows its logo in-app or on the splash screen, use the new mark there too.
+5. Build, install, and confirm there are no duplicate resource errors.
+play-store-512.png is for store listings only.

@@ -3,7 +3,6 @@ package com.example.ui.screens
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -16,7 +15,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,7 +39,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.LibraryMusic
@@ -61,18 +59,19 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.colorResource
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.data.model.TempoAccentColor
 import com.example.data.model.TempoThemeMode
 import com.example.ui.components.TempoAppBackdrop
@@ -106,15 +105,6 @@ fun TempoSplashScreen(
             repeatMode = RepeatMode.Reverse
         ),
         label = "ring_pulse"
-    )
-    val barPhase by pulseTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = (Math.PI * 2).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(1200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "bar_phase"
     )
 
     LaunchedEffect(Unit) {
@@ -162,38 +152,31 @@ fun TempoSplashScreen(
                         )
                 )
 
-                // Frosted glass emblem tile
+                // Brand emblem using the finished launcher mark
                 Box(
                     modifier = Modifier
-                        .size(92.dp)
+                        .size(96.dp)
                         .graphicsLayer {
                             scaleX = logoScale.value
                             scaleY = logoScale.value
                             alpha = logoAlpha.value
                         }
-                        .clip(RoundedCornerShape(28.dp))
-                        .background(palette.cardSurfaceBrush(accentTint = palette.primary))
-                        .border(1.5.dp, palette.cardBorderBrush(palette.primary), RoundedCornerShape(28.dp)),
+                        .clip(RoundedCornerShape(26.dp))
+                        .background(colorResource(R.color.ic_launcher_background))
+                        .border(1.dp, palette.cardBorderBrush(palette.primary), RoundedCornerShape(26.dp)),
                     contentAlignment = Alignment.Center
                 ) {
-                    // Animated 5-bar waveform icon inside the emblem
-                    Canvas(modifier = Modifier.size(44.dp)) {
-                        val barCount = 5
-                        val gap = size.width * 0.08f
-                        val barW = (size.width - gap * (barCount - 1)) / barCount
-                        val baseHeights = floatArrayOf(0.36f, 0.72f, 0.96f, 0.64f, 0.42f)
-                        for (i in 0 until barCount) {
-                            val mod = if (motion.performanceModeEnabled) 1f
-                            else (0.76f + 0.24f * kotlin.math.sin(barPhase + i * 0.95f))
-                            val h = (size.height * baseHeights[i] * mod).coerceIn(size.height * 0.2f, size.height)
-                            drawRoundRect(
-                                brush = Brush.verticalGradient(listOf(palette.primaryHighlight, palette.primary)),
-                                topLeft = Offset(i * (barW + gap), (size.height - h) / 2f),
-                                size = Size(barW, h),
-                                cornerRadius = CornerRadius(barW / 2f, barW / 2f)
-                            )
-                        }
-                    }
+                    Image(
+                        painter = painterResource(R.mipmap.ic_launcher_foreground),
+                        contentDescription = "Tempo logo",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = 1.42f
+                                scaleY = 1.42f
+                            }
+                    )
                 }
             }
 
@@ -300,13 +283,26 @@ fun TempoOnboardingScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        tint = palette.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(colorResource(R.color.ic_launcher_background)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            painter = painterResource(R.mipmap.ic_launcher_foreground),
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    scaleX = 1.42f
+                                    scaleY = 1.42f
+                                }
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
                     Text(
                         text = "Tempo",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
