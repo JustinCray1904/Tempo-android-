@@ -33,34 +33,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AspectRatio
-import androidx.compose.material.icons.rounded.BrightnessMedium
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ClosedCaption
-import androidx.compose.material.icons.rounded.FileOpen
-import androidx.compose.material.icons.rounded.Forward10
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.LockOpen
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PictureInPictureAlt
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.RadioButtonChecked
-import androidx.compose.material.icons.rounded.RadioButtonUnchecked
-import androidx.compose.material.icons.rounded.Repeat
-import androidx.compose.material.icons.rounded.RepeatOne
-import androidx.compose.material.icons.rounded.Replay10
-import androidx.compose.material.icons.rounded.ScreenRotation
-import androidx.compose.material.icons.rounded.SkipNext
-import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material.icons.rounded.Subtitles
-import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -88,6 +66,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import com.example.R
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -417,7 +397,7 @@ fun VideoPlayerScreen(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Icon(Icons.Rounded.VolumeUp, "Volume", tint = accent, modifier = Modifier.size(24.dp))
+                        Icon(painterResource(R.drawable.ic_ui_volume_up), "Volume", tint = accent, modifier = Modifier.size(24.dp))
                         Spacer(Modifier.height(6.dp))
                         Text("$volumePercent%", style = MaterialTheme.typography.labelLarge, color = cinemaInk)
                         Spacer(Modifier.height(6.dp))
@@ -442,7 +422,7 @@ fun VideoPlayerScreen(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Icon(Icons.Rounded.BrightnessMedium, "Brightness", tint = accent, modifier = Modifier.size(24.dp))
+                        Icon(painterResource(R.drawable.ic_ui_brightness_medium), "Brightness", tint = accent, modifier = Modifier.size(24.dp))
                         Spacer(Modifier.height(6.dp))
                         Text("${(brightnessLevel * 100).roundToInt()}%", style = MaterialTheme.typography.labelLarge, color = cinemaInk)
                         Spacer(Modifier.height(6.dp))
@@ -501,7 +481,7 @@ fun VideoPlayerScreen(
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Rounded.Lock, null, tint = accent, modifier = Modifier.size(20.dp))
+                                Icon(painterResource(R.drawable.ic_ui_lock_filled), null, tint = accent, modifier = Modifier.size(20.dp))
                                 Spacer(Modifier.width(8.dp))
                                 Text("Screen Locked • Tap to unlock", style = MaterialTheme.typography.labelLarge, color = cinemaInk)
                             }
@@ -537,7 +517,7 @@ fun VideoPlayerScreen(
                                 },
                                 modifier = Modifier.testTag("video_minimize_button")
                             ) {
-                                Icon(Icons.Rounded.KeyboardArrowDown, "Minimize to mini player", tint = cinemaInk, modifier = Modifier.size(30.dp))
+                                Icon(painterResource(R.drawable.ic_ui_keyboard_arrow_down), "Minimize to mini player", tint = cinemaInk, modifier = Modifier.size(30.dp))
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
@@ -557,14 +537,17 @@ fun VideoPlayerScreen(
                                 onClick = onEnterPip,
                                 modifier = Modifier.testTag("video_pip_button")
                             ) {
-                                Icon(Icons.Rounded.PictureInPictureAlt, "Picture-in-Picture", tint = cinemaInk)
+                                Icon(painterResource(R.drawable.ic_ui_picture_in_picture_alt), "Picture-in-Picture", tint = cinemaInk)
                             }
                             IconButton(
                                 onClick = { showTracksSheet = true },
                                 modifier = Modifier.testTag("video_tracks_button")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Subtitles,
+                                    painter = painterResource(
+                                        if (snapshot.subtitleTracks.any { it.isSelected }) R.drawable.ic_ui_subtitles_filled
+                                        else R.drawable.ic_ui_subtitles
+                                    ),
                                     contentDescription = "Audio and subtitles",
                                     tint = if (snapshot.subtitleTracks.any { it.isSelected }) accent else cinemaInk
                                 )
@@ -576,7 +559,7 @@ fun VideoPlayerScreen(
                                 },
                                 modifier = Modifier.testTag("video_close_button")
                             ) {
-                                Icon(Icons.Rounded.Close, "Stop and close video", tint = cinemaInk)
+                                Icon(painterResource(R.drawable.ic_ui_close), "Stop and close video", tint = cinemaInk)
                             }
                         }
 
@@ -592,7 +575,7 @@ fun VideoPlayerScreen(
                                 modifier = Modifier.size(48.dp).testTag("video_prev_button")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.SkipPrevious,
+                                    painter = painterResource(R.drawable.ic_ui_skip_previous),
                                     contentDescription = "Previous video",
                                     tint = if (hasPrevious) cinemaInk else cinemaInk.copy(alpha = 0.35f),
                                     modifier = Modifier.size(30.dp)
@@ -602,26 +585,26 @@ fun VideoPlayerScreen(
                                 onClick = { onSeekRelative(-10_000L) },
                                 modifier = Modifier.size(52.dp)
                             ) {
-                                Icon(Icons.Rounded.Replay10, "Back 10 seconds", tint = cinemaInk, modifier = Modifier.size(32.dp))
+                                Icon(painterResource(R.drawable.ic_ui_replay_10), "Back 10 seconds", tint = cinemaInk, modifier = Modifier.size(32.dp))
                             }
                             val glassPlayButton = palette.isLiquidGlass
                             Surface(
                                 shape = CircleShape,
-                                color = if (glassPlayButton) Color.White.copy(alpha = 0.14f) else accent,
+                                color = if (glassPlayButton) Color(0xFF0E1117).copy(alpha = 0.64f) else accent,
                                 border = if (glassPlayButton) {
                                     BorderStroke(
                                         width = 1.5.dp,
                                         brush = Brush.linearGradient(
                                             colors = listOf(
                                                 Color.White.copy(alpha = 0.72f),
-                                                Color.White.copy(alpha = 0.14f),
+                                                Color.White.copy(alpha = 0.16f),
                                                 Color.Transparent,
                                                 Color.White.copy(alpha = 0.48f)
                                             )
                                         )
                                     )
                                 } else null,
-                                shadowElevation = if (glassPlayButton) 12.dp else 0.dp,
+                                shadowElevation = 0.dp,
                                 modifier = Modifier
                                     .size(68.dp)
                                     .clip(CircleShape)
@@ -635,9 +618,9 @@ fun VideoPlayerScreen(
                                             .background(
                                                 Brush.verticalGradient(
                                                     colors = listOf(
-                                                        Color.White.copy(alpha = 0.22f),
-                                                        Color.White.copy(alpha = 0.04f),
-                                                        Color.White.copy(alpha = 0.10f)
+                                                        Color.White.copy(alpha = 0.16f),
+                                                        Color.Transparent,
+                                                        Color.Black.copy(alpha = 0.22f)
                                                     )
                                                 )
                                             )
@@ -645,7 +628,7 @@ fun VideoPlayerScreen(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
-                                        imageVector = if (snapshot.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        painter = painterResource(if (snapshot.isPlaying) R.drawable.ic_ui_pause else R.drawable.ic_ui_play_arrow),
                                         contentDescription = if (snapshot.isPlaying) "Pause" else "Play",
                                         tint = if (glassPlayButton) Color.White else palette.onSecondary,
                                         modifier = Modifier.size(38.dp)
@@ -656,7 +639,7 @@ fun VideoPlayerScreen(
                                 onClick = { onSeekRelative(10_000L) },
                                 modifier = Modifier.size(52.dp)
                             ) {
-                                Icon(Icons.Rounded.Forward10, "Forward 10 seconds", tint = cinemaInk, modifier = Modifier.size(32.dp))
+                                Icon(painterResource(R.drawable.ic_ui_forward_10), "Forward 10 seconds", tint = cinemaInk, modifier = Modifier.size(32.dp))
                             }
                             IconButton(
                                 onClick = onNextVideo,
@@ -664,7 +647,7 @@ fun VideoPlayerScreen(
                                 modifier = Modifier.size(48.dp).testTag("video_next_button")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.SkipNext,
+                                    painter = painterResource(R.drawable.ic_ui_skip_next),
                                     contentDescription = "Next video",
                                     tint = if (hasNext) cinemaInk else cinemaInk.copy(alpha = 0.35f),
                                     modifier = Modifier.size(30.dp)
@@ -677,7 +660,8 @@ fun VideoPlayerScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .align(Alignment.BottomCenter)
-                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             TempoLiquidScrubber(
                                 positionMs = positionMs,
@@ -703,13 +687,13 @@ fun VideoPlayerScreen(
                                 color = dockContainerColor,
                                 border = dockBorder,
                                 modifier = Modifier
-                                    .fillMaxWidth()
+                                    .wrapContentWidth()
                                     .testTag("video_bottom_control_bar")
                             ) {
                                 Box(
                                     modifier = if (palette.isLiquidGlass) {
                                         Modifier
-                                            .fillMaxWidth()
+                                            .wrapContentWidth()
                                             .background(
                                                 Brush.verticalGradient(
                                                     colors = listOf(
@@ -719,12 +703,12 @@ fun VideoPlayerScreen(
                                                 )
                                             )
                                     } else {
-                                        Modifier.fillMaxWidth()
+                                        Modifier.wrapContentWidth()
                                     }
                                 ) {
                                     Row(
                                         modifier = Modifier
-                                            .fillMaxWidth()
+                                            .wrapContentWidth()
                                             .horizontalScroll(rememberScrollState())
                                             .padding(horizontal = 8.dp, vertical = 4.dp),
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -734,7 +718,7 @@ fun VideoPlayerScreen(
                                             onClick = { isLocked = true },
                                             modifier = Modifier.testTag("video_lock_button")
                                         ) {
-                                            Icon(Icons.Rounded.LockOpen, "Lock controls", tint = cinemaInk)
+                                            Icon(painterResource(R.drawable.ic_ui_lock_open), "Lock controls", tint = cinemaInk)
                                         }
                                         Surface(
                                             onClick = {
@@ -749,7 +733,7 @@ fun VideoPlayerScreen(
                                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Icon(Icons.Rounded.AspectRatio, null, tint = accent, modifier = Modifier.size(16.dp))
+                                                Icon(painterResource(R.drawable.ic_ui_aspect_ratio), null, tint = accent, modifier = Modifier.size(16.dp))
                                                 Spacer(Modifier.width(5.dp))
                                                 Text(aspectMode.label, style = MonoBadgeStyle, color = cinemaInk)
                                             }
@@ -765,7 +749,7 @@ fun VideoPlayerScreen(
                                             }
                                         ) {
                                             Icon(
-                                                Icons.Rounded.ScreenRotation,
+                                                painter = painterResource(if (landscape) R.drawable.ic_ui_screen_rotation_filled else R.drawable.ic_ui_screen_rotation),
                                                 contentDescription = "Rotate screen",
                                                 tint = if (landscape) accent else cinemaInk
                                             )
@@ -775,7 +759,7 @@ fun VideoPlayerScreen(
                                             modifier = Modifier.testTag("video_loop_button")
                                         ) {
                                             Icon(
-                                                imageVector = if (snapshot.repeatOne) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                                                painter = painterResource(if (snapshot.repeatOne) R.drawable.ic_ui_repeat_one_filled else R.drawable.ic_ui_repeat),
                                                 contentDescription = "Loop video",
                                                 tint = if (snapshot.repeatOne) accent else cinemaInk
                                             )
@@ -795,7 +779,7 @@ fun VideoPlayerScreen(
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 Icon(
-                                                    imageVector = Icons.Rounded.ClosedCaption,
+                                                    painter = painterResource(if (subtitleActive) R.drawable.ic_ui_closed_caption_filled else R.drawable.ic_ui_closed_caption),
                                                     contentDescription = "Subtitles",
                                                     tint = if (subtitleActive) accent else cinemaInk,
                                                     modifier = Modifier.size(17.dp)
@@ -975,7 +959,7 @@ private fun VideoTracksSelectorSheet(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.FileOpen,
+                                painter = painterResource(R.drawable.ic_ui_file_open),
                                 contentDescription = "Load external subtitle file",
                                 tint = palette.secondary,
                                 modifier = Modifier.size(20.dp)
@@ -1023,7 +1007,7 @@ private fun TrackOptionRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
-            imageVector = if (selected) Icons.Rounded.RadioButtonChecked else Icons.Rounded.RadioButtonUnchecked,
+            painter = painterResource(if (selected) R.drawable.ic_ui_radio_button_checked_filled else R.drawable.ic_ui_radio_button_unchecked),
             contentDescription = null,
             tint = if (selected) accent else palette.inkMuted,
             modifier = Modifier.size(20.dp)

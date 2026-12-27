@@ -23,12 +23,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Equalizer
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -67,9 +61,11 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.data.model.EqualizerParams
 import com.example.data.model.EqualizerPresets
 import com.example.ui.theme.LocalTempoPalette
@@ -156,7 +152,7 @@ fun SearchableMultiPickerSheet(
                     onClick = onDismiss,
                     modifier = Modifier.testTag("picker_close_button")
                 ) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = palette.inkSecondary)
+                    Icon(painterResource(R.drawable.ic_ui_close), contentDescription = "Close", tint = palette.inkSecondary)
                 }
             }
 
@@ -166,11 +162,11 @@ fun SearchableMultiPickerSheet(
                 value = query,
                 onValueChange = { query = it },
                 placeholder = { Text(searchPlaceholder, color = palette.inkMuted) },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = palette.primary) },
+                leadingIcon = { Icon(painterResource(R.drawable.ic_ui_search), contentDescription = null, tint = palette.primary) },
                 trailingIcon = {
                     if (query.isNotEmpty()) {
                         IconButton(onClick = { query = "" }) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Clear search", tint = palette.inkMuted)
+                            Icon(painterResource(R.drawable.ic_ui_close), contentDescription = "Clear search", tint = palette.inkMuted)
                         }
                     }
                 },
@@ -278,7 +274,7 @@ fun SearchableMultiPickerSheet(
                             Spacer(Modifier.width(4.dp))
                             if (item.alreadyAdded) {
                                 Icon(
-                                    Icons.Rounded.Check,
+                                    painterResource(R.drawable.ic_ui_check),
                                     contentDescription = "Already added",
                                     tint = palette.inkMuted,
                                     modifier = Modifier.padding(horizontal = 10.dp).size(20.dp)
@@ -364,7 +360,11 @@ fun EqualizerSheet(
                         .background(accent.copy(alpha = 0.16f)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Rounded.Equalizer, contentDescription = null, tint = accent)
+                    Icon(
+                        painterResource(if (equalizer.enabled) R.drawable.ic_ui_equalizer_filled else R.drawable.ic_ui_equalizer),
+                        contentDescription = null,
+                        tint = accent
+                    )
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -381,7 +381,7 @@ fun EqualizerSheet(
                     },
                     modifier = Modifier.testTag("eq_reset_button")
                 ) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "Reset flat", tint = palette.inkSecondary)
+                    Icon(painterResource(R.drawable.ic_ui_refresh), contentDescription = "Reset flat", tint = palette.inkSecondary)
                 }
                 Switch(
                     checked = equalizer.enabled,

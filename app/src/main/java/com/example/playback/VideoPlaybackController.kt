@@ -96,10 +96,14 @@ class VideoPlaybackController(
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (isPlaying) startPositionTicker()
             syncSnapshot()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_BUFFERING) {
+                startPositionTicker()
+            }
             if (playbackState == Player.STATE_ENDED && _state.value.repeatOne) {
                 player?.seekTo(0L)
                 player?.play()
@@ -179,6 +183,7 @@ class VideoPlaybackController(
         } else {
             if (p.playbackState == Player.STATE_ENDED) p.seekTo(0L)
             p.play()
+            startPositionTicker()
         }
         syncSnapshot()
     }
@@ -334,23 +339,30 @@ class VideoPlaybackController(
         _state.update { it.copy(errorMessage = null) }
     }
 
+    internal val isPositionTickerActiveForTesting: Boolean
+        get() = positionTickerJob?.isActive == true
+
     private fun startPositionTicker() {
-        positionTickerJob?.cancel()
+        if (positionTickerJob?.isActive == true) return
         positionTickerJob = scope.launch {
             while (true) {
                 val p = player
                 if (p == null || _state.value.activeVideo == null) break
                 val pos = p.currentPosition.coerceAtLeast(0L)
                 _positionMs.value = pos
-                if (p.isPlaying) {
+                val playing = p.isPlaying
+                val buffering = p.playbackState == Player.STATE_BUFFERING
+                if (!playing && !buffering) break
+                if (playing) {
                     val now = System.currentTimeMillis()
                     if (now - lastSavedAtMs >= 5_000L) {
                         lastSavedAtMs = now
                         _state.value.activeVideo?.let { onSavePosition(it.id, pos) }
                     }
                 }
-                delay(if (p.isPlaying) 180L else 400L)
+                delay(if (playing) 180L else 300L)
             }
+            positionTickerJob = null
         }
     }
 

@@ -37,8 +37,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.MusicNote
+import androidx.annotation.DrawableRes
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -65,18 +64,19 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.compose.AsyncImagePainter
+import com.example.R
 import com.example.data.model.AudioModParams
 import com.example.data.model.formatDuration
 import com.example.ui.motion.LocalMotionConfig
@@ -99,10 +99,12 @@ import kotlin.math.sin
 fun TempoAppBackdrop(
     modifier: Modifier = Modifier,
     artworkPalette: com.example.ui.theme.ArtworkPalette? = null,
-    customBgBitmap: androidx.compose.ui.graphics.ImageBitmap? = null
+    customBgBitmap: androidx.compose.ui.graphics.ImageBitmap? = null,
+    isActive: Boolean = true
 ) {
     val palette = LocalTempoPalette.current
     val motion = LocalMotionConfig.current
+    val animActive = rememberIsLifecycleStarted() && isActive && motion.enableAmbientMesh
 
     // 1. User-selected custom background image takes precedence on whole-app background
     if (customBgBitmap != null) {
@@ -133,7 +135,13 @@ fun TempoAppBackdrop(
         return
     }
 
-    // 2. Non-Liquid-Glass themes: keep Dark mode true OLED pitch black (#000000)
+    // 2. Clean Light theme: strictly flat #FFFFFF with zero glass, blur, or ambient glow
+    if (palette.isCleanLight) {
+        Box(modifier = modifier.background(palette.background))
+        return
+    }
+
+    // 3. Non-Liquid-Glass themes: keep Dark mode true OLED pitch black (#000000)
     if (!palette.isLiquidGlass) {
         if (artworkPalette == null || artworkPalette.isMonochrome) {
             Box(modifier = modifier.background(palette.background))
@@ -182,7 +190,7 @@ fun TempoAppBackdrop(
     } ?: Color(0xFF7D6FB8)
     val baseBot = artworkPalette?.backdropBottom ?: Color(0xFF5A5294)
 
-    if (!motion.enableAmbientMesh) {
+    if (!animActive) {
         Canvas(
             modifier = modifier.background(Brush.verticalGradient(listOf(baseTop, baseMid, baseBot)))
         ) {
@@ -321,6 +329,7 @@ fun SlidingCapsuleControl(
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    pagePosition: Float? = null,
     accentColor: Color = LocalTempoPalette.current.primary,
     containerColor: Color = LocalTempoPalette.current.surface,
     activePillColor: Color = LocalTempoPalette.current.surfaceHigh,
@@ -341,17 +350,24 @@ fun SlidingCapsuleControl(
             .padding(4.dp)
     ) {
         val segmentWidth = maxWidth / count
-        val targetOffset = segmentWidth * selectedIndex.coerceIn(0, count - 1)
         val animatedOffset by animateDpAsState(
-            targetValue = targetOffset,
-            animationSpec = tween(durationMillis = 170, easing = FastOutSlowInEasing),
+            targetValue = segmentWidth * selectedIndex.coerceIn(0, count - 1),
+            animationSpec = tween(
+                durationMillis = motion.tabTransitionDurationMs,
+                easing = FastOutSlowInEasing
+            ),
             label = "capsule_offset"
         )
+        val effectiveOffset = if (pagePosition != null) {
+            segmentWidth * pagePosition.coerceIn(0f, (count - 1).toFloat())
+        } else {
+            animatedOffset
+        }
 
         // Sliding capsule pill
         Box(
             modifier = Modifier
-                .offset(x = animatedOffset)
+                .offset(x = effectiveOffset)
                 .width(segmentWidth)
                 .fillMaxHeight()
                 .clip(RoundedCornerShape(10.dp))
@@ -401,14 +417,16 @@ fun AmbientMeshBackdrop(
     isPlaying: Boolean,
     primaryGlow: Color = LocalTempoPalette.current.primary,
     secondaryGlow: Color = LocalTempoPalette.current.secondary,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isVisible: Boolean = true
 ) {
     val palette = LocalTempoPalette.current
     val motion = LocalMotionConfig.current
+    val animActive = rememberIsLifecycleStarted() && isVisible && motion.enableAmbientMesh
 
     val baseAlpha = if (palette.isLight) 0.24f else if (palette.isLiquidGlass) 0.34f else 0.32f
 
-    if (!motion.enableAmbientMesh) {
+    if (!animActive) {
         Canvas(modifier = modifier) {
             val w = size.width
             val h = size.height
@@ -550,10 +568,12 @@ fun AmbientMeshBackdrop(
 fun AnimatedEqualizerBars(
     isPlaying: Boolean,
     modifier: Modifier = Modifier,
-    color: Color = LocalTempoPalette.current.primary
+    color: Color = LocalTempoPalette.current.primary,
+    isVisible: Boolean = true
 ) {
     val motion = LocalMotionConfig.current
-    if (!isPlaying || !motion.enableSpringPhysics) {
+    val animActive = rememberIsLifecycleStarted() && isVisible && LocalTempoAnimationsActive.current
+    if (!isPlaying || !motion.enableSpringPhysics || !animActive) {
         Canvas(modifier = modifier.size(16.dp)) {
             val barW = size.width / 5f
             val heights = if (isPlaying) floatArrayOf(0.55f, 0.90f, 0.65f) else floatArrayOf(0.28f, 0.42f, 0.28f)
@@ -822,10 +842,12 @@ fun TempoVisualizerRibbon(
     accentColor: Color,
     modifier: Modifier = Modifier,
     ribbonHeight: Dp = 68.dp,
-    visualizerStrength: Float = 1.0f
+    visualizerStrength: Float = 1.0f,
+    isVisible: Boolean = true
 ) {
     val palette = LocalTempoPalette.current
     val motion = LocalMotionConfig.current
+    val animActive = rememberIsLifecycleStarted() && isVisible && motion.enableVisualizer && isPlaying
 
     if (!motion.enableVisualizer) {
         Box(
@@ -859,19 +881,24 @@ fun TempoVisualizerRibbon(
     }
 
     val speedFactor = params.speedRatio.coerceIn(0.5f, 2f)
-    val transition = rememberInfiniteTransition(label = "mod_viz")
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = (2600f / speedFactor).roundToInt().coerceIn(1100, 5200),
-                easing = LinearEasing
+    val phase = if (animActive) {
+        val transition = rememberInfiniteTransition(label = "mod_viz")
+        val animatedPhase by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(
+                    durationMillis = (2600f / speedFactor).roundToInt().coerceIn(1100, 5200),
+                    easing = LinearEasing
+                ),
+                repeatMode = RepeatMode.Restart
             ),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "viz_phase"
-    )
+            label = "viz_phase"
+        )
+        animatedPhase
+    } else {
+        0f
+    }
 
     val scaledEnergy = (audioEnergy * visualizerStrength.coerceIn(0.2f, 2.0f))
     val ampTarget = when {
@@ -973,6 +1000,8 @@ fun TempoArtwork(
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val palette = LocalTempoPalette.current
+    val motion = LocalMotionConfig.current
+    val crossfadeMs = motion.coverCrossfadeMs
     val effectiveUri = remember(artUri, trackHash) {
         when {
             !artUri.isNullOrBlank() -> artUri
@@ -981,7 +1010,7 @@ fun TempoArtwork(
         }
     }
     val hasBytes = artBytes != null && artBytes.isNotEmpty()
-    val model: Any? = remember(effectiveUri, artBytes, revision) {
+    val model: Any? = remember(effectiveUri, artBytes, revision, crossfadeMs) {
         val rawData: Any? = if (hasBytes) artBytes else effectiveUri
         if (rawData == null) {
             null
@@ -995,16 +1024,46 @@ fun TempoArtwork(
                         else -> null
                     }
                 )
-                .crossfade(false)
+                .apply {
+                    if (crossfadeMs > 0) crossfade(crossfadeMs) else crossfade(false)
+                }
                 .build()
         }
     }
     var showNotePlaceholder by remember(model) { mutableStateOf(model == null) }
 
+    val useGlassPlaceholder = palette.isLiquidGlass && showNotePlaceholder
+    val coverShape = RoundedCornerShape(cornerRadius)
+    val glassBorderBrush = if (useGlassPlaceholder) {
+        Brush.linearGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.56f),
+                Color.White.copy(alpha = 0.14f),
+                Color.Transparent,
+                Color.White.copy(alpha = 0.36f)
+            )
+        )
+    } else null
+
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(cornerRadius))
-            .background(palette.surfaceHigh),
+            .clip(coverShape)
+            .background(if (useGlassPlaceholder) Color.White.copy(alpha = 0.12f) else palette.surfaceHigh)
+            .then(
+                if (glassBorderBrush != null) {
+                    Modifier
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = 0.18f),
+                                    Color.White.copy(alpha = 0.03f),
+                                    Color.White.copy(alpha = 0.08f)
+                                )
+                            )
+                        )
+                        .border(width = 1.dp, brush = glassBorderBrush, shape = coverShape)
+                } else Modifier
+            ),
         contentAlignment = Alignment.Center
     ) {
         if (model != null) {
@@ -1029,9 +1088,9 @@ fun TempoArtwork(
         }
         if (showNotePlaceholder) {
             Icon(
-                imageVector = Icons.Rounded.MusicNote,
+                painter = painterResource(R.drawable.ic_ui_music_note),
                 contentDescription = if (model == null) contentDescription else null,
-                tint = palette.inkSecondary.copy(alpha = 0.72f),
+                tint = if (useGlassPlaceholder) Color.White.copy(alpha = 0.86f) else palette.inkSecondary.copy(alpha = 0.72f),
                 modifier = Modifier.fillMaxSize(0.46f)
             )
         }
@@ -1043,13 +1102,15 @@ fun TempoArtwork(
  */
 @Composable
 fun TempoBreathingEmptyEmblem(
-    icon: ImageVector,
+    @DrawableRes iconRes: Int,
     accentColor: Color = LocalTempoPalette.current.primary,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isVisible: Boolean = true
 ) {
     val palette = LocalTempoPalette.current
     val motion = LocalMotionConfig.current
-    val pulseScale = if (motion.enableSpringPhysics) {
+    val animActive = rememberIsLifecycleStarted() && isVisible && LocalTempoAnimationsActive.current
+    val pulseScale = if (motion.enableSpringPhysics && animActive) {
         val transition = rememberInfiniteTransition(label = "empty_pulse")
         val v by transition.animateFloat(
             initialValue = 0.94f,
@@ -1082,7 +1143,7 @@ fun TempoBreathingEmptyEmblem(
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
-                    imageVector = icon,
+                    painter = painterResource(iconRes),
                     contentDescription = null,
                     tint = accentColor,
                     modifier = Modifier.size(30.dp)

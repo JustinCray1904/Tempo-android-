@@ -21,7 +21,8 @@ import kotlin.math.sqrt
 class TempoEffectsAudioProcessor(
     private val onEnergySample: ((Float) -> Unit)? = null,
     private val onVisualizerBands: ((FloatArray) -> Unit)? = null,
-    private val onQuietEndingDetected: (() -> Unit)? = null
+    private val onQuietEndingDetected: (() -> Unit)? = null,
+    private val shouldComputeVisualizer: () -> Boolean = { true }
 ) : BaseAudioProcessor() {
 
     @Volatile
@@ -162,7 +163,7 @@ class TempoEffectsAudioProcessor(
 
         val targetNormGain = if (forceBypassForVideo) 1f else normalizationGain
         val hasNormGain = abs(targetNormGain - 1f) > 0.005f || abs(currentNormGain - targetNormGain) > 0.001f
-        val bandsCallback = if (forceBypassForVideo) null else onVisualizerBands
+        val bandsCallback = if (forceBypassForVideo || !shouldComputeVisualizer()) null else onVisualizerBands
         val detectTailSilence = tailSilenceDetectionEnabled && !forceBypassForVideo && onQuietEndingDetected != null
 
         // Fast pass-through when AudioMod DSP, 5-band EQ, and loudness gain are all inactive/flat
@@ -179,7 +180,9 @@ class TempoEffectsAudioProcessor(
                     outputBuffer.putShort(sL)
                     outputBuffer.putShort(sR)
                     val mono = (sL + sR) / 65536f
-                    fftBars.pushMonoSample(mono, bandsCallback)
+                    if (bandsCallback != null) {
+                        fftBars.pushMonoSample(mono, bandsCallback)
+                    }
                     if (detectTailSilence && tailSilenceDetector.pushSample(mono)) {
                         onQuietEndingDetected?.invoke()
                     }
@@ -196,7 +199,9 @@ class TempoEffectsAudioProcessor(
                 val s = inputBuffer.short
                 outputBuffer.putShort(s)
                 val norm = s / 32768f
-                fftBars.pushMonoSample(norm, bandsCallback)
+                if (bandsCallback != null) {
+                    fftBars.pushMonoSample(norm, bandsCallback)
+                }
                 if (detectTailSilence && tailSilenceDetector.pushSample(norm)) {
                     onQuietEndingDetected?.invoke()
                 }
@@ -310,7 +315,9 @@ class TempoEffectsAudioProcessor(
                 }
 
                 val monoOut = (l + r) * 0.5f
-                fftBars.pushMonoSample(monoOut, bandsCallback)
+                if (bandsCallback != null) {
+                    fftBars.pushMonoSample(monoOut, bandsCallback)
+                }
                 if (detectTailSilence && tailSilenceDetector.pushSample(monoOut)) {
                     onQuietEndingDetected?.invoke()
                 }
@@ -362,7 +369,9 @@ class TempoEffectsAudioProcessor(
                 }
                 m *= compGain * currentNormGain
                 m = if (limiter) TempoDspMath.softLimit(m) else m.coerceIn(-1f, 1f)
-                fftBars.pushMonoSample(m, bandsCallback)
+                if (bandsCallback != null) {
+                    fftBars.pushMonoSample(m, bandsCallback)
+                }
                 if (detectTailSilence && tailSilenceDetector.pushSample(m)) {
                     onQuietEndingDetected?.invoke()
                 }

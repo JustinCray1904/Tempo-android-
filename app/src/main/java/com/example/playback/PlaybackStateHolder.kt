@@ -73,6 +73,38 @@ object PlaybackEngineBridge {
     private val pendingCommands = ConcurrentLinkedQueue<(TempoPlaybackService) -> Unit>()
 
     @Volatile
+    private var visualizerConsumerCount: Int = 0
+    private val visualizerLock = Any()
+
+    /** Test hook: overrides active playback check during background analysis tests. */
+    @Volatile
+    internal var playbackActiveCheckerForTesting: (() -> Boolean)? = null
+
+    fun registerVisualizerConsumer(active: Boolean) {
+        synchronized(visualizerLock) {
+            if (active) {
+                visualizerConsumerCount++
+            } else {
+                visualizerConsumerCount = (visualizerConsumerCount - 1).coerceAtLeast(0)
+            }
+        }
+    }
+
+    fun isVisualizerConsumerActive(): Boolean = visualizerConsumerCount > 0
+
+    fun isPlaybackActiveForAnalysis(): Boolean {
+        playbackActiveCheckerForTesting?.let { return it() }
+        val snap = _state.value
+        return snap.isPlaying || snap.isBuffering || snap.isCrossfading
+    }
+
+    internal fun resetVisualizerConsumersForTesting() {
+        synchronized(visualizerLock) {
+            visualizerConsumerCount = 0
+        }
+    }
+
+    @Volatile
     var activePlayerRef: Player? = null
         internal set
 
@@ -305,6 +337,12 @@ object PlaybackEngineBridge {
 
     @Volatile
     var spectrumProvider: ((String) -> SpectrumData?)? = null
+
+    @Volatile
+    var waveformProvider: ((String) -> FloatArray?)? = null
+
+    @Volatile
+    var requestWaveformAnalysis: ((String) -> Unit)? = null
 
     private val _analysisCompleted = MutableStateFlow("" to 0)
     val analysisCompleted: StateFlow<Pair<String, Int>> = _analysisCompleted.asStateFlow()

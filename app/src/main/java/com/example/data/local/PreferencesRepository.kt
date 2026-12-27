@@ -15,6 +15,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.AnimationIntensity
 import com.example.data.model.EqualizerParams
 import com.example.data.model.RepeatMode
+import com.example.data.model.SeekBarStyle
 import com.example.data.model.TempoAccentColor
 import com.example.data.model.TempoThemeMode
 import kotlinx.coroutines.flow.Flow
@@ -45,6 +46,7 @@ data class AppPreferences(
     val resumeLastPosition: Boolean = true,
     val shuffleEnabled: Boolean = false,
     val repeatMode: RepeatMode = RepeatMode.OFF,
+    val seekBarStyle: SeekBarStyle = SeekBarStyle.NORMAL,
     // Audio Mod & Equalizer Defaults
     val audioModStayOn: Boolean = true,
     val defaultTapeMode: Boolean = true,
@@ -109,6 +111,7 @@ class PreferencesRepository(private val context: Context) {
         val RESUME_LAST = booleanPreferencesKey("resume_last")
         val SHUFFLE = booleanPreferencesKey("shuffle")
         val REPEAT_MODE = stringPreferencesKey("repeat_mode")
+        val SEEK_BAR_STYLE = stringPreferencesKey("seek_bar_style")
 
         val AUDIO_MOD_STAY_ON = booleanPreferencesKey("audio_mod_stay_on")
         val DEFAULT_TAPE_MODE = booleanPreferencesKey("default_tape_mode")
@@ -183,6 +186,9 @@ class PreferencesRepository(private val context: Context) {
             repeatMode = prefs[Keys.REPEAT_MODE]
                 ?.let { runCatching { RepeatMode.valueOf(it) }.getOrNull() }
                 ?: RepeatMode.OFF,
+            seekBarStyle = prefs[Keys.SEEK_BAR_STYLE]
+                ?.let { runCatching { SeekBarStyle.valueOf(it) }.getOrNull() }
+                ?: SeekBarStyle.NORMAL,
             audioModStayOn = prefs[Keys.AUDIO_MOD_STAY_ON] ?: true,
             defaultTapeMode = prefs[Keys.DEFAULT_TAPE_MODE] ?: true,
             activeSavedModId = prefs[Keys.ACTIVE_SAVED_MOD_ID]?.takeIf { it.isNotBlank() },
@@ -295,6 +301,10 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setRepeatMode(mode: RepeatMode) {
         context.tempoDataStore.edit { it[Keys.REPEAT_MODE] = mode.name }
+    }
+
+    suspend fun setSeekBarStyle(style: SeekBarStyle) {
+        context.tempoDataStore.edit { it[Keys.SEEK_BAR_STYLE] = style.name }
     }
 
     suspend fun setAudioModStayOn(enabled: Boolean) {

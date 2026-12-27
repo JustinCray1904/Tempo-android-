@@ -62,9 +62,16 @@ data class TempoPalette(
     val errorContainer: Color,
     val isLight: Boolean,
     val isLiquidGlass: Boolean,
-    val usePureNeutralGlass: Boolean = false
+    val usePureNeutralGlass: Boolean = false,
+    val isCleanLight: Boolean = false,
+    val darkSurface: Color = surfaceRaised,
+    val onDarkSurface: Color = inkPrimary,
+    val decoration: Color = inkMuted
 ) {
     fun cardBorderBrush(accentOverride: Color? = null): Brush = when {
+        isCleanLight -> Brush.verticalGradient(
+            colors = listOf(border, border)
+        )
         accentOverride != null -> Brush.linearGradient(
             colors = listOf(
                 if (isLiquidGlass) Color.White.copy(alpha = 0.78f) else accentOverride.copy(alpha = 0.65f),
@@ -90,8 +97,10 @@ data class TempoPalette(
      * - When artwork or custom background is active (`usePureNeutralGlass`), uses 100% pure
      *   neutral/artwork glass translucency with ZERO lavender or purple stops!
      * - Otherwise falls back to airy translucent glass.
+     * In Clean Light mode: flat solid white surface with zero glass/blur gradients.
      */
     fun cardSurfaceBrush(accentTint: Color? = null): Brush = when {
+        isCleanLight -> Brush.verticalGradient(colors = listOf(surface, surface))
         isLiquidGlass && usePureNeutralGlass && accentTint != null -> Brush.linearGradient(
             colors = listOf(
                 Color.White.copy(alpha = 0.22f),
@@ -154,7 +163,9 @@ val DarkTempoPalette = TempoPalette(
     error = TempoError,
     errorContainer = TempoErrorContainer,
     isLight = false,
-    isLiquidGlass = false
+    isLiquidGlass = false,
+    darkSurface = Color(0xFF171922),
+    onDarkSurface = Color(0xFFF7F7FA)
 )
 
 val LightTempoPalette = TempoPalette(
@@ -181,7 +192,9 @@ val LightTempoPalette = TempoPalette(
     error = Color(0xFFDC2626),
     errorContainer = Color(0xFFFEE2E2),
     isLight = true,
-    isLiquidGlass = false
+    isLiquidGlass = false,
+    darkSurface = Color(0xFF171C26),
+    onDarkSurface = Color(0xFFFFFFFF)
 )
 
 val LiquidGlassTempoPalette = TempoPalette(
@@ -208,7 +221,46 @@ val LiquidGlassTempoPalette = TempoPalette(
     error = Color(0xFFFFB4B4),
     errorContainer = Color(0x40F87171),
     isLight = false,
-    isLiquidGlass = true
+    isLiquidGlass = true,
+    darkSurface = Color(0xE614151C),
+    onDarkSurface = Color(0xFFFFFFFF)
+)
+
+val CleanLightInk = Color(0xFF171C26)
+val CleanLightSecondary = Color(0xFF6C7689)
+val CleanLightDecoration = Color(0xFFA4AAB7)
+val CleanLightBackground = Color(0xFFFFFFFF)
+
+val CleanLightTempoPalette = TempoPalette(
+    mode = TempoThemeMode.CLEAN_LIGHT,
+    accent = TempoAccentColor.AMBER,
+    background = CleanLightBackground,
+    surface = CleanLightBackground,
+    surfaceRaised = Color(0xFFF6F7F9),
+    sheetSurface = CleanLightBackground,
+    surfaceHigh = Color(0xFFEDF0F4),
+    border = Color(0xFFE4E7ED),
+    borderSubtle = Color(0xFFF0F2F5),
+    glassBar = CleanLightBackground,
+    primary = CleanLightInk,
+    primaryHighlight = Color(0xFF283040),
+    primaryContainer = Color(0xFFF1F3F6),
+    onPrimary = CleanLightBackground,
+    secondary = CleanLightSecondary,
+    secondaryContainer = Color(0xFFEDF0F4),
+    onSecondary = CleanLightBackground,
+    inkPrimary = CleanLightInk,
+    inkSecondary = CleanLightSecondary,
+    // Keep readable muted text at #6C7689; #A4AAB7 is reserved strictly for decoration.
+    inkMuted = CleanLightSecondary,
+    error = Color(0xFFDC2626),
+    errorContainer = Color(0xFFFEE2E2),
+    isLight = true,
+    isLiquidGlass = false,
+    isCleanLight = true,
+    darkSurface = CleanLightInk,
+    onDarkSurface = CleanLightBackground,
+    decoration = CleanLightDecoration
 )
 
 fun paletteFor(
@@ -228,13 +280,31 @@ fun paletteFor(
     val darkOnPrimary = Color(accent.darkOnPrimaryHex)
 
     return when (resolvedMode) {
-        TempoThemeMode.DARK, TempoThemeMode.SYSTEM -> DarkTempoPalette.copy(
-            accent = accent,
-            primary = darkPrimary,
-            primaryHighlight = darkHighlight,
-            primaryContainer = darkPrimary.copy(alpha = 0.18f),
-            onPrimary = darkOnPrimary
-        )
+        TempoThemeMode.DARK, TempoThemeMode.SYSTEM -> {
+            val useCoverAccent = !hasCustomBackground && artworkPalette != null && !artworkPalette.isMonochrome
+            if (useCoverAccent) {
+                val artPri = artworkPalette.primary
+                val artSec = artworkPalette.secondary
+                val darkBar = lerp(Color(0xFF14161E), artworkPalette.backdropBottom, 0.18f)
+                DarkTempoPalette.copy(
+                    accent = accent,
+                    primary = artPri,
+                    primaryHighlight = artSec,
+                    primaryContainer = artPri.copy(alpha = 0.20f),
+                    onPrimary = contrastingInk(artPri),
+                    darkSurface = darkBar,
+                    onDarkSurface = Color(0xFFF7F7FA)
+                )
+            } else {
+                DarkTempoPalette.copy(
+                    accent = accent,
+                    primary = darkPrimary,
+                    primaryHighlight = darkHighlight,
+                    primaryContainer = darkPrimary.copy(alpha = 0.18f),
+                    onPrimary = darkOnPrimary
+                )
+            }
+        }
         TempoThemeMode.LIGHT -> LightTempoPalette.copy(
             accent = accent,
             primary = lightPrimary,
@@ -242,6 +312,7 @@ fun paletteFor(
             primaryContainer = lightPrimary.copy(alpha = 0.13f),
             onPrimary = Color.White
         )
+        TempoThemeMode.CLEAN_LIGHT -> CleanLightTempoPalette.copy(accent = accent)
         TempoThemeMode.LIQUID_GLASS -> {
             val usePureArtworkOrBg = artworkPalette != null || hasCustomBackground
             if (usePureArtworkOrBg) {
@@ -266,7 +337,9 @@ fun paletteFor(
                     onPrimary = contrastingInk(artPri),
                     inkSecondary = Color(0xFFF0F1F5),
                     inkMuted = Color(0xFFC2C6D2),
-                    usePureNeutralGlass = true
+                    usePureNeutralGlass = true,
+                    darkSurface = lerp(Color(0xFF12131A), artBot, 0.16f).copy(alpha = 0.92f),
+                    onDarkSurface = Color.White
                 )
             } else {
                 LiquidGlassTempoPalette.copy(

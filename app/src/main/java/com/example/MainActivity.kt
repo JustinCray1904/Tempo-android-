@@ -5,12 +5,16 @@ import android.app.PictureInPictureParams
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.database.ContentObserver
 import android.graphics.Color
 import android.graphics.RenderEffect
 import android.graphics.Shader
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -22,9 +26,12 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -58,16 +65,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.LibraryMusic
-import androidx.compose.material.icons.outlined.QueueMusic
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.VideoLibrary
-import androidx.compose.material.icons.rounded.LibraryMusic
-import androidx.compose.material.icons.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.annotation.DrawableRes
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -89,24 +89,31 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -128,7 +135,13 @@ import com.example.ui.TempoViewModel
 import com.example.ui.components.AudioRouteOverlay
 import com.example.ui.components.EqualizerSheet
 import com.example.ui.components.TempoAppBackdrop
+import com.example.ui.components.TempoArtwork
+import com.example.ui.motion.CoverBounds
 import com.example.ui.motion.LocalMotionConfig
+import com.example.ui.motion.dragDeltaToExpandProgress
+import com.example.ui.motion.lerpCoverBounds
+import com.example.ui.motion.resolveExpandRelease
+import com.example.ui.motion.shouldShowFlyingCover
 import com.example.ui.screens.AddToPlaylistSheet
 import com.example.ui.screens.AudioModSheet
 import com.example.ui.screens.MiniPlayerBar
@@ -240,6 +253,7 @@ private fun TempoApp(
     val currentLyrics by viewModel.currentLyrics.collectAsStateWithLifecycle()
     val isLyricsLoading by viewModel.isLyricsLoading.collectAsStateWithLifecycle()
     val currentCoverBytes by viewModel.currentCoverBytes.collectAsStateWithLifecycle()
+    val currentWaveformPeaks by viewModel.currentWaveformPeaks.collectAsStateWithLifecycle()
     val artworkRevisions by viewModel.artworkRevisions.collectAsStateWithLifecycle()
     val pendingDeleteVideoConsent by viewModel.pendingDeleteVideoConsent.collectAsStateWithLifecycle()
     val isCoverFetching by viewModel.isCoverFetching.collectAsStateWithLifecycle()
@@ -291,12 +305,36 @@ private fun TempoApp(
         }
     }
 
+    var animatorScaleTick by remember { mutableIntStateOf(0) }
+    DisposableEffect(context, lifecycleOwner) {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                animatorScaleTick++
+            }
+        }
+        val uri = Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE)
+        runCatching {
+            context.contentResolver.registerContentObserver(uri, false, observer)
+        }
+        val lifeObs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                animatorScaleTick++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(lifeObs)
+        onDispose {
+            runCatching { context.contentResolver.unregisterContentObserver(observer) }
+            lifecycleOwner.lifecycle.removeObserver(lifeObs)
+        }
+    }
+
     val motionConfig = remember(
         prefs.performanceModeEnabled,
         prefs.animationIntensity,
         prefs.ambientGlowEnabled,
         prefs.liveVisualizerEnabled,
-        prefs.hapticsEnabled
+        prefs.hapticsEnabled,
+        animatorScaleTick
     ) {
         viewModel.currentMotionConfig(prefs)
     }
@@ -505,6 +543,7 @@ private fun TempoApp(
 
     val systemDark = isSystemInDarkTheme()
     val effectiveIsLight = prefs.themeMode == TempoThemeMode.LIGHT ||
+        prefs.themeMode == TempoThemeMode.CLEAN_LIGHT ||
         (prefs.themeMode == TempoThemeMode.SYSTEM && !systemDark)
 
     val themeReveal = remember { Animatable(1f) }
@@ -616,15 +655,63 @@ private fun TempoApp(
             Modifier
         }
 
+        val expandAnim = remember { Animatable(if (nowPlayingExpanded) 1f else 0f) }
+        var isDraggingNowPlaying by remember { mutableStateOf(false) }
+        var miniCoverBounds by remember { mutableStateOf<CoverBounds?>(null) }
+        var fullCoverBounds by remember { mutableStateOf<CoverBounds?>(null) }
+        var rootOffsetInWindow by remember { mutableStateOf(Offset.Zero) }
+        val coroutineScope = rememberCoroutineScope()
+        val density = LocalDensity.current
+
+        val nowPlayingAvailable = playback.currentTrack != null && activeVideo == null && !inPipMode
+        LaunchedEffect(nowPlayingExpanded, nowPlayingAvailable, motion.systemReduced, motion.performanceModeEnabled, motion.enableSpringPhysics) {
+            if (isDraggingNowPlaying) return@LaunchedEffect
+            val target = if (nowPlayingExpanded && nowPlayingAvailable) 1f else 0f
+            if (target == 1f && fullCoverBounds == null && motion.enableSpringPhysics) {
+                // Allow one layout pass so the resting cover position is measured before animating
+                withFrameNanos { }
+            }
+            if (motion.systemReduced) {
+                expandAnim.snapTo(target)
+            } else if (motion.performanceModeEnabled || !motion.enableSpringPhysics) {
+                expandAnim.animateTo(
+                    targetValue = target,
+                    animationSpec = tween(durationMillis = motion.tabTransitionDurationMs.coerceAtLeast(80), easing = FastOutSlowInEasing)
+                )
+            } else {
+                expandAnim.animateTo(
+                    targetValue = target,
+                    animationSpec = spring(dampingRatio = 0.88f, stiffness = 460f)
+                )
+            }
+        }
+        val expandProgress = expandAnim.value
+        val showFlyingCover = nowPlayingAvailable && shouldShowFlyingCover(
+            progress = expandProgress,
+            miniBounds = miniCoverBounds,
+            fullBounds = fullCoverBounds,
+            animationsEnabled = motion.enableSpringPhysics
+        )
+        val nowPlayingOverlayVisible = nowPlayingAvailable && (nowPlayingExpanded || expandProgress > 0.005f)
+        val videoOverlayVisible = activeVideo != null && (videoExpanded || inPipMode)
+        val isMainUiOccluded = (nowPlayingOverlayVisible && expandProgress >= 0.99f) || videoOverlayVisible
+
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
+                .onGloballyPositioned { coords ->
+                    rootOffsetInWindow = coords.positionInRoot()
+                }
                 .then(drawerBlurModifier)
         ) {
+            val dragTravelPx = remember(maxHeight, density) {
+                with(density) { (maxHeight * 0.58f).toPx().coerceAtLeast(240f) }
+            }
             TempoAppBackdrop(
                 modifier = Modifier.fillMaxSize(),
-                artworkPalette = if (prefs.customBackgroundUri == null) globalArtPalette else null,
-                customBgBitmap = customBgBitmap
+                artworkPalette = if (prefs.customBackgroundUri == null && !palette.isCleanLight) globalArtPalette else null,
+                customBgBitmap = if (palette.isCleanLight) null else customBgBitmap,
+                isActive = !isMainUiOccluded
             )
 
             val useRail = maxWidth >= 700.dp
@@ -632,12 +719,15 @@ private fun TempoApp(
             val showVideoMini = activeVideo != null && !videoExpanded && !inPipMode
             val showMiniBar = showMusicMini || showVideoMini
             val listBottomPadding = when {
-                useRail && showMiniBar -> 92.dp
+                useRail && showMiniBar -> 96.dp
                 useRail -> 24.dp
-                showMiniBar -> 182.dp
-                else -> 114.dp
+                showMiniBar -> 174.dp
+                else -> 100.dp
             }
 
+            androidx.compose.runtime.CompositionLocalProvider(
+                com.example.ui.components.LocalTempoAnimationsActive provides !isMainUiOccluded
+            ) {
             Row(modifier = Modifier.fillMaxSize()) {
                 if (useRail && !inPipMode) {
                     TempoNavigationRail(
@@ -659,14 +749,20 @@ private fun TempoApp(
                         AnimatedContent(
                             targetState = selectedTab,
                             transitionSpec = {
-                                if (motion.performanceModeEnabled) {
-                                    fadeIn(tween(100)) togetherWith fadeOut(tween(80))
-                                } else {
-                                    val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
-                                    (slideInHorizontally(tween(motion.tabTransitionDurationMs)) { it / 8 * dir } +
-                                        fadeIn(tween(motion.tabTransitionDurationMs))) togetherWith
-                                        (slideOutHorizontally(tween(motion.tabTransitionDurationMs)) { -it / 8 * dir } +
-                                            fadeOut(tween(motion.tabTransitionDurationMs / 2)))
+                                when {
+                                    motion.systemReduced ->
+                                        EnterTransition.None togetherWith ExitTransition.None
+                                    motion.performanceModeEnabled || !motion.enableSpringPhysics ->
+                                        fadeIn(tween(motion.tabTransitionDurationMs.coerceAtLeast(60))) togetherWith
+                                            fadeOut(tween((motion.tabTransitionDurationMs * 0.8f).roundToInt().coerceAtLeast(40)))
+                                    else -> {
+                                        val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
+                                        val ms = motion.tabTransitionDurationMs
+                                        (slideInHorizontally(tween(ms, easing = FastOutSlowInEasing)) { it / 8 * dir } +
+                                            fadeIn(tween(ms, easing = FastOutSlowInEasing))) togetherWith
+                                            (slideOutHorizontally(tween(ms, easing = FastOutSlowInEasing)) { -it / 8 * dir } +
+                                                fadeOut(tween((ms / 2).coerceAtLeast(1), easing = FastOutSlowInEasing)))
+                                    }
                                 }
                             },
                             label = "main_tab_transition"
@@ -801,15 +897,21 @@ private fun TempoApp(
                                 MainTab.PLAYLISTS -> PlaylistsScreen(
                                     playlists = playlists,
                                     allTracks = allTracks,
+                                    currentTrackUri = playback.currentTrack?.uri,
+                                    isPlaying = playback.isPlaying,
+                                    artworkRevisions = artworkRevisions,
+                                    hashForTrack = viewModel::hashForTrack,
                                     bottomContentPadding = listBottomPadding,
                                     onCreatePlaylist = { name -> viewModel.createPlaylist(name) },
                                     onRenamePlaylist = viewModel::renamePlaylist,
                                     onDeletePlaylist = viewModel::deletePlaylist,
                                     onRemoveTrackFromPlaylist = viewModel::removeTrackFromPlaylist,
+                                    onMoveTrackInPlaylist = viewModel::moveTrackInPlaylist,
                                     onAddTracksToPlaylist = viewModel::addTracksToPlaylist,
                                     onSetPlaylistCover = viewModel::setPlaylistCover,
                                     onClearPlaylistCover = viewModel::clearPlaylistCover,
                                     onToggleFavorite = viewModel::toggleFavorite,
+                                    onEnqueueNext = viewModel::enqueueNext,
                                     onPlayTracks = { list, idx -> viewModel.playTrackList(list, idx) },
                                     onTrueShuffle = { list -> viewModel.playWithTrueShuffle(list) }
                                 )
@@ -833,6 +935,7 @@ private fun TempoApp(
                                     onSetVisualizerStrength = viewModel::setVisualizerStrength,
                                     onSetHaptics = viewModel::setHaptics,
                                     onSetCrossfadeSeconds = viewModel::setCrossfadeSeconds,
+                                    onSetSeekBarStyle = viewModel::setSeekBarStyle,
                                     onSetPeakLimiter = viewModel::setPeakLimiter,
                                     onSetResumeLastPosition = viewModel::setResumeLastPosition,
                                     onSetAudioModStayOn = viewModel::setAudioModStayOn,
@@ -873,26 +976,26 @@ private fun TempoApp(
                         }
                     }
 
-                    // Bottom gradient fade scrim
-                    if (!useRail && !inPipMode) {
+                    // Bottom gradient fade scrim (skipped in flat Clean Light theme)
+                    if (!useRail && !inPipMode && !palette.isCleanLight) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
-                                .height(if (showMiniBar) 186.dp else 118.dp)
+                                .height(if (showMiniBar) 174.dp else 108.dp)
                                 .background(
                                     Brush.verticalGradient(
                                         colors = listOf(
                                             ComposeColor.Transparent,
-                                            palette.background.copy(alpha = if (palette.isLiquidGlass) 0.55f else 0.78f),
-                                            palette.background.copy(alpha = if (palette.isLiquidGlass) 0.88f else 0.96f)
+                                            palette.background.copy(alpha = if (palette.isLiquidGlass) 0.45f else 0.72f),
+                                            palette.background.copy(alpha = if (palette.isLiquidGlass) 0.80f else 0.94f)
                                         )
                                     )
                                 )
                         )
                     }
 
-                    // Floating Mini Player (Music OR Minimized Live Video) + Bottom Nav Bar
+                    // Joined Dark Mini Player (Music OR Minimized Live Video) + Bottom Nav Bar
                     if (!inPipMode) {
                         Column(
                             modifier = Modifier
@@ -916,7 +1019,8 @@ private fun TempoApp(
                                         videoPlayer = if (!videoExpanded) viewModel.getVideoExoPlayer() else null,
                                         onExpand = viewModel::expandVideoPlayer,
                                         onTogglePlayPause = viewModel::toggleVideoPlayPause,
-                                        onClose = viewModel::closeVideoPlayer
+                                        onClose = viewModel::closeVideoPlayer,
+                                        joinedToBottomBar = !useRail
                                     )
                                 }
                             }
@@ -934,9 +1038,18 @@ private fun TempoApp(
                                         audioModName = activeModLabel,
                                         coverArtBytes = currentCoverBytes,
                                         artworkRevision = currentArtworkRevision,
+                                        hideCoverArt = showFlyingCover,
+                                        onCoverBoundsChanged = { bounds ->
+                                            if (expandProgress <= 0.02f || miniCoverBounds == null) {
+                                                miniCoverBounds = bounds
+                                            }
+                                        },
                                         onExpand = { viewModel.setNowPlayingExpanded(true) },
                                         onTogglePlayPause = viewModel::togglePlayPause,
-                                        onSkipNext = viewModel::skipNext
+                                        onSkipNext = viewModel::skipNext,
+                                        onSkipPrevious = viewModel::skipPrevious,
+                                        onToggleFavorite = { viewModel.toggleFavorite(track) },
+                                        joinedToBottomBar = !useRail
                                     )
                                 }
                             }
@@ -944,6 +1057,7 @@ private fun TempoApp(
                             if (!useRail) {
                                 TempoBottomNavigationBar(
                                     selectedTab = selectedTab,
+                                    joinedToMiniPlayer = showMiniBar,
                                     onSelectTab = {
                                         motion.tick(haptics)
                                         viewModel.selectTab(it)
@@ -969,80 +1083,155 @@ private fun TempoApp(
                     }
                 }
             }
+            }
 
-            // Full-Screen Now Playing Overlay (Music)
-            AnimatedVisibility(
-                visible = nowPlayingExpanded && playback.currentTrack != null && activeVideo == null && !inPipMode,
-                enter = slideInVertically(
-                    animationSpec = motion.sheetSpec(),
-                    initialOffsetY = { it }
-                ) + fadeIn(tween(220)),
-                exit = slideOutVertically(
-                    animationSpec = motion.sheetSpec(),
-                    targetOffsetY = { it }
-                ) + fadeOut(tween(180))
-            ) {
+            // Full-Screen Now Playing Overlay (Music) with shared circular cover transition
+            if (nowPlayingOverlayVisible) {
                 playback.currentTrack?.let { track ->
-                    NowPlayingScreen(
-                        track = track,
-                        playback = playback,
-                        positionMsFlow = viewModel.positionMs,
-                        audioEnergyFlow = viewModel.audioEnergy,
-                        visualizerBandsFlow = viewModel.visualizerBands,
-                        crossfadeProgressFlow = viewModel.crossfadeProgress,
-                        audioModEnabled = audioModState.params.enabled,
-                        audioModLabel = audioModState.activePresetName,
-                        equalizerEnabled = prefs.equalizer.enabled,
-                        visualizerStrength = prefs.visualizerStrength,
-                        crossfadeSeconds = prefs.crossfadeSeconds,
-                        contextHint = audioContextHint,
-                        contextSuggestionsEnabled = prefs.contextAwareAudioModEnabled,
-                        dismissedContextPresetId = dismissedContextPresetId,
-                        onApplyContextHint = viewModel::applyContextSuggestion,
-                        onDismissContextHint = viewModel::dismissContextSuggestion,
-                        onCollapse = { viewModel.setNowPlayingExpanded(false) },
-                        onTogglePlayPause = viewModel::togglePlayPause,
-                        onSeek = viewModel::seekTo,
-                        onSkipNext = viewModel::skipNext,
-                        onSkipPrevious = viewModel::skipPrevious,
-                        onToggleShuffle = viewModel::toggleShuffle,
-                        onCycleRepeat = viewModel::cycleRepeatMode,
-                        onToggleFavorite = { viewModel.toggleFavorite(track) },
-                        onAddToPlaylist = { nowPlayingPlaylistTrack = track },
-                        isFavorite = favorites.contains(track.uri),
-                        coverArtBytes = currentCoverBytes,
-                        artworkRevision = currentArtworkRevision,
-                        isCoverFetching = isCoverFetching,
-                        skipEmbeddedArt = skippedEmbeddedHashes.contains(viewModel.hashForTrack(track)),
-                        hasSeenMissingCoverPrompt = prefs.hasSeenMissingCoverPrompt,
-                        onFindCoverArt = { viewModel.fetchCoverArtForCurrentTrack(forceRefresh = false) },
-                        onRefetchCoverArt = { viewModel.fetchCoverArtForCurrentTrack(forceRefresh = true) },
-                        onRejectCoverArt = viewModel::rejectCurrentCover,
-                        onClearCoverArt = viewModel::clearCoverArtForCurrentTrack,
-                        onDismissMissingCoverPrompt = viewModel::markSeenMissingCoverPrompt,
-                        lyrics = currentLyrics,
-                        isLyricsLoading = isLyricsLoading,
-                        showLyricsView = showLyricsView,
-                        hasSeenMissingLyricsPrompt = prefs.hasSeenMissingLyricsPrompt,
-                        onToggleLyricsView = viewModel::toggleLyricsView,
-                        onClearLyrics = viewModel::clearCurrentLyrics,
-                        onOpenLyricsSearch = { viewModel.setShowLyricsSearchDialog(true) },
-                        onRetryLyricsSearch = {
-                            viewModel.loadLyricsForTrack(
-                                track = track,
-                                forceRefresh = true,
-                                allowNetwork = true
+                    val effectiveMiniBounds = miniCoverBounds
+                    val effectiveFullBounds = fullCoverBounds
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        NowPlayingScreen(
+                            track = track,
+                            playback = playback,
+                            positionMsFlow = viewModel.positionMs,
+                            audioEnergyFlow = viewModel.audioEnergy,
+                            visualizerBandsFlow = viewModel.visualizerBands,
+                            crossfadeProgressFlow = viewModel.crossfadeProgress,
+                            audioModEnabled = audioModState.params.enabled,
+                            audioModLabel = audioModState.activePresetName,
+                            equalizerEnabled = prefs.equalizer.enabled,
+                            visualizerStrength = prefs.visualizerStrength,
+                            crossfadeSeconds = prefs.crossfadeSeconds,
+                            seekBarStyle = prefs.seekBarStyle,
+                            waveformPeaks = currentWaveformPeaks,
+                            contextHint = audioContextHint,
+                            contextSuggestionsEnabled = prefs.contextAwareAudioModEnabled,
+                            dismissedContextPresetId = dismissedContextPresetId,
+                            onApplyContextHint = viewModel::applyContextSuggestion,
+                            onDismissContextHint = viewModel::dismissContextSuggestion,
+                            onCollapse = { viewModel.setNowPlayingExpanded(false) },
+                            onTogglePlayPause = viewModel::togglePlayPause,
+                            onSeek = viewModel::seekTo,
+                            onSkipNext = viewModel::skipNext,
+                            onSkipPrevious = viewModel::skipPrevious,
+                            onToggleShuffle = viewModel::toggleShuffle,
+                            onCycleRepeat = viewModel::cycleRepeatMode,
+                            onToggleFavorite = { viewModel.toggleFavorite(track) },
+                            onAddToPlaylist = { nowPlayingPlaylistTrack = track },
+                            isFavorite = favorites.contains(track.uri),
+                            coverArtBytes = currentCoverBytes,
+                            artworkRevision = currentArtworkRevision,
+                            isCoverFetching = isCoverFetching,
+                            skipEmbeddedArt = skippedEmbeddedHashes.contains(viewModel.hashForTrack(track)),
+                            hasSeenMissingCoverPrompt = prefs.hasSeenMissingCoverPrompt,
+                            onFindCoverArt = { viewModel.fetchCoverArtForCurrentTrack(forceRefresh = false) },
+                            onRefetchCoverArt = { viewModel.fetchCoverArtForCurrentTrack(forceRefresh = true) },
+                            onRejectCoverArt = viewModel::rejectCurrentCover,
+                            onClearCoverArt = viewModel::clearCoverArtForCurrentTrack,
+                            onDismissMissingCoverPrompt = viewModel::markSeenMissingCoverPrompt,
+                            lyrics = currentLyrics,
+                            isLyricsLoading = isLyricsLoading,
+                            showLyricsView = showLyricsView,
+                            hasSeenMissingLyricsPrompt = prefs.hasSeenMissingLyricsPrompt,
+                            onToggleLyricsView = viewModel::toggleLyricsView,
+                            onClearLyrics = viewModel::clearCurrentLyrics,
+                            onOpenLyricsSearch = { viewModel.setShowLyricsSearchDialog(true) },
+                            onRetryLyricsSearch = {
+                                viewModel.loadLyricsForTrack(
+                                    track = track,
+                                    forceRefresh = true,
+                                    allowNetwork = true
+                                )
+                            },
+                            onPickLyricsFile = {
+                                importLyricsFileLauncher.launch(arrayOf("text/plain", "application/octet-stream", "*/*"))
+                            },
+                            onDismissMissingLyricsPrompt = viewModel::markSeenMissingLyricsPrompt,
+                            onOpenAudioMod = { viewModel.setShowAudioModSheet(true) },
+                            onOpenEqualizer = { viewModel.setShowEqualizerSheet(true) },
+                            onOpenQueue = { viewModel.setShowQueueSheet(true) },
+                            onOpenSleepTimer = { viewModel.setShowSleepTimerSheet(true) },
+                            expandProgress = expandProgress,
+                            hideCoverArt = showFlyingCover,
+                            onCoverBoundsChanged = { bounds ->
+                                if (fullCoverBounds == null || (!isDraggingNowPlaying && expandProgress >= 0.99f)) {
+                                    fullCoverBounds = bounds
+                                }
+                            },
+                            onDragProgressStart = {
+                                isDraggingNowPlaying = true
+                            },
+                            onDragProgressDelta = { deltaY ->
+                                val next = dragDeltaToExpandProgress(
+                                    currentProgress = expandAnim.value,
+                                    deltaY = deltaY,
+                                    travelDistancePx = dragTravelPx
+                                )
+                                coroutineScope.launch { expandAnim.snapTo(next) }
+                            },
+                            onDragProgressEnd = { velocityY ->
+                                val shouldStayExpanded = resolveExpandRelease(
+                                    progress = expandAnim.value,
+                                    velocityY = velocityY,
+                                    wasExpanded = nowPlayingExpanded
+                                )
+                                isDraggingNowPlaying = false
+                                viewModel.setNowPlayingExpanded(shouldStayExpanded)
+                                coroutineScope.launch {
+                                    val target = if (shouldStayExpanded) 1f else 0f
+                                    if (motion.systemReduced) {
+                                        expandAnim.snapTo(target)
+                                    } else if (motion.performanceModeEnabled || !motion.enableSpringPhysics) {
+                                        expandAnim.animateTo(
+                                            targetValue = target,
+                                            animationSpec = tween(durationMillis = motion.tabTransitionDurationMs.coerceAtLeast(80), easing = FastOutSlowInEasing)
+                                        )
+                                    } else {
+                                        expandAnim.animateTo(
+                                            targetValue = target,
+                                            initialVelocity = if (dragTravelPx > 1f) -velocityY / dragTravelPx else 0f,
+                                            animationSpec = spring(dampingRatio = 0.88f, stiffness = 460f)
+                                        )
+                                    }
+                                }
+                            }
+                        )
+
+                        if (showFlyingCover && effectiveMiniBounds != null && effectiveFullBounds != null) {
+                            val currentBounds = lerpCoverBounds(effectiveMiniBounds, effectiveFullBounds, expandProgress)
+                            val baseSizePx = effectiveFullBounds.width.coerceAtLeast(1f)
+                            val baseSizeDp = with(density) { baseSizePx.toDp() }
+                            val scale = (currentBounds.width / baseSizePx).coerceAtLeast(0.05f)
+                            val tx = currentBounds.left - rootOffsetInWindow.x
+                            val ty = currentBounds.top - rootOffsetInWindow.y
+                            val effectiveArtUri = if (skippedEmbeddedHashes.contains(viewModel.hashForTrack(track))) {
+                                null
+                            } else {
+                                track.albumArtUri
+                            }
+                            TempoArtwork(
+                                artUri = effectiveArtUri,
+                                contentDescription = "",
+                                cornerRadius = 999.dp,
+                                artBytes = currentCoverBytes,
+                                revision = currentArtworkRevision,
+                                modifier = Modifier
+                                    .size(baseSizeDp)
+                                    .graphicsLayer {
+                                        transformOrigin = TransformOrigin(0f, 0f)
+                                        translationX = tx
+                                        translationY = ty
+                                        scaleX = scale
+                                        scaleY = scale
+                                    }
+                                    .shadow(
+                                        elevation = (8f + 16f * expandProgress).dp,
+                                        shape = CircleShape
+                                    )
                             )
-                        },
-                        onPickLyricsFile = {
-                            importLyricsFileLauncher.launch(arrayOf("text/plain", "application/octet-stream", "*/*"))
-                        },
-                        onDismissMissingLyricsPrompt = viewModel::markSeenMissingLyricsPrompt,
-                        onOpenAudioMod = { viewModel.setShowAudioModSheet(true) },
-                        onOpenEqualizer = { viewModel.setShowEqualizerSheet(true) },
-                        onOpenQueue = { viewModel.setShowQueueSheet(true) },
-                        onOpenSleepTimer = { viewModel.setShowSleepTimerSheet(true) }
-                    )
+                        }
+                    }
                 }
             }
 
@@ -1112,6 +1301,7 @@ private fun TempoApp(
                     stayOn = prefs.audioModStayOn,
                     audioEnergyFlow = viewModel.audioEnergy,
                     isPlaying = playback.isPlaying,
+                    accentOverride = globalArtPalette?.primary ?: palette.primary,
                     onDismiss = { viewModel.setShowAudioModSheet(false) },
                     onSetEnabled = viewModel::setAudioModEnabled,
                     onSetStayOn = viewModel::setAudioModStayOn,
@@ -1150,6 +1340,7 @@ private fun TempoApp(
                     currentIndex = playback.currentIndex,
                     isPlaying = playback.isPlaying,
                     allLibraryTracks = allTracks,
+                    accentOverride = globalArtPalette?.primary ?: palette.primary,
                     onDismiss = { viewModel.setShowQueueSheet(false) },
                     onJumpToIndex = viewModel::jumpToQueueIndex,
                     onMoveItem = viewModel::moveQueueItem,
@@ -1165,6 +1356,7 @@ private fun TempoApp(
                 SleepTimerSheet(
                     remainingMs = playback.sleepTimerRemainingMs,
                     endOfTrack = playback.sleepTimerEndOfTrack,
+                    accentOverride = globalArtPalette?.primary ?: palette.primary,
                     onDismiss = { viewModel.setShowSleepTimerSheet(false) },
                     onSelectMinutes = viewModel::startSleepTimerMinutes,
                     onSelectEndOfTrack = viewModel::startSleepTimerEndOfTrack,
@@ -1518,49 +1710,56 @@ private fun CustomBackgroundPreviewDialog(
 @Composable
 private fun TempoBottomNavigationBar(
     selectedTab: MainTab,
+    joinedToMiniPlayer: Boolean = false,
     onSelectTab: (MainTab) -> Unit
 ) {
     val palette = LocalTempoPalette.current
-    val capsuleShape = RoundedCornerShape(28.dp)
+    val navShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
+    val navBg = when {
+        palette.isCleanLight -> palette.background
+        palette.isLiquidGlass -> palette.glassBar
+        else -> palette.surface
+    }
+    val topCornerBackdrop = if (joinedToMiniPlayer) palette.darkSurface else ComposeColor.Transparent
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .background(topCornerBackdrop)
     ) {
         Surface(
-            shape = capsuleShape,
-            color = palette.glassBar,
-            border = BorderStroke(1.dp, palette.cardBorderBrush()),
-            shadowElevation = if (palette.isLight) 10.dp else 14.dp,
+            shape = navShape,
+            color = navBg,
+            border = if (!joinedToMiniPlayer && palette.isCleanLight) {
+                BorderStroke(1.dp, palette.borderSubtle)
+            } else if (!joinedToMiniPlayer && !palette.isLight) {
+                BorderStroke(1.dp, palette.borderSubtle)
+            } else null,
+            shadowElevation = if (palette.isCleanLight || joinedToMiniPlayer) 0.dp else 10.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(capsuleShape)
+                .clip(navShape)
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 MainTab.entries.forEach { tab ->
                     val selected = tab == selectedTab
-                    val pillColor by animateColorAsState(
-                        targetValue = if (selected) palette.primaryContainer else ComposeColor.Transparent,
-                        label = "nav_pill_${tab.name}"
-                    )
+                    val activeTint = if (palette.isCleanLight) palette.inkPrimary else palette.primary
                     val tint by animateColorAsState(
-                        targetValue = if (selected) palette.primary else palette.inkMuted,
+                        targetValue = if (selected) activeTint else palette.inkMuted,
                         label = "nav_tint_${tab.name}"
                     )
 
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(pillColor)
+                            .clip(RoundedCornerShape(18.dp))
                             .clickable { onSelectTab(tab) }
                             .padding(vertical = 8.dp)
                             .testTag("nav_tab_${tab.name.lowercase()}"),
@@ -1568,7 +1767,7 @@ private fun TempoBottomNavigationBar(
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(
-                                imageVector = tab.icon(selected),
+                                painter = painterResource(tab.iconRes(selected)),
                                 contentDescription = tab.label,
                                 tint = tint,
                                 modifier = Modifier.size(22.dp)
@@ -1577,7 +1776,7 @@ private fun TempoBottomNavigationBar(
                             Text(
                                 text = tab.label,
                                 style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                                 ),
                                 color = tint,
                                 maxLines = 1
@@ -1610,7 +1809,7 @@ private fun TempoNavigationRail(
             NavigationRailItem(
                 selected = selected,
                 onClick = { onSelectTab(tab) },
-                icon = { Icon(tab.icon(selected), contentDescription = tab.label) },
+                icon = { Icon(painterResource(tab.iconRes(selected)), contentDescription = tab.label) },
                 label = { Text(tab.label, style = MaterialTheme.typography.labelSmall) },
                 colors = NavigationRailItemDefaults.colors(
                     selectedIconColor = palette.primary,
@@ -1624,9 +1823,10 @@ private fun TempoNavigationRail(
     }
 }
 
-private fun MainTab.icon(selected: Boolean): ImageVector = when (this) {
-    MainTab.MUSIC -> if (selected) Icons.Rounded.LibraryMusic else Icons.Outlined.LibraryMusic
-    MainTab.VIDEOS -> if (selected) Icons.Rounded.VideoLibrary else Icons.Outlined.VideoLibrary
-    MainTab.PLAYLISTS -> if (selected) Icons.Rounded.QueueMusic else Icons.Outlined.QueueMusic
-    MainTab.SETTINGS -> if (selected) Icons.Rounded.Settings else Icons.Outlined.Settings
+@DrawableRes
+private fun MainTab.iconRes(selected: Boolean): Int = when (this) {
+    MainTab.MUSIC -> if (selected) R.drawable.ic_ui_library_music_filled else R.drawable.ic_ui_library_music
+    MainTab.VIDEOS -> if (selected) R.drawable.ic_ui_video_library_filled else R.drawable.ic_ui_video_library
+    MainTab.PLAYLISTS -> if (selected) R.drawable.ic_ui_queue_music_filled else R.drawable.ic_ui_queue_music
+    MainTab.SETTINGS -> if (selected) R.drawable.ic_ui_settings_filled else R.drawable.ic_ui_settings
 }

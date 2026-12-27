@@ -28,17 +28,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import com.example.R
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -47,6 +48,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,11 +65,14 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import com.example.intelligence.SpectrumData
 import com.example.playback.PlaybackEngineBridge
+import com.example.ui.motion.CoverBounds
 import com.example.ui.motion.LocalMotionConfig
 import com.example.ui.theme.CoverPalette
 import com.example.ui.theme.LocalTempoPalette
@@ -77,6 +84,24 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
+val LocalTempoAnimationsActive = compositionLocalOf { true }
+
+@Composable
+fun rememberIsLifecycleStarted(): Boolean {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isStarted by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, _ ->
+            isStarted = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    return isStarted
+}
+
 /**
  * Custom animated Sun emblem with radiant rays that gently rotate when active.
  */
@@ -84,10 +109,12 @@ import kotlin.math.sin
 fun AnimatedSunIcon(
     isSelected: Boolean,
     tint: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isVisible: Boolean = true
 ) {
     val motion = LocalMotionConfig.current
-    val rayAngle = if (isSelected && motion.enableSpringPhysics) {
+    val animActive = rememberIsLifecycleStarted() && isVisible && LocalTempoAnimationsActive.current
+    val rayAngle = if (isSelected && motion.enableSpringPhysics && animActive) {
         val transition = rememberInfiniteTransition(label = "sun_rays")
         val a by transition.animateFloat(
             initialValue = 0f,
@@ -147,10 +174,12 @@ fun AnimatedSunIcon(
 fun AnimatedMoonIcon(
     isSelected: Boolean,
     tint: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isVisible: Boolean = true
 ) {
     val motion = LocalMotionConfig.current
-    val twinkle = if (isSelected && motion.enableSpringPhysics) {
+    val animActive = rememberIsLifecycleStarted() && isVisible && LocalTempoAnimationsActive.current
+    val twinkle = if (isSelected && motion.enableSpringPhysics && animActive) {
         val transition = rememberInfiniteTransition(label = "moon_twinkle")
         val t by transition.animateFloat(
             initialValue = 0.4f,
@@ -453,15 +482,31 @@ fun TempoRadialArtworkVisualizer(
     coverArtBytes: ByteArray? = null,
     artworkRevision: Int = 0,
     contentZoom: Float = 1f,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isVisible: Boolean = true,
+    hideCoverArt: Boolean = false,
+    onCoverBoundsChanged: ((CoverBounds) -> Unit)? = null
 ) {
     val palette = LocalTempoPalette.current
     val motion = LocalMotionConfig.current
     val density = LocalDensity.current
+    val lifecycleStarted = rememberIsLifecycleStarted()
+    val vizUiVisible = isVisible && lifecycleStarted
 
     val clampedStrength = visualizerStrength.coerceIn(0.2f, 2.0f)
     val vizEnabled = motion.enableVisualizer
     val engine = remember { SpectrumVisualizerEngine() }
+
+    // Register live FFT consumer ONLY when the visualizer UI is actively visible & started
+    DisposableEffect(vizEnabled, vizUiVisible, isPlaying) {
+        val needsLiveFft = vizEnabled && vizUiVisible && isPlaying
+        if (needsLiveFft) {
+            PlaybackEngineBridge.registerVisualizerConsumer(true)
+            onDispose { PlaybackEngineBridge.registerVisualizerConsumer(false) }
+        } else {
+            onDispose { }
+        }
+    }
 
     // Load cached Phase 1 SpectrumData off the main thread for the active track
     var loadedSpectrum by remember(trackUri) { mutableStateOf<SpectrumData?>(null) }
@@ -492,11 +537,11 @@ fun TempoRadialArtworkVisualizer(
 
     // Updated inside withFrameNanos; read ONLY inside Canvas draw / graphicsLayer lambdas
     var frameTick by remember { mutableLongStateOf(0L) }
-    var showVizCanvas by remember { mutableStateOf(isPlaying && vizEnabled) }
+    var showVizCanvas by remember { mutableStateOf(isPlaying && vizEnabled && vizUiVisible) }
 
-    LaunchedEffect(isPlaying, vizEnabled, trackUri) {
-        if (!vizEnabled) {
-            engine.reset()
+    LaunchedEffect(isPlaying, vizEnabled, vizUiVisible, trackUri) {
+        if (!vizEnabled || !vizUiVisible) {
+            if (!vizEnabled) engine.reset()
             showVizCanvas = false
             frameTick++
             return@LaunchedEffect
@@ -706,6 +751,22 @@ fun TempoRadialArtworkVisualizer(
         Box(
             modifier = Modifier
                 .fillMaxSize(0.68f)
+                .then(
+                    if (onCoverBoundsChanged != null) {
+                        Modifier.onGloballyPositioned { coords ->
+                            val pos = coords.positionInRoot()
+                            val bounds = CoverBounds(
+                                left = pos.x,
+                                top = pos.y,
+                                width = coords.size.width.toFloat(),
+                                height = coords.size.height.toFloat()
+                            )
+                            if (bounds.isValid) {
+                                onCoverBoundsChanged(bounds)
+                            }
+                        }
+                    } else Modifier
+                )
                 .graphicsLayer {
                     val s = if (vizEnabled) {
                         val tick = frameTick
@@ -713,12 +774,17 @@ fun TempoRadialArtworkVisualizer(
                     } else 1f
                     scaleX = s
                     scaleY = s
+                    alpha = if (hideCoverArt) 0f else 1f
                 }
-                .shadow(
-                    elevation = if (isPlaying) 28.dp else 18.dp,
-                    shape = CircleShape,
-                    ambientColor = artworkShadow.copy(alpha = 0.65f),
-                    spotColor = artworkShadow.copy(alpha = 0.72f)
+                .then(
+                    if (!palette.isLiquidGlass) {
+                        Modifier.shadow(
+                            elevation = if (isPlaying) 28.dp else 18.dp,
+                            shape = CircleShape,
+                            ambientColor = artworkShadow.copy(alpha = 0.65f),
+                            spotColor = artworkShadow.copy(alpha = 0.72f)
+                        )
+                    } else Modifier
                 )
                 .clip(CircleShape)
                 .border(
@@ -845,11 +911,13 @@ fun AnimatedFavoriteHeartButton(
                 }
             }
             Icon(
-                imageVector = if (isFavorite) {
-                    Icons.Rounded.Favorite
-                } else {
-                    Icons.Rounded.FavoriteBorder
-                },
+                painter = painterResource(
+                    if (isFavorite) {
+                        R.drawable.ic_ui_favorite
+                    } else {
+                        R.drawable.ic_ui_favorite_border
+                    }
+                ),
                 contentDescription = if (isFavorite) "Remove favorite" else "Add to favorites",
                 tint = if (isFavorite) activeTint else inactiveTint,
                 modifier = Modifier

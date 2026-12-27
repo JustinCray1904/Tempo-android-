@@ -23,14 +23,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -60,10 +52,12 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.data.lyrics.LyricsSource
 import com.example.data.lyrics.TrackLyrics
 import com.example.ui.theme.LocalTempoPalette
@@ -172,7 +166,7 @@ fun NowPlayingLyricsCard(
                             modifier = Modifier.padding(horizontal = 24.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.TextFields,
+                                painter = painterResource(R.drawable.ic_ui_text_fields),
                                 contentDescription = null,
                                 tint = palette.inkMuted,
                                 modifier = Modifier.size(44.dp)
@@ -203,7 +197,7 @@ fun NowPlayingLyricsCard(
                                     ),
                                     modifier = Modifier.testTag("lyrics_pick_file_button")
                                 ) {
-                                    Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Icon(painterResource(R.drawable.ic_ui_folder_open), contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text("Pick File")
                                 }
@@ -218,7 +212,7 @@ fun NowPlayingLyricsCard(
                                     ),
                                     modifier = Modifier.testTag("lyrics_search_online_button")
                                 ) {
-                                    Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Icon(painterResource(R.drawable.ic_ui_search), contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text("Search Online")
                                 }
@@ -352,10 +346,10 @@ private fun LyricsControlsHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        val badgeIcon = when {
-            lyrics?.isSynced == true -> Icons.Rounded.GraphicEq
-            lyrics != null -> Icons.Rounded.TextFields
-            else -> Icons.Rounded.Search
+        val badgeIconRes = when {
+            lyrics?.isSynced == true -> R.drawable.ic_ui_graphic_eq_filled
+            lyrics != null -> R.drawable.ic_ui_text_fields
+            else -> R.drawable.ic_ui_search
         }
         val badgeText = when {
             lyrics?.isSynced == true && lyrics.isApproximate -> "Synced Lyrics • Approx timing"
@@ -374,7 +368,7 @@ private fun LyricsControlsHeader(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
-                    imageVector = badgeIcon,
+                    painter = painterResource(badgeIconRes),
                     contentDescription = null,
                     tint = if (palette.isLight) accentColor else Color.White.copy(alpha = 0.92f),
                     modifier = Modifier.size(14.dp)
@@ -395,7 +389,7 @@ private fun LyricsControlsHeader(
                     modifier = Modifier.testTag("clear_lyrics_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.DeleteOutline,
+                        painter = painterResource(R.drawable.ic_ui_delete_outline),
                         contentDescription = "Clear lyrics",
                         tint = palette.inkSecondary,
                         modifier = Modifier.size(19.dp)
@@ -407,7 +401,7 @@ private fun LyricsControlsHeader(
                 modifier = Modifier.testTag("retry_lyrics_button")
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Refresh,
+                    painter = painterResource(R.drawable.ic_ui_refresh),
                     contentDescription = "Retry lyrics fetch",
                     tint = palette.inkSecondary,
                     modifier = Modifier.size(19.dp)
@@ -418,7 +412,7 @@ private fun LyricsControlsHeader(
                 modifier = Modifier.testTag("try_again_lyrics_button")
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Search,
+                    painter = painterResource(R.drawable.ic_ui_search),
                     contentDescription = "Search / Edit lyrics query",
                     tint = if (palette.isLight) accentColor else Color.White.copy(alpha = 0.92f),
                     modifier = Modifier.size(19.dp)
@@ -429,7 +423,7 @@ private fun LyricsControlsHeader(
                 modifier = Modifier.testTag("close_lyrics_button")
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Close,
+                    painter = painterResource(R.drawable.ic_ui_close),
                     contentDescription = "Close lyrics",
                     tint = palette.inkPrimary,
                     modifier = Modifier.size(20.dp)

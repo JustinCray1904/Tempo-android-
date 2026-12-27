@@ -816,6 +816,14 @@ class TempoRepository(private val context: Context) {
         dao.replacePlaylistTracks(playlistId, updated)
     }
 
+    suspend fun moveTrackInPlaylist(playlistId: Long, fromIndex: Int, toIndex: Int) {
+        val current = dao.getPlaylistTracks(playlistId).map { it.trackUri }
+        val reordered = com.example.ui.components.moveListItem(current, fromIndex, toIndex)
+        if (reordered !== current) {
+            dao.replacePlaylistTracks(playlistId, reordered)
+        }
+    }
+
     class ModAlreadyExistsException(val modName: String) :
         IllegalStateException("A custom mod named \"$modName\" already exists.")
 

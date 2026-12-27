@@ -42,26 +42,33 @@ object SongMatcher {
      * 4. When `q.artist` is unknown, length must be within 10 s (or candidate must be rank 0 if missing duration).
      * 5. Rejects candidates when there are no tokens to compare.
      */
-    fun tryScore(q: SongQuery, c: SongCandidate): Double? {
-        if (c.title.isEmpty() || q.clean.isEmpty()) return null
+    fun tryScore(q: SongQuery, c: SongCandidate): Double? = evaluateCandidate(q, c).first
+
+    /**
+     * Evaluates [c] against [q] and returns `(score, reason)` where `score` is non-null
+     * when accepted and `reason` records the exact accept score or rejection reason for logging.
+     */
+    fun evaluateCandidate(q: SongQuery, c: SongCandidate): Pair<Double?, String> {
+        if (c.title.isEmpty() || q.clean.isEmpty()) return null to "empty_input"
 
         var titleWords = SongText.tokens(SongText.stripBrackets(c.title))
         if (titleWords.isEmpty()) titleWords = SongText.tokens(c.title)
-        if (titleWords.isEmpty()) return null
+        if (titleWords.isEmpty()) return null to "no_candidate_title_tokens"
 
         for (w in titleWords) {
-            if (!SongText.containsToken(q.raw, w)) return null
+            if (!SongText.containsToken(q.raw, w)) return null to "missing_title_word:$w"
         }
 
         val explained = SongText.tokens("${c.title} ${c.artist}")
-        if (explained.isEmpty()) return null
+        if (explained.isEmpty()) return null to "empty_explained"
 
         var hit = 0
         for (w in q.clean) {
             if (SongText.containsToken(explained, w)) hit++
         }
         val coverage = hit.toDouble() / q.clean.size.toDouble()
-        if (coverage < 0.7) return null
+        val covPct = (coverage * 100.0).toInt()
+        if (coverage < 0.7) return null to "low_coverage:${covPct}%"
 
         val artistKnown = q.artist.isNotEmpty()
         var artistOk = false
@@ -79,7 +86,7 @@ object SongMatcher {
                     break
                 }
             }
-            if (!artistOk) return null
+            if (!artistOk) return null to "artist_mismatch(expected='${q.artist}',got='${c.artist}')"
         }
 
         var score = 50.0 + 30.0 * coverage
@@ -95,15 +102,20 @@ object SongMatcher {
                 d <= 30.0 -> -10.0
                 else -> -25.0
             }
-            if (!artistKnown && d > 10.0) return null
+            if (!artistKnown && d > 10.0) return null to "duration_gap_no_artist:${d.toInt()}s"
         } else if (!artistKnown && c.rank > 0) {
-            return null
+            return null to "rank_gt0_no_artist"
         }
 
         if (!q.junkWanted && SongText.JUNK.containsMatchIn("${c.title} ${c.album}")) {
             score -= 50.0
         }
         score -= c.rank * 0.5
-        return if (score >= ACCEPT) score else null
+        val roundedScore = (score * 10.0).toInt() / 10.0
+        return if (score >= ACCEPT) {
+            score to "accepted:$roundedScore"
+        } else {
+            null to "low_score:$roundedScore"
+        }
     }
 }

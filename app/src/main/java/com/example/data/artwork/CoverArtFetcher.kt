@@ -14,6 +14,7 @@ import com.example.data.matching.SongResolver
 import com.example.data.matching.SongText
 import com.example.data.matching.TextMatch
 import com.example.data.model.Track
+import com.example.diagnostics.TempoCoverDiag
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -94,13 +95,18 @@ class CoverArtFetcher(
         youtubeFallbackEnabled: Boolean = false,
         forceRefresh: Boolean = false
     ): CoverArtFetchResult = withContext(Dispatchers.IO) {
+        TempoCoverDiag.d(
+            "CoverFetch start hash=$contentHash title='${track.title}' artist='${track.artist}' album='${track.album}' yt=$youtubeFallbackEnabled force=$forceRefresh override='$overrideQuery'"
+        )
         if (forceRefresh) {
             assetCache.clearNoCover(contentHash)
         } else if (assetCache.isRecentlyNoCover(contentHash)) {
+            TempoCoverDiag.d("CoverFetch skipped due to cached .none hash=$contentHash")
             return@withContext CoverArtFetchResult.NotFound()
         }
 
         if (!isOnlineCheck()) {
+            TempoCoverDiag.d("CoverFetch offline hash=$contentHash")
             return@withContext CoverArtFetchResult.Offline()
         }
 
@@ -113,19 +119,24 @@ class CoverArtFetcher(
         val local = SongText.local(track.uri, tags)
         val identity = songResolver.resolve(track.uri, tags)
         if (identity.title.isEmpty() && local.second.isEmpty()) {
+            TempoCoverDiag.w("CoverFetch aborted empty title hash=$contentHash uri=${track.uri}")
             return@withContext CoverArtFetchResult.NotFound()
         }
+
+        var anyRequestFailed = false
 
         // 1. Matched Deezer / iTunes cover from shared SongResolver
         val catalogueCandidates = identity.coverUrls.filterNot { assetCache.isBadCoverUrl(contentHash, it) }
         for (url in catalogueCandidates) {
-            val saved = downloadValidateAndSave(contentHash, url)
+            val (saved, failed) = downloadValidateAndSaveWithStatus(contentHash, url)
+            if (failed) anyRequestFailed = true
             if (saved != null) {
                 val label = if (url.contains("dzcdn.net", ignoreCase = true) || url.contains("deezer", ignoreCase = true)) {
                     "Deezer"
                 } else {
                     "iTunes"
                 }
+                TempoCoverDiag.d("CoverFetch success source=$label hash=$contentHash bytes=${saved.size}")
                 return@withContext CoverArtFetchResult.Success(saved, label, url)
             }
         }
@@ -133,10 +144,13 @@ class CoverArtFetcher(
         // 2. iTunes album cover search (strict album + artist match)
         val album = tags.album.trim().ifEmpty { identity.album }
         if (identity.artist.isNotEmpty() && album.isNotEmpty() && songResolver.isItunesAvailable) {
-            val albumUrl = fetchItunesAlbumArtworkUrl(identity.artist, album)
+            val (albumUrl, albumReqFailed) = fetchItunesAlbumArtworkUrlChecked(identity.artist, album)
+            if (albumReqFailed) anyRequestFailed = true
             if (albumUrl != null && !assetCache.isBadCoverUrl(contentHash, albumUrl)) {
-                val saved = downloadValidateAndSave(contentHash, albumUrl)
+                val (saved, dlFailed) = downloadValidateAndSaveWithStatus(contentHash, albumUrl)
+                if (dlFailed) anyRequestFailed = true
                 if (saved != null) {
+                    TempoCoverDiag.d("CoverFetch success source=iTunesAlbum hash=$contentHash bytes=${saved.size}")
                     return@withContext CoverArtFetchResult.Success(saved, "iTunes Album", albumUrl)
                 }
             }
@@ -144,18 +158,20 @@ class CoverArtFetcher(
 
         // 3. MusicBrainz + Cover Art Archive (`front-500`, strict title + artist-credit)
         if (identity.artist.isNotEmpty()) {
-            val mbResult = fetchFromMusicBrainz(
+            val (mbResult, mbFailed) = fetchFromMusicBrainzChecked(
                 contentHash = contentHash,
                 artist = identity.artist,
                 title = identity.titleBare,
                 album = album
             )
+            if (mbFailed) anyRequestFailed = true
             if (mbResult != null) {
                 val squared = imageProcessor(mbResult.second)
                 if (squared != null) {
                     assetCache.writeCoverBytes(contentHash, squared)
                     assetCache.writeCoverUrl(contentHash, mbResult.first)
                     assetCache.clearNoCover(contentHash)
+                    TempoCoverDiag.d("CoverFetch success source=MusicBrainz hash=$contentHash bytes=${squared.size}")
                     return@withContext CoverArtFetchResult.Success(squared, "MusicBrainz", mbResult.first)
                 }
             }
@@ -164,57 +180,120 @@ class CoverArtFetcher(
         // 4. Optional YouTube fallback (STRICTLY LAST, ONLY when opt-in switch is ON)
         var youtubeFailed = false
         if (youtubeFallbackEnabled) {
-            val ytResult = try {
-                val videoId = YouTubeCovers.idFromFile(track.uri, tags.comment)
-                    ?: YouTubeCovers.idFromFile(track.title, tags.comment)
-                    ?: youTubeCovers.searchVideoId(local.first, local.second, tags.durationSeconds)
-                if (videoId != null) {
-                    youTubeCovers.fetchThumbnail(videoId) { candidateUrl ->
+            var videoId: String? = YouTubeCovers.idFromFile(track.uri, tags.comment)
+                ?: YouTubeCovers.idFromFile(track.title, tags.comment)
+            if (videoId == null) {
+                val searchOutcome = try {
+                    youTubeCovers.searchVideoIdWithOutcome(local.first, local.second, tags.durationSeconds)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    TempoCoverDiag.w("YT search threw exception: ${e.message}")
+                    YouTubeCovers.SearchOutcome.Failed("exception")
+                }
+                when (searchOutcome) {
+                    is YouTubeCovers.SearchOutcome.Found -> videoId = searchOutcome.videoId
+                    is YouTubeCovers.SearchOutcome.Failed -> {
+                        youtubeFailed = true
+                        anyRequestFailed = true
+                    }
+                    is YouTubeCovers.SearchOutcome.NoMatch -> Unit
+                }
+            }
+            if (videoId != null) {
+                val thumbOutcome = try {
+                    youTubeCovers.fetchThumbnailWithOutcome(videoId) { candidateUrl ->
                         assetCache.isBadCoverUrl(contentHash, candidateUrl)
                     }
-                } else {
-                    null
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    TempoCoverDiag.w("YT thumb threw exception: ${e.message}")
+                    YouTubeCovers.ThumbOutcome.Failed("exception")
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                youtubeFailed = true
-                null
-            }
-
-            if (ytResult != null) {
-                assetCache.writeCoverBytes(contentHash, ytResult.bytes)
-                assetCache.writeCoverUrl(contentHash, ytResult.url)
-                assetCache.clearNoCover(contentHash)
-                return@withContext CoverArtFetchResult.Success(ytResult.bytes, "YouTube", ytResult.url)
+                when (thumbOutcome) {
+                    is YouTubeCovers.ThumbOutcome.Found -> {
+                        val ytResult = thumbOutcome.result
+                        assetCache.writeCoverBytes(contentHash, ytResult.bytes)
+                        assetCache.writeCoverUrl(contentHash, ytResult.url)
+                        assetCache.clearNoCover(contentHash)
+                        TempoCoverDiag.d("CoverFetch success source=YouTube hash=$contentHash bytes=${ytResult.bytes.size}")
+                        return@withContext CoverArtFetchResult.Success(ytResult.bytes, "YouTube", ytResult.url)
+                    }
+                    is YouTubeCovers.ThumbOutcome.Failed -> {
+                        youtubeFailed = true
+                        anyRequestFailed = true
+                    }
+                    is YouTubeCovers.ThumbOutcome.NotFound -> Unit
+                }
             }
         }
 
-        // Save "no cover" for 2 days ONLY when a catalog actually answered AND YouTube did not fail
-        if (identity.answered && !youtubeFailed) {
+        // Save "no cover" for 2 days ONLY when a catalog actually answered AND no request (including YouTube) failed
+        if (identity.answered && !youtubeFailed && !anyRequestFailed) {
+            TempoCoverDiag.d("CoverFetch marking .none hash=$contentHash (answered=true no failures)")
             assetCache.markNoCover(contentHash)
+        } else {
+            TempoCoverDiag.w(
+                "CoverFetch skipping .none hash=$contentHash answered=${identity.answered} ytFailed=$youtubeFailed reqFailed=$anyRequestFailed"
+            )
         }
         CoverArtFetchResult.NotFound()
     }
 
-    private suspend fun downloadValidateAndSave(contentHash: String, url: String): ByteArray? {
-        if (!url.startsWith("https://", ignoreCase = true)) return null
+    private suspend fun downloadValidateAndSaveWithStatus(
+        contentHash: String,
+        rawUrl: String
+    ): Pair<ByteArray?, Boolean> {
+        val url = when {
+            rawUrl.startsWith("https://", ignoreCase = true) -> rawUrl
+            rawUrl.startsWith("http://", ignoreCase = true) -> "https://" + rawUrl.substring(7)
+            else -> {
+                TempoCoverDiag.w("CoverFetch skipped unsupported url scheme: $rawUrl")
+                return null to false
+            }
+        }
         val resp = httpClient.getBytes(url, maxBytes = MAX_DOWNLOAD_BYTES)
-        if (resp.code !in 200..299) return null
-        val raw = resp.bytes ?: return null
-        if (raw.size < MIN_IMAGE_BYTES) return null
-        val squared = imageProcessor(raw) ?: return null
-        if (!assetCache.writeCoverBytes(contentHash, squared)) return null
+        if (resp.code == -1 || resp.code == 403 || resp.code == 429 || resp.code >= 500) {
+            TempoCoverDiag.w("CoverFetch image HTTP failure code=${resp.code} url=$url")
+            return null to true
+        }
+        if (resp.code !in 200..299) {
+            TempoCoverDiag.d("CoverFetch image absent code=${resp.code} url=$url")
+            return null to false
+        }
+        val raw = resp.bytes
+        if (raw == null) {
+            TempoCoverDiag.w("CoverFetch image null bytes url=$url")
+            return null to true
+        }
+        if (raw.size < MIN_IMAGE_BYTES) {
+            TempoCoverDiag.w("CoverFetch image too small (${raw.size}B) url=$url")
+            return null to false
+        }
+        val squared = imageProcessor(raw)
+        if (squared == null) {
+            TempoCoverDiag.w("CoverFetch image decode/square failed (${raw.size}B) url=$url")
+            return null to false
+        }
+        if (!assetCache.writeCoverBytes(contentHash, squared)) return null to false
         assetCache.writeCoverUrl(contentHash, url)
         assetCache.clearNoCover(contentHash)
-        return squared
+        return squared to false
     }
 
-    private suspend fun fetchItunesAlbumArtworkUrl(artist: String, album: String): String? {
+    private suspend fun fetchItunesAlbumArtworkUrlChecked(artist: String, album: String): Pair<String?, Boolean> {
         val term = URLEncoder.encode("$artist $album", "UTF-8")
         val resp = httpClient.getText("https://itunes.apple.com/search?media=music&entity=album&limit=8&term=$term")
-        if (resp.code !in 200..299 || resp.body.isNullOrBlank()) return null
-        return runCatching {
+        if (resp.code == -1 || resp.code == 403 || resp.code == 429 || resp.code >= 500) {
+            TempoCoverDiag.w("iTunes album search failed code=${resp.code} album='$album'")
+            return null to true
+        }
+        if (resp.code !in 200..299 || resp.body.isNullOrBlank()) {
+            TempoCoverDiag.d("iTunes album search empty code=${resp.code} album='$album'")
+            return null to false
+        }
+        val url = runCatching {
             val results = JSONObject(resp.body).optJSONArray("results") ?: return@runCatching null
             for (i in 0 until results.length()) {
                 val r = results.optJSONObject(i) ?: continue
@@ -223,6 +302,7 @@ class CoverArtFetcher(
                 val collection = r.optString("collectionName", "")
                 val foundArtist = r.optString("artistName", "")
                 if (!TextMatch.sameTitle(album, collection) || !TextMatch.sameArtist(artist, foundArtist)) {
+                    TempoCoverDiag.d("iTunes album rejected '$foundArtist - $collection'")
                     continue
                 }
                 return@runCatching art
@@ -231,30 +311,48 @@ class CoverArtFetcher(
             }
             null
         }.getOrNull()
+        return url to false
     }
 
-    private suspend fun fetchFromMusicBrainz(
+    private suspend fun fetchFromMusicBrainzChecked(
         contentHash: String,
         artist: String,
         title: String,
         album: String
-    ): Pair<String, ByteArray>? {
+    ): Pair<Pair<String, ByteArray>?, Boolean> {
         fun plain(s: String) = s.replace('"', ' ').replace('\\', ' ')
         val query = "recording:\"${plain(title)}\" AND artist:\"${plain(artist)}\""
         val encoded = URLEncoder.encode(query, "UTF-8")
         val resp = httpClient.getText("https://musicbrainz.org/ws/2/recording/?fmt=json&limit=8&query=$encoded")
-        if (resp.code !in 200..299 || resp.body.isNullOrBlank()) return null
+        if (resp.code == -1 || resp.code == 403 || resp.code == 429 || resp.code >= 500) {
+            TempoCoverDiag.w("MusicBrainz search failed code=${resp.code} title='$title'")
+            return null to true
+        }
+        if (resp.code !in 200..299 || resp.body.isNullOrBlank()) {
+            TempoCoverDiag.d("MusicBrainz search empty code=${resp.code} title='$title'")
+            return null to false
+        }
 
+        var caaFailed = false
         val releaseIds = parseMusicBrainzReleaseIds(resp.body, artist, title, album)
+        TempoCoverDiag.d("MusicBrainz releases=${releaseIds.size} for '$artist - $title'")
         for (id in releaseIds.take(4)) {
             val url = "https://coverartarchive.org/release/$id/front-500"
             if (assetCache.isBadCoverUrl(contentHash, url)) continue
             val artResp = httpClient.getBytes(url, maxBytes = MAX_DOWNLOAD_BYTES)
-            if (artResp.code !in 200..299) continue
+            if (artResp.code == -1 || artResp.code == 403 || artResp.code == 429 || artResp.code >= 500) {
+                caaFailed = true
+                TempoCoverDiag.w("CoverArtArchive HTTP error code=${artResp.code} url=$url")
+                continue
+            }
+            if (artResp.code !in 200..299) {
+                TempoCoverDiag.d("CoverArtArchive absent code=${artResp.code} url=$url")
+                continue
+            }
             val bytes = artResp.bytes ?: continue
-            if (bytes.size >= MIN_IMAGE_BYTES) return url to bytes
+            if (bytes.size >= MIN_IMAGE_BYTES) return (url to bytes) to false
         }
-        return null
+        return null to caaFailed
     }
 
     companion object {

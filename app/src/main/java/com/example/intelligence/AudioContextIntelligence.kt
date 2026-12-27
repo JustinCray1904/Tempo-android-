@@ -1,5 +1,7 @@
 package com.example.intelligence
 
+import android.app.ActivityManager
+import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -19,6 +21,7 @@ import android.provider.OpenableColumns
 import androidx.compose.runtime.Immutable
 import com.example.data.model.BuiltInPresets
 import com.example.data.model.Track
+import com.example.diagnostics.TempoDiag
 import java.io.File
 import java.nio.ByteOrder
 import java.security.MessageDigest
@@ -37,13 +40,37 @@ data class AudioContextHint(
 
 data class SinglePassAnalysisResult(
     val entry: AudioAnalysisEntry,
-    val spectrum: SpectrumData?
+    val spectrum: SpectrumData?,
+    val waveformPeaks: FloatArray? = null
 )
 
 data class FileFingerprint(
     val sizeBytes: Long = -1L,
     val lastModifiedMs: Long = -1L
 )
+
+data class BatteryRestrictionStatus(
+    val isPowerSaveMode: Boolean,
+    val isIgnoringBatteryOptimizations: Boolean,
+    val isBackgroundRestricted: Boolean,
+    val appStandbyBucket: Int
+) {
+    fun toLogString(): String {
+        val bucketName = when {
+            appStandbyBucket < 0 -> "unknown"
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> when (appStandbyBucket) {
+                UsageStatsManager.STANDBY_BUCKET_ACTIVE -> "ACTIVE(10)"
+                UsageStatsManager.STANDBY_BUCKET_WORKING_SET -> "WORKING_SET(20)"
+                UsageStatsManager.STANDBY_BUCKET_FREQUENT -> "FREQUENT(30)"
+                UsageStatsManager.STANDBY_BUCKET_RARE -> "RARE(40)"
+                45 -> "RESTRICTED(45)"
+                else -> appStandbyBucket.toString()
+            }
+            else -> appStandbyBucket.toString()
+        }
+        return "powerSave=$isPowerSaveMode, ignoringDoze=$isIgnoringBatteryOptimizations, bgRestricted=$isBackgroundRestricted, standbyBucket=$bucketName"
+    }
+}
 
 /**
  * Pillar 4 & 5: Audio/DSP-Aware + Battery-Paced Background Intelligence
@@ -253,6 +280,30 @@ object AudioContextIntelligence {
         return pct >= 25
     }
 
+    fun inspectBatteryRestrictions(context: Context): BatteryRestrictionStatus {
+        val pm = context.getSystemService(PowerManager::class.java)
+        val am = context.getSystemService(ActivityManager::class.java)
+        val usm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching { context.getSystemService(UsageStatsManager::class.java) }.getOrNull()
+        } else null
+        val isPowerSave = runCatching { pm?.isPowerSaveMode == true }.getOrDefault(false)
+        val ignoringOpt = runCatching {
+            pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+        }.getOrDefault(false)
+        val bgRestricted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching { am?.isBackgroundRestricted == true }.getOrDefault(false)
+        } else false
+        val bucket = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching { usm?.appStandbyBucket ?: -1 }.getOrDefault(-1)
+        } else -1
+        return BatteryRestrictionStatus(
+            isPowerSaveMode = isPowerSave,
+            isIgnoringBatteryOptimizations = ignoringOpt,
+            isBackgroundRestricted = bgRestricted,
+            appStandbyBucket = bucket
+        )
+    }
+
     fun readFileFingerprint(context: Context, uriString: String): FileFingerprint {
         if (uriString.isBlank()) return FileFingerprint()
         val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return FileFingerprint()
@@ -317,6 +368,7 @@ object AudioContextIntelligence {
         track: Track,
         mood: SmartMoodCategory,
         spectrumKey: String? = null,
+        waveformKey: String? = spectrumKey,
         isCancelled: () -> Boolean = { false }
     ): Pair<String, SinglePassAnalysisResult>? {
         if (isCancelled()) return null
@@ -372,10 +424,16 @@ object AudioContextIntelligence {
                     contentHash = digest.digest().joinToString("") { "%02x".format(it) }.take(24)
                 }
             }
-            if (isCancelled()) return null
+            if (isCancelled()) {
+                TempoDiag.d("analysis cancelled pre-decode track=${track.title}")
+                return null
+            }
 
             // 2. Single-pass sequential decode for spectrum + EBU R128 loudness + silence bounds
+            val decodeStartMs = System.currentTimeMillis()
             val decoded = decodeSinglePass(context, uri, track.durationMs, isCancelled)
+            val decodeElapsedMs = System.currentTimeMillis() - decodeStartMs
+            TempoDiag.d("analysis decode track=${track.title} ok=${decoded != null} elapsedMs=$decodeElapsedMs cancelled=${isCancelled()}")
             if (isCancelled()) return null
 
             val lufs = decoded?.integratedLufs
@@ -388,6 +446,7 @@ object AudioContextIntelligence {
             val silence = decoded?.silenceBounds
             val harmonic = SmartQueueEngine.estimateHarmonicProfile(contentHash, track.title, track.durationMs, mood)
             val spectrum = decoded?.spectrum
+            val waveformPeaks = decoded?.waveformPeaks
 
             val entry = AudioAnalysisEntry(
                 contentHash = contentHash,
@@ -406,10 +465,16 @@ object AudioContextIntelligence {
                 explicitGaplessTag = hasGaplessTag,
                 hasSpectrum = spectrum != null,
                 spectrumKey = if (spectrum != null) spectrumKey else null,
+                hasWaveform = waveformPeaks != null,
+                waveformKey = if (waveformPeaks != null) waveformKey else null,
                 analysisVersion = AudioAnalysisEntry.ANALYSIS_VERSION,
                 analyzedAtMs = System.currentTimeMillis()
             )
-            return contentHash to SinglePassAnalysisResult(entry = entry, spectrum = spectrum)
+            return contentHash to SinglePassAnalysisResult(
+                entry = entry,
+                spectrum = spectrum,
+                waveformPeaks = waveformPeaks
+            )
         } finally {
             if (prevPriority != null) runCatching { Process.setThreadPriority(prevPriority) }
             runCatching { javaThread.priority = prevJavaPriority }
@@ -420,7 +485,8 @@ object AudioContextIntelligence {
         val integratedLufs: Float?,
         val samplePeakLinear: Float,
         val silenceBounds: SilenceBoundsResult,
-        val spectrum: SpectrumData?
+        val spectrum: SpectrumData?,
+        val waveformPeaks: FloatArray?
     )
 
     private fun decodeSinglePass(
@@ -465,6 +531,7 @@ object AudioContextIntelligence {
             var loudness = LoudnessMeter(sampleRate, channelCount.coerceAtMost(2))
             var silence = SilenceBoundsDetector(sampleRate)
             var spectrumBuilder = if (buildSpectrum) SpectrumBuilder(sampleRate) else null
+            var waveformBuilder = WaveformBuilder()
 
             extractor.selectTrack(audioTrackIndex)
             codec = MediaCodec.createDecoderByType(mime)
@@ -515,6 +582,7 @@ object AudioContextIntelligence {
                             loudness = LoudnessMeter(sampleRate, channelCount.coerceAtMost(2))
                             silence = SilenceBoundsDetector(sampleRate)
                             spectrumBuilder = if (buildSpectrum) SpectrumBuilder(sampleRate) else null
+                            waveformBuilder = WaveformBuilder()
                         }
                         isFloatPcm = newFloat
                     }
@@ -542,6 +610,7 @@ object AudioContextIntelligence {
                                     loudness.pushFrame(l, r)
                                     silence.pushMono(mono)
                                     spectrumBuilder?.push(mono)
+                                    waveformBuilder.pushMono(mono)
                                 }
                             } else {
                                 val sb = outBuf.asShortBuffer()
@@ -560,6 +629,7 @@ object AudioContextIntelligence {
                                     loudness.pushFrame(l, r)
                                     silence.pushMono(mono)
                                     spectrumBuilder?.push(mono)
+                                    waveformBuilder.pushMono(mono)
                                 }
                             }
                         }
@@ -581,7 +651,8 @@ object AudioContextIntelligence {
                 integratedLufs = loudness.computeIntegratedLufs(),
                 samplePeakLinear = peakLinear,
                 silenceBounds = silence.build(),
-                spectrum = if (peakLinear < 0.0001f) null else spectrumBuilder?.build()
+                spectrum = if (peakLinear < 0.0001f) null else spectrumBuilder?.build(),
+                waveformPeaks = if (peakLinear < WaveformPeaks.SILENCE_PEAK_THRESHOLD) null else waveformBuilder.build()
             )
         } catch (_: Exception) {
             null

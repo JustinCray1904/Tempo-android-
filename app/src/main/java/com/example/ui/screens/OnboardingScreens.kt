@@ -37,13 +37,6 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.LibraryMusic
-import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -62,7 +55,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -75,7 +67,9 @@ import com.example.R
 import com.example.data.model.TempoAccentColor
 import com.example.data.model.TempoThemeMode
 import com.example.ui.components.TempoAppBackdrop
+import com.example.ui.icons.TempoIconRef
 import com.example.ui.icons.TempoIcons
+import com.example.ui.icons.asPainter
 import com.example.ui.motion.LocalMotionConfig
 import com.example.ui.theme.LocalTempoPalette
 import com.example.ui.theme.MonoBadgeStyle
@@ -206,7 +200,7 @@ private data class OnboardingSlide(
     val badge: String,
     val title: String,
     val description: String,
-    val icon: ImageVector,
+    val icon: TempoIconRef,
     val highlight: String
 )
 
@@ -233,28 +227,28 @@ fun TempoOnboardingScreen(
                 badge = "OFFLINE FIRST",
                 title = "Your Music, Ready Now",
                 description = "Scan your phone's local music library or import any folder with zero ads. Your tracks, covers, and playlists stay 100% offline on your device.",
-                icon = Icons.Rounded.LibraryMusic,
+                icon = TempoIconRef.Res(R.drawable.ic_ui_library_music),
                 highlight = "100% offline library"
             ),
             OnboardingSlide(
                 badge = "DUAL-DECK ENGINE",
                 title = "Crossfade & Gapless Flow",
                 description = "Blend back-to-back songs with smooth equal-power crossfade (2–12s) or listen with zero silence in Gapless mode, powered by native Media3.",
-                icon = TempoIcons.CrossfadeOverlap,
+                icon = TempoIconRef.Vector(TempoIcons.CrossfadeOverlap),
                 highlight = "Equal-power 2–12s blend"
             ),
             OnboardingSlide(
                 badge = "LIVE AUDIO DSP",
                 title = "Studio Audio Mod",
                 description = "Tap Audio Mod for Slowed + Reverb, Daycore, Bass Boost, Lo-fi & more — plus save or share your own .tempmod presets with clean Tape Mode resampling.",
-                icon = Icons.Rounded.GraphicEq,
+                icon = TempoIconRef.Res(R.drawable.ic_ui_graphic_eq),
                 highlight = "11 built-in presets"
             ),
             OnboardingSlide(
                 badge = "PERSONALIZE",
                 title = "Make Tempo Yours",
-                description = "Switch between Dark, Light, or Apple Liquid Glass and pick your signature accent color below anytime — and watch local videos with clean bypassed audio.",
-                icon = Icons.Rounded.Palette,
+                description = "Switch between Dark, Light, Clean, or Liquid Glass and pick your signature accent color below anytime — and watch local videos with clean bypassed audio.",
+                icon = TempoIconRef.Res(R.drawable.ic_ui_palette),
                 highlight = "Live preview"
             )
         )
@@ -346,7 +340,7 @@ fun TempoOnboardingScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = slide.icon,
+                            painter = slide.icon.asPainter(),
                             contentDescription = slide.title,
                             tint = palette.primary,
                             modifier = Modifier.size(50.dp)
@@ -430,6 +424,7 @@ fun TempoOnboardingScreen(
                                                                 TempoThemeMode.DARK -> "Dark"
                                                                 TempoThemeMode.SYSTEM -> "System"
                                                                 TempoThemeMode.LIQUID_GLASS -> "Glass"
+                                                                TempoThemeMode.CLEAN_LIGHT -> "Clean"
                                                             },
                                                             style = MaterialTheme.typography.labelLarge.copy(
                                                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
@@ -479,7 +474,7 @@ fun TempoOnboardingScreen(
                                             ) {
                                                 if (selected) {
                                                     Icon(
-                                                        Icons.Rounded.Check,
+                                                        painterResource(R.drawable.ic_ui_check),
                                                         contentDescription = "${option.label} selected",
                                                         tint = if (palette.isLight) Color.White else Color(option.darkOnPrimaryHex),
                                                         modifier = Modifier.size(14.dp)
@@ -552,7 +547,7 @@ fun TempoOnboardingScreen(
                         )
                         Spacer(Modifier.width(8.dp))
                         Icon(
-                            imageVector = if (last) Icons.Rounded.PlayArrow else Icons.AutoMirrored.Rounded.ArrowForward,
+                            painter = painterResource(if (last) R.drawable.ic_ui_play_arrow else R.drawable.ic_ui_arrow_forward),
                             contentDescription = null,
                             modifier = Modifier.size(20.dp)
                         )

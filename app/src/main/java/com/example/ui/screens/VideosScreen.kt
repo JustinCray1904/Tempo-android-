@@ -2,6 +2,8 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -28,36 +30,13 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.CreateNewFolder
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.LibraryAdd
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.PlaylistAdd
-import androidx.compose.material.icons.rounded.PlaylistPlay
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Sort
-import androidx.compose.material.icons.rounded.Subtitles
-import androidx.compose.material.icons.rounded.VideoLibrary
-import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -107,6 +86,7 @@ import com.example.ui.components.SearchableMultiPickerSheet
 import com.example.ui.components.SelectableMediaRow
 import com.example.ui.components.SlidingCapsuleControl
 import com.example.ui.components.TempoBreathingEmptyEmblem
+import com.example.ui.motion.LocalMotionConfig
 import com.example.ui.motion.tempoPressScale
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.CircularProgressIndicator
@@ -228,7 +208,7 @@ fun VideosScreen(
                 modifier = Modifier.testTag("pick_video_folder_button")
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.CreateNewFolder,
+                    painter = painterResource(R.drawable.ic_ui_create_new_folder),
                     contentDescription = "Add video folder",
                     tint = palette.secondary,
                     modifier = Modifier.size(22.dp)
@@ -244,7 +224,7 @@ fun VideosScreen(
                     modifier = Modifier.testTag("search_videos_button")
                 ) {
                     Icon(
-                        imageVector = if (searchOpen) Icons.Rounded.Close else Icons.Rounded.Search,
+                        painter = painterResource(if (searchOpen) R.drawable.ic_ui_close else R.drawable.ic_ui_search),
                         contentDescription = if (searchOpen) "Close search" else "Search videos",
                         tint = if (searchOpen) palette.secondary else palette.inkPrimary,
                         modifier = Modifier.size(22.dp)
@@ -257,7 +237,7 @@ fun VideosScreen(
                 modifier = Modifier.testTag("scan_videos_button")
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Refresh,
+                    painter = painterResource(R.drawable.ic_ui_refresh),
                     contentDescription = "Scan device videos",
                     tint = palette.inkPrimary,
                     modifier = Modifier.size(22.dp)
@@ -270,7 +250,7 @@ fun VideosScreen(
                     modifier = Modifier.testTag("add_video_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Add,
+                        painter = painterResource(R.drawable.ic_ui_add),
                         contentDescription = "Video options",
                         tint = palette.secondary,
                         modifier = Modifier.size(26.dp)
@@ -285,7 +265,7 @@ fun VideosScreen(
                 ) {
                     DropdownMenuItem(
                         text = { Text("Select Video Folder", color = palette.inkPrimary) },
-                        leadingIcon = { Icon(Icons.Rounded.CreateNewFolder, null, tint = palette.secondary) },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_ui_create_new_folder), null, tint = palette.secondary) },
                         onClick = {
                             addMenuOpen = false
                             onPickVideoFolder()
@@ -293,7 +273,7 @@ fun VideosScreen(
                     )
                     DropdownMenuItem(
                         text = { Text("Pick from Gallery", color = palette.inkPrimary) },
-                        leadingIcon = { Icon(Icons.Rounded.VideoLibrary, null, tint = palette.primary) },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_ui_video_library), null, tint = palette.primary) },
                         onClick = {
                             addMenuOpen = false
                             onPickVideosPhotoPicker()
@@ -301,7 +281,7 @@ fun VideosScreen(
                     )
                     DropdownMenuItem(
                         text = { Text("Browse Video Files", color = palette.inkPrimary) },
-                        leadingIcon = { Icon(Icons.Rounded.FolderOpen, null, tint = palette.inkSecondary) },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_ui_folder_open), null, tint = palette.inkSecondary) },
                         onClick = {
                             addMenuOpen = false
                             onPickVideosFiles()
@@ -309,7 +289,7 @@ fun VideosScreen(
                     )
                     DropdownMenuItem(
                         text = { Text("New Video Playlist", color = palette.inkPrimary) },
-                        leadingIcon = { Icon(Icons.Rounded.PlaylistAdd, null, tint = palette.secondary) },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_ui_playlist_add), null, tint = palette.secondary) },
                         onClick = {
                             addMenuOpen = false
                             createPlaylistSeedIds = emptyList()
@@ -327,11 +307,11 @@ fun VideosScreen(
                 placeholder = { Text("Search videos or folders…", color = palette.inkMuted) },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp),
-                leadingIcon = { Icon(Icons.Rounded.Search, null, tint = palette.inkMuted) },
+                leadingIcon = { Icon(painterResource(R.drawable.ic_ui_search), null, tint = palette.inkMuted) },
                 trailingIcon = {
                     if (searchQuery.isNotEmpty()) {
                         IconButton(onClick = { searchQuery = "" }) {
-                            Icon(Icons.Rounded.Close, "Clear search", tint = palette.inkMuted)
+                            Icon(painterResource(R.drawable.ic_ui_close), "Clear search", tint = palette.inkMuted)
                         }
                     }
                 },
@@ -350,10 +330,25 @@ fun VideosScreen(
             )
         }
 
+        val motion = LocalMotionConfig.current
+        val pagerState = rememberPagerState(
+            initialPage = VideoSubTab.entries.indexOf(subTab),
+            pageCount = { VideoSubTab.entries.size }
+        )
+        val hasVideoContent = !(!isLibraryLoaded && videos.isEmpty() && videoPlaylists.isEmpty()) &&
+            !(videos.isEmpty() && videoPlaylists.isEmpty())
+        val videoTabPagePosition = if (hasVideoContent) {
+            (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+                .coerceIn(0f, (VideoSubTab.entries.size - 1).toFloat())
+        } else {
+            VideoSubTab.entries.indexOf(subTab).toFloat()
+        }
+
         // Swipeable capsule tabs: Videos / Shorts / Playlist
         SlidingCapsuleControl(
             options = VideoSubTab.entries.map { it.label },
             selectedIndex = VideoSubTab.entries.indexOf(subTab),
+            pagePosition = videoTabPagePosition,
             onSelect = { onSelectSubTab(VideoSubTab.entries[it]) },
             accentColor = palette.secondary,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
@@ -412,14 +407,18 @@ fun VideosScreen(
                 onPickVideosFiles = onPickVideosFiles
             )
         } else {
-            val pagerState = rememberPagerState(
-                initialPage = VideoSubTab.entries.indexOf(subTab),
-                pageCount = { VideoSubTab.entries.size }
-            )
-            LaunchedEffect(subTab) {
+            val tabAnimMs = motion.tabTransitionDurationMs
+            LaunchedEffect(subTab, tabAnimMs) {
                 val targetPage = VideoSubTab.entries.indexOf(subTab)
                 if (pagerState.currentPage != targetPage) {
-                    pagerState.animateScrollToPage(targetPage)
+                    if (tabAnimMs <= 0) {
+                        pagerState.scrollToPage(targetPage)
+                    } else {
+                        pagerState.animateScrollToPage(
+                            page = targetPage,
+                            animationSpec = tween(durationMillis = tabAnimMs, easing = FastOutSlowInEasing)
+                        )
+                    }
                 }
             }
             LaunchedEffect(pagerState.settledPage) {
@@ -432,6 +431,13 @@ fun VideosScreen(
             HorizontalPager(
                 state = pagerState,
                 beyondViewportPageCount = 1,
+                flingBehavior = PagerDefaults.flingBehavior(
+                    state = pagerState,
+                    snapAnimationSpec = tween(
+                        durationMillis = tabAnimMs.coerceAtLeast(1),
+                        easing = FastOutSlowInEasing
+                    )
+                ),
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
@@ -561,7 +567,7 @@ fun VideosScreen(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Rounded.Add, null, tint = palette.secondary)
+                            Icon(painterResource(R.drawable.ic_ui_add), null, tint = palette.secondary)
                             Spacer(Modifier.width(8.dp))
                             Text("Create New Playlist", style = MaterialTheme.typography.titleSmall, color = palette.secondary)
                         }
@@ -582,7 +588,7 @@ fun VideosScreen(
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Rounded.PlaylistPlay, null, tint = palette.inkSecondary)
+                                Icon(painterResource(R.drawable.ic_ui_playlist_play), null, tint = palette.inkSecondary)
                                 Spacer(Modifier.width(8.dp))
                                 Text(pl.name, style = MaterialTheme.typography.titleSmall, color = palette.inkPrimary, modifier = Modifier.weight(1f))
                                 Text("${pl.videoCount}", style = MaterialTheme.typography.labelSmall, color = palette.inkMuted)
@@ -762,7 +768,7 @@ private fun VideosFolderOrGridPage(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onCloseFolder, modifier = Modifier.testTag("video_folder_back_button")) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back to folders", tint = palette.inkPrimary)
+                    Icon(painterResource(R.drawable.ic_ui_arrow_back), "Back to folders", tint = palette.inkPrimary)
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -780,7 +786,7 @@ private fun VideosFolderOrGridPage(
                 }
                 if (folderVideos.isNotEmpty()) {
                     TextButton(onClick = { onPlayVideo(folderVideos.first(), true) }) {
-                        Icon(Icons.Rounded.PlayArrow, null, tint = palette.secondary, modifier = Modifier.size(18.dp))
+                        Icon(painterResource(R.drawable.ic_ui_play_arrow), null, tint = palette.secondary, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Play", color = palette.secondary)
                     }
@@ -923,7 +929,7 @@ private fun ShortsGridPage(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            TempoBreathingEmptyEmblem(icon = Icons.Rounded.Videocam, accentColor = palette.secondary)
+            TempoBreathingEmptyEmblem(iconRes = R.drawable.ic_ui_videocam, accentColor = palette.secondary)
             Spacer(Modifier.height(16.dp))
             Text("No Shorts yet", style = MaterialTheme.typography.headlineSmall, color = palette.inkPrimary)
             Spacer(Modifier.height(6.dp))
@@ -935,7 +941,7 @@ private fun ShortsGridPage(
             )
             Spacer(Modifier.height(16.dp))
             OutlinedButton(onClick = onPickFolder, shape = RoundedCornerShape(14.dp)) {
-                Icon(Icons.Rounded.CreateNewFolder, null, tint = palette.secondary, modifier = Modifier.size(18.dp))
+                Icon(painterResource(R.drawable.ic_ui_create_new_folder), null, tint = palette.secondary, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("Add Video Folder", color = palette.inkPrimary)
             }
@@ -1001,18 +1007,18 @@ private fun VideoPlaylistsPage(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onClosePlaylist) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back to video playlists", tint = palette.inkPrimary)
+                    Icon(painterResource(R.drawable.ic_ui_arrow_back), "Back to video playlists", tint = palette.inkPrimary)
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(opened.name, style = MaterialTheme.typography.titleLarge, color = palette.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("${plVideos.size} ${if (plVideos.size == 1) "video" else "videos"}", style = MaterialTheme.typography.bodySmall, color = palette.inkMuted)
                 }
                 IconButton(onClick = { onRequestAddVideos(opened) }, modifier = Modifier.testTag("video_playlist_add_videos_button")) {
-                    Icon(Icons.Rounded.LibraryAdd, "Add videos", tint = palette.secondary)
+                    Icon(painterResource(R.drawable.ic_ui_library_add), "Add videos", tint = palette.secondary)
                 }
                 if (plVideos.isNotEmpty()) {
                     IconButton(onClick = { onPlayVideo(plVideos.first(), true) }) {
-                        Icon(Icons.Rounded.PlayArrow, "Play playlist", tint = palette.secondary)
+                        Icon(painterResource(R.drawable.ic_ui_play_arrow), "Play playlist", tint = palette.secondary)
                     }
                 }
             }
@@ -1028,7 +1034,7 @@ private fun VideoPlaylistsPage(
                         onClick = { onRequestAddVideos(opened) },
                         colors = ButtonDefaults.buttonColors(containerColor = palette.secondary, contentColor = palette.onSecondary)
                     ) {
-                        Icon(Icons.Rounded.LibraryAdd, null, modifier = Modifier.size(18.dp))
+                        Icon(painterResource(R.drawable.ic_ui_library_add), null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Add Videos")
                     }
@@ -1058,7 +1064,7 @@ private fun VideoPlaylistsPage(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            TempoBreathingEmptyEmblem(icon = Icons.Rounded.PlaylistPlay, accentColor = palette.secondary)
+            TempoBreathingEmptyEmblem(iconRes = R.drawable.ic_ui_playlist_play, accentColor = palette.secondary)
             Spacer(Modifier.height(16.dp))
             Text("No video playlists yet", style = MaterialTheme.typography.headlineSmall, color = palette.inkPrimary)
             Spacer(Modifier.height(6.dp))
@@ -1075,7 +1081,7 @@ private fun VideoPlaylistsPage(
                 colors = ButtonDefaults.buttonColors(containerColor = palette.secondary, contentColor = palette.onSecondary),
                 modifier = Modifier.height(48.dp).testTag("create_video_playlist_button")
             ) {
-                Icon(Icons.Rounded.Add, null)
+                Icon(painterResource(R.drawable.ic_ui_add), null)
                 Spacer(Modifier.width(6.dp))
                 Text("New Video Playlist")
             }
@@ -1096,7 +1102,7 @@ private fun VideoPlaylistsPage(
                         border = BorderStroke(1.dp, palette.secondary.copy(alpha = 0.5f)),
                         modifier = Modifier.fillMaxWidth().height(48.dp).testTag("create_video_playlist_button")
                     ) {
-                        Icon(Icons.Rounded.Add, null, tint = palette.secondary, modifier = Modifier.size(18.dp))
+                        Icon(painterResource(R.drawable.ic_ui_add), null, tint = palette.secondary, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("New Video Playlist", color = palette.secondary)
                     }
@@ -1122,7 +1128,7 @@ private fun VideoPlaylistsPage(
                             )
                             DropdownMenuItem(
                                 text = { Text("Add Videos", color = palette.inkPrimary) },
-                                leadingIcon = { Icon(Icons.Rounded.LibraryAdd, null, tint = palette.secondary) },
+                                leadingIcon = { Icon(painterResource(R.drawable.ic_ui_library_add), null, tint = palette.secondary) },
                                 onClick = {
                                     menuOpen = false
                                     onRequestAddVideos(pl)
@@ -1130,7 +1136,7 @@ private fun VideoPlaylistsPage(
                             )
                             DropdownMenuItem(
                                 text = { Text("Rename", color = palette.inkPrimary) },
-                                leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = palette.inkSecondary) },
+                                leadingIcon = { Icon(painterResource(R.drawable.ic_ui_edit), null, tint = palette.inkSecondary) },
                                 onClick = {
                                     menuOpen = false
                                     onRenamePlaylist(pl)
@@ -1138,7 +1144,7 @@ private fun VideoPlaylistsPage(
                             )
                             DropdownMenuItem(
                                 text = { Text("Delete", color = palette.error) },
-                                leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = palette.error) },
+                                leadingIcon = { Icon(painterResource(R.drawable.ic_ui_delete_outline), null, tint = palette.error) },
                                 onClick = {
                                     menuOpen = false
                                     onDeletePlaylist(pl)
@@ -1319,7 +1325,7 @@ private fun VlcVideoGridCard(
                         color = Color.Black.copy(alpha = 0.68f)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Check,
+                            painter = painterResource(R.drawable.ic_ui_check),
                             contentDescription = "Watched",
                             tint = Color.White,
                             modifier = Modifier
@@ -1366,7 +1372,7 @@ private fun VlcVideoGridCard(
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.MoreVert,
+                            painter = painterResource(R.drawable.ic_ui_more_vert),
                             contentDescription = "Video options",
                             tint = menuIconTint,
                             modifier = Modifier.size(18.dp)
@@ -1382,7 +1388,7 @@ private fun VlcVideoGridCard(
                 ) {
                     DropdownMenuItem(
                         text = { Text("Play", color = palette.inkPrimary) },
-                        leadingIcon = { Icon(Icons.Rounded.PlayArrow, null, tint = palette.secondary) },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_ui_play_arrow), null, tint = palette.secondary) },
                         onClick = { menuOpen = false; onPlay() }
                     )
                     if (video.resumeProgress > 0.02f) {
@@ -1393,14 +1399,14 @@ private fun VlcVideoGridCard(
                     }
                     DropdownMenuItem(
                         text = { Text("Add to Playlist", color = palette.inkPrimary) },
-                        leadingIcon = { Icon(Icons.Rounded.PlaylistAdd, null, tint = palette.primary) },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_ui_playlist_add), null, tint = palette.primary) },
                         onClick = { menuOpen = false; onAddToPlaylist() }
                     )
                     DropdownMenuItem(
                         text = { Text(if (isFavorite) "Remove from Favourites" else "Add to Favourites", color = palette.inkPrimary) },
                         leadingIcon = {
                             Icon(
-                                imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                painter = painterResource(if (isFavorite) R.drawable.ic_ui_favorite else R.drawable.ic_ui_favorite_border),
                                 contentDescription = null,
                                 tint = if (isFavorite) palette.primary else palette.inkSecondary
                             )
@@ -1409,22 +1415,22 @@ private fun VlcVideoGridCard(
                     )
                     DropdownMenuItem(
                         text = { Text("Download Subtitles", color = palette.inkPrimary) },
-                        leadingIcon = { Icon(Icons.Rounded.Subtitles, null, tint = palette.inkSecondary) },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_ui_subtitles), null, tint = palette.inkSecondary) },
                         onClick = { menuOpen = false; onPickSubtitles() }
                     )
                     DropdownMenuItem(
                         text = { Text("Share", color = palette.inkPrimary) },
-                        leadingIcon = { Icon(Icons.Rounded.Share, null, tint = palette.inkSecondary) },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_ui_share), null, tint = palette.inkSecondary) },
                         onClick = { menuOpen = false; onShare() }
                     )
                     DropdownMenuItem(
                         text = { Text("Folder & Info", color = palette.inkPrimary) },
-                        leadingIcon = { Icon(Icons.Rounded.Info, null, tint = palette.inkSecondary) },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_ui_info), null, tint = palette.inkSecondary) },
                         onClick = { menuOpen = false; onShowInfo() }
                     )
                     DropdownMenuItem(
                         text = { Text(removeLabel, color = palette.error) },
-                        leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = palette.error) },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_ui_delete_outline), null, tint = palette.error) },
                         onClick = { menuOpen = false; onDelete() }
                     )
                 }
@@ -1494,7 +1500,7 @@ private fun VlcFolderGridCard(
             )
             DropdownMenuItem(
                 text = { Text("Play First Video", color = palette.inkPrimary) },
-                leadingIcon = { Icon(Icons.Rounded.PlayArrow, null, tint = palette.secondary) },
+                leadingIcon = { Icon(painterResource(R.drawable.ic_ui_play_arrow), null, tint = palette.secondary) },
                 onClick = { menuOpen = false; onPlayFirst() }
             )
         }
@@ -1531,7 +1537,7 @@ private fun VlcMosaicGridCard(
         ) {
             if (mosaicList.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Rounded.PlaylistPlay, null, tint = palette.secondary, modifier = Modifier.size(34.dp))
+                    Icon(painterResource(R.drawable.ic_ui_playlist_play), null, tint = palette.secondary, modifier = Modifier.size(34.dp))
                 }
             } else {
                 Column(modifier = Modifier.fillMaxSize()) {
@@ -1563,7 +1569,7 @@ private fun VlcMosaicGridCard(
                             ),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Rounded.MoreVert, "Options", tint = Color.White, modifier = Modifier.size(18.dp))
+                        Icon(painterResource(R.drawable.ic_ui_more_vert), "Options", tint = Color.White, modifier = Modifier.size(18.dp))
                     }
                 }
                 DropdownMenu(
@@ -1665,7 +1671,7 @@ private fun VideoSortControlRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Sort,
+                        painter = painterResource(R.drawable.ic_ui_sort),
                         contentDescription = "Sort videos",
                         tint = palette.secondary,
                         modifier = Modifier.size(18.dp)
@@ -1699,7 +1705,7 @@ private fun VideoSortControlRow(
                         trailingIcon = {
                             if (selected) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Check,
+                                    painter = painterResource(R.drawable.ic_ui_check),
                                     contentDescription = "Selected",
                                     tint = palette.secondary,
                                     modifier = Modifier.size(18.dp)
@@ -1771,7 +1777,7 @@ private fun VideosEmptyState(
                 .tempoPressScale()
                 .testTag("pick_video_folder_empty_button")
         ) {
-            Icon(Icons.Rounded.CreateNewFolder, null, modifier = Modifier.size(20.dp))
+            Icon(painterResource(R.drawable.ic_ui_create_new_folder), null, modifier = Modifier.size(20.dp))
             Spacer(Modifier.width(8.dp))
             Text("Select Video Folder", style = MaterialTheme.typography.titleMedium)
         }
@@ -1791,7 +1797,7 @@ private fun VideosEmptyState(
                     .tempoPressScale()
                     .testTag("scan_videos_empty_button")
             ) {
-                Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(18.dp))
+                Icon(painterResource(R.drawable.ic_ui_refresh), null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("Scan Device", style = MaterialTheme.typography.labelLarge, maxLines = 1)
             }
@@ -1806,7 +1812,7 @@ private fun VideosEmptyState(
                     .tempoPressScale()
                     .testTag("pick_videos_button")
             ) {
-                Icon(Icons.Rounded.VideoLibrary, null, modifier = Modifier.size(18.dp))
+                Icon(painterResource(R.drawable.ic_ui_video_library), null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("Gallery", style = MaterialTheme.typography.labelLarge, maxLines = 1)
             }

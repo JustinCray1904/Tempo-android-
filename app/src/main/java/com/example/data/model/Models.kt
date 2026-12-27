@@ -13,11 +13,17 @@ enum class AnimationIntensity(val label: String, val description: String) {
     REDUCED("Reduced", "Fast simple fades");
 }
 
+enum class SeekBarStyle(val label: String, val description: String) {
+    NORMAL("Normal", "Smooth slim progress bar"),
+    WAVEFORM("Waveform", "Track peak bars");
+}
+
 enum class TempoThemeMode(val label: String, val description: String) {
     DARK("Moon", "Obsidian studio dark"),
     LIGHT("Sun", "Clean crisp daylight"),
     SYSTEM("System", "Follows device theme"),
-    LIQUID_GLASS("Glass", "Frosted Apple glass");
+    LIQUID_GLASS("Glass", "Frosted Apple glass"),
+    CLEAN_LIGHT("Clean", "Flat white with Inter font");
 }
 
 enum class TempoAccentColor(

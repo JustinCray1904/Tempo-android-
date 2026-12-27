@@ -17,34 +17,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.BlurOn
-import androidx.compose.material.icons.rounded.Bolt
-import androidx.compose.material.icons.rounded.BrightnessAuto
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.CleaningServices
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.CreateNewFolder
-import androidx.compose.material.icons.rounded.Equalizer
-import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.LibraryMusic
-import androidx.compose.material.icons.rounded.PlayCircleOutline
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.RestartAlt
-import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.Vibration
-import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -55,23 +32,31 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.data.local.AppPreferences
 import com.example.data.model.AnimationIntensity
 import com.example.data.model.EqualizerParams
+import com.example.data.model.SeekBarStyle
 import com.example.data.model.TempoAccentColor
 import com.example.data.model.TempoThemeMode
 import com.example.data.model.formatFileSize
@@ -80,7 +65,9 @@ import com.example.ui.components.AnimatedSunIcon
 import com.example.ui.components.SlidingCapsuleControl
 import com.example.ui.components.SunMoonSliderToggle
 import com.example.ui.components.TempoStatusBadge
+import com.example.ui.icons.TempoIconRef
 import com.example.ui.icons.TempoIcons
+import com.example.ui.icons.asPainter
 import com.example.ui.motion.LocalMotionConfig
 import com.example.ui.motion.tempoPressScale
 import com.example.ui.theme.LocalTempoPalette
@@ -113,6 +100,7 @@ fun SettingsScreen(
     onSetVisualizerStrength: (Float) -> Unit = {},
     onSetHaptics: (Boolean) -> Unit,
     onSetCrossfadeSeconds: (Int) -> Unit,
+    onSetSeekBarStyle: (SeekBarStyle) -> Unit = {},
     onSetPeakLimiter: (Boolean) -> Unit,
     onSetResumeLastPosition: (Boolean) -> Unit,
     onSetAudioModStayOn: (Boolean) -> Unit,
@@ -144,15 +132,18 @@ fun SettingsScreen(
     val palette = LocalTempoPalette.current
     val motion = LocalMotionConfig.current
     val haptics = LocalHapticFeedback.current
+    var showLicensesDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Transparent)
+            .background(Color.Transparent),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .widthIn(max = 760.dp)
                 .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -173,6 +164,10 @@ fun SettingsScreen(
         }
 
         LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 760.dp)
+                .weight(1f),
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
@@ -194,23 +189,37 @@ fun SettingsScreen(
                             TempoThemeMode.LIGHT to "Light",
                             TempoThemeMode.DARK to "Dark",
                             TempoThemeMode.SYSTEM to "System",
-                            TempoThemeMode.LIQUID_GLASS to "Glass"
+                            TempoThemeMode.LIQUID_GLASS to "Glass",
+                            TempoThemeMode.CLEAN_LIGHT to "Clean"
                         )
-                        val selectedIdx = themeOptions.indexOfFirst { it.first == prefs.themeMode }.coerceAtLeast(0)
-                        SlidingCapsuleControl(
-                            options = themeOptions.map { it.second },
-                            selectedIndex = selectedIdx,
-                            onSelect = { idx ->
-                                motion.confirm(haptics)
-                                onSetThemeMode(themeOptions[idx].first)
-                            },
-                            activePillColor = palette.primaryContainer,
-                            modifier = Modifier.testTag("settings_theme_capsule")
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            themeOptions.chunked(3).forEach { rowModes ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    rowModes.forEach { (mode, _) ->
+                                        val selected = prefs.themeMode == mode
+                                        ThemePreviewTile(
+                                            mode = mode,
+                                            selected = selected,
+                                            onClick = {
+                                                motion.confirm(haptics)
+                                                onSetThemeMode(mode)
+                                            },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    repeat(3 - rowModes.size) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
                         Text(
                             text = prefs.themeMode.description,
                             style = MaterialTheme.typography.bodySmall,
-                            color = palette.inkMuted,
+                            color = palette.inkSecondary,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -279,7 +288,7 @@ fun SettingsScreen(
                                     ) {
                                         if (isSelected) {
                                             Icon(
-                                                imageVector = Icons.Rounded.Check,
+                                                painter = painterResource(R.drawable.ic_ui_check),
                                                 contentDescription = "${accentOption.label} selected",
                                                 tint = if (palette.isLight) Color.White else Color(accentOption.darkOnPrimaryHex),
                                                 modifier = Modifier.size(16.dp)
@@ -304,7 +313,7 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Image,
+                                painter = painterResource(if (prefs.customBackgroundUri != null) R.drawable.ic_ui_image_filled else R.drawable.ic_ui_image),
                                 contentDescription = null,
                                 tint = if (prefs.customBackgroundUri != null) palette.primary else palette.inkSecondary,
                                 modifier = Modifier.size(22.dp)
@@ -393,7 +402,7 @@ fun SettingsScreen(
             item(key = "audio_eq_section") {
                 SettingsGroup(title = "Audio & Equalizer") {
                     SimpleValueActionRow(
-                        icon = Icons.Rounded.Equalizer,
+                        icon = TempoIconRef.Res(if (equalizer.enabled) R.drawable.ic_ui_equalizer_filled else R.drawable.ic_ui_equalizer),
                         iconTint = if (equalizer.enabled) palette.primary else palette.inkSecondary,
                         title = "Equalizer",
                         valueLabel = if (equalizer.enabled) "${equalizer.presetName} • Active" else "Off (Flat)",
@@ -427,7 +436,7 @@ fun SettingsScreen(
                     }
                     SettingsDivider()
                     SettingsToggleRow(
-                        icon = Icons.Rounded.Shield,
+                        icon = TempoIconRef.Res(if (prefs.peakLimiterEnabled) R.drawable.ic_ui_shield_filled else R.drawable.ic_ui_shield),
                         iconTint = palette.primary,
                         title = "Soft-knee peak limiter",
                         subtitle = "Prevents distortion on bass boost",
@@ -436,7 +445,7 @@ fun SettingsScreen(
                     )
                     SettingsDivider()
                     SettingsToggleRow(
-                        icon = Icons.Rounded.GraphicEq,
+                        icon = TempoIconRef.Res(if (prefs.loudnessNormalizationEnabled) R.drawable.ic_ui_graphic_eq_filled else R.drawable.ic_ui_graphic_eq),
                         iconTint = palette.primary,
                         title = "Loudness normalization",
                         subtitle = "Consistent volume across tracks",
@@ -446,7 +455,7 @@ fun SettingsScreen(
                     )
                     SettingsDivider()
                     SettingsToggleRow(
-                        icon = TempoIcons.AudioModWave,
+                        icon = TempoIconRef.Vector(TempoIcons.AudioModWave),
                         iconTint = palette.primary,
                         title = "Keep Audio Mod across songs",
                         subtitle = "Remember preset on restart",
@@ -455,7 +464,7 @@ fun SettingsScreen(
                     )
                     SettingsDivider()
                     SimpleValueActionRow(
-                        icon = Icons.Rounded.RestartAlt,
+                        icon = TempoIconRef.Res(R.drawable.ic_ui_restart_alt),
                         iconTint = palette.inkSecondary,
                         title = "Reset Audio Mod",
                         valueLabel = "Restore flat response",
@@ -484,7 +493,7 @@ fun SettingsScreen(
                     }
                     SettingsDivider()
                     SettingsToggleRow(
-                        icon = TempoIcons.CrossfadeOverlap,
+                        icon = TempoIconRef.Vector(TempoIcons.CrossfadeOverlap),
                         iconTint = palette.secondary,
                         title = "Smart crossfade",
                         subtitle = "Skips fade on quiet track endings",
@@ -494,13 +503,55 @@ fun SettingsScreen(
                     )
                     SettingsDivider()
                     SettingsToggleRow(
-                        icon = Icons.Rounded.History,
+                        icon = TempoIconRef.Res(if (prefs.resumeLastPosition) R.drawable.ic_ui_history_filled else R.drawable.ic_ui_history),
                         iconTint = palette.inkSecondary,
                         title = "Resume last position",
                         subtitle = "Remember where you stopped",
                         checked = prefs.resumeLastPosition,
                         onCheckedChange = onSetResumeLastPosition
                     )
+                    SettingsDivider()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Seek bar style",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.inkPrimary
+                            )
+                            Text(
+                                text = prefs.seekBarStyle.label,
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.primary
+                            )
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = prefs.seekBarStyle.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.inkMuted
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        SlidingCapsuleControl(
+                            options = SeekBarStyle.entries.map { it.label },
+                            selectedIndex = SeekBarStyle.entries.indexOf(prefs.seekBarStyle).coerceAtLeast(0),
+                            onSelect = { idx ->
+                                motion.tick(haptics)
+                                onSetSeekBarStyle(SeekBarStyle.entries[idx])
+                            },
+                            accentColor = palette.primary,
+                            containerColor = palette.background.copy(alpha = if (palette.isLiquidGlass) 0.35f else 0.7f),
+                            activePillColor = palette.surfaceHigh,
+                            testTagPrefix = "seek_bar_style"
+                        )
+                    }
                 }
             }
 
@@ -508,7 +559,7 @@ fun SettingsScreen(
             item(key = "smart_motion_section") {
                 SettingsGroup(title = "Smart Intelligence & Motion") {
                     SettingsToggleRow(
-                        icon = Icons.Rounded.Refresh,
+                        icon = TempoIconRef.Res(if (prefs.trueShuffleEnabled) R.drawable.ic_ui_refresh_filled else R.drawable.ic_ui_refresh),
                         iconTint = palette.primary,
                         title = "True Shuffle",
                         subtitle = "Prevents back-to-back same artist",
@@ -518,7 +569,7 @@ fun SettingsScreen(
                     )
                     SettingsDivider()
                     SettingsToggleRow(
-                        icon = Icons.Rounded.Bolt,
+                        icon = TempoIconRef.Res(if (prefs.djFlowEnabled) R.drawable.ic_ui_bolt_filled else R.drawable.ic_ui_bolt),
                         iconTint = palette.secondary,
                         title = "DJ Flow (Harmonic Queue)",
                         subtitle = "Matches BPM & Camelot keys",
@@ -528,7 +579,7 @@ fun SettingsScreen(
                     )
                     SettingsDivider()
                     SettingsToggleRow(
-                        icon = Icons.Rounded.AutoAwesome,
+                        icon = TempoIconRef.Res(if (prefs.contextAwareAudioModEnabled) R.drawable.ic_ui_auto_awesome_filled else R.drawable.ic_ui_auto_awesome),
                         iconTint = palette.primary,
                         title = "Context suggestions",
                         subtitle = "Hints for $audioOutputLabel & folders",
@@ -538,7 +589,7 @@ fun SettingsScreen(
                     )
                     SettingsDivider()
                     SettingsToggleRow(
-                        icon = Icons.Rounded.Bolt,
+                        icon = TempoIconRef.Res(if (prefs.performanceModeEnabled) R.drawable.ic_ui_bolt_filled else R.drawable.ic_ui_bolt),
                         iconTint = if (prefs.performanceModeEnabled) palette.secondary else palette.primary,
                         title = "Performance mode",
                         subtitle = "Disables heavy glows & spring effects",
@@ -589,7 +640,7 @@ fun SettingsScreen(
                     }
                     SettingsDivider()
                     SettingsToggleRow(
-                        icon = Icons.Rounded.AutoAwesome,
+                        icon = TempoIconRef.Res(if (prefs.ambientGlowEnabled && !prefs.performanceModeEnabled) R.drawable.ic_ui_auto_awesome_filled else R.drawable.ic_ui_auto_awesome),
                         iconTint = palette.primary,
                         title = "Ambient album glow",
                         subtitle = "Soft color wash on Now Playing",
@@ -599,7 +650,7 @@ fun SettingsScreen(
                     )
                     SettingsDivider()
                     SettingsToggleRow(
-                        icon = Icons.Rounded.GraphicEq,
+                        icon = TempoIconRef.Res(if (prefs.liveVisualizerEnabled && !prefs.performanceModeEnabled) R.drawable.ic_ui_graphic_eq_filled else R.drawable.ic_ui_graphic_eq),
                         iconTint = palette.primary,
                         title = "Live visualizer",
                         subtitle = "Beat-reactive halo around cover",
@@ -609,7 +660,7 @@ fun SettingsScreen(
                     )
                     SettingsDivider()
                     SettingsToggleRow(
-                        icon = Icons.Rounded.Vibration,
+                        icon = TempoIconRef.Res(if (prefs.hapticsEnabled) R.drawable.ic_ui_vibration_filled else R.drawable.ic_ui_vibration),
                         iconTint = palette.inkSecondary,
                         title = "Haptic feedback",
                         subtitle = "Tactile response on buttons & scrub",
@@ -623,7 +674,7 @@ fun SettingsScreen(
             item(key = "library_section") {
                 SettingsGroup(title = "Library & Folders") {
                     SimpleValueActionRow(
-                        icon = Icons.Rounded.Refresh,
+                        icon = TempoIconRef.Res(R.drawable.ic_ui_refresh),
                         iconTint = palette.primary,
                         title = "Rescan device music",
                         valueLabel = "$trackCount cached songs",
@@ -632,7 +683,7 @@ fun SettingsScreen(
                     )
                     SettingsDivider()
                     SimpleValueActionRow(
-                        icon = Icons.Rounded.FolderOpen,
+                        icon = TempoIconRef.Res(R.drawable.ic_ui_folder_open),
                         iconTint = palette.inkSecondary,
                         title = "Import music folder",
                         valueLabel = if (savedAudioFolders.isEmpty()) "Zero-permission folder access"
@@ -650,7 +701,7 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Folder,
+                                painter = painterResource(R.drawable.ic_ui_folder),
                                 contentDescription = null,
                                 tint = palette.primary,
                                 modifier = Modifier.size(18.dp)
@@ -669,7 +720,7 @@ fun SettingsScreen(
                                 modifier = Modifier.testTag("remove_audio_folder_${treeUri.hashCode()}")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Close,
+                                    painter = painterResource(R.drawable.ic_ui_close),
                                     contentDescription = "Remove audio folder $label",
                                     tint = palette.inkMuted,
                                     modifier = Modifier.size(18.dp)
@@ -679,7 +730,7 @@ fun SettingsScreen(
                     }
                     SettingsDivider()
                     SimpleValueActionRow(
-                        icon = Icons.Rounded.LibraryMusic,
+                        icon = TempoIconRef.Res(R.drawable.ic_ui_library_music),
                         iconTint = palette.inkSecondary,
                         title = "Import audio files",
                         valueLabel = "MP3, FLAC, M4A, WAV, OGG, Opus",
@@ -688,7 +739,7 @@ fun SettingsScreen(
                     )
                     SettingsDivider()
                     SimpleValueActionRow(
-                        icon = Icons.Rounded.CreateNewFolder,
+                        icon = TempoIconRef.Res(R.drawable.ic_ui_create_new_folder),
                         iconTint = palette.secondary,
                         title = "Add video folder",
                         valueLabel = if (savedVideoFolders.isEmpty()) "Select a folder with videos"
@@ -706,7 +757,7 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Folder,
+                                painter = painterResource(R.drawable.ic_ui_folder),
                                 contentDescription = null,
                                 tint = palette.secondary,
                                 modifier = Modifier.size(18.dp)
@@ -725,7 +776,7 @@ fun SettingsScreen(
                                 modifier = Modifier.testTag("remove_video_folder_${treeUri.hashCode()}")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Close,
+                                    painter = painterResource(R.drawable.ic_ui_close),
                                     contentDescription = "Remove folder $label",
                                     tint = palette.inkMuted,
                                     modifier = Modifier.size(18.dp)
@@ -735,7 +786,7 @@ fun SettingsScreen(
                     }
                     SettingsDivider()
                     SimpleValueActionRow(
-                        icon = Icons.Rounded.VideoLibrary,
+                        icon = TempoIconRef.Res(R.drawable.ic_ui_video_library),
                         iconTint = palette.secondary,
                         title = "Add videos from gallery",
                         valueLabel = "$videoCount cached videos",
@@ -745,7 +796,7 @@ fun SettingsScreen(
                     if (scannerStatusText.isNotBlank()) {
                         SettingsDivider()
                         SimpleValueActionRow(
-                            icon = Icons.Rounded.Shield,
+                            icon = TempoIconRef.Res(R.drawable.ic_ui_shield),
                             iconTint = palette.inkSecondary,
                             title = "Offline index status",
                             valueLabel = scannerStatusText,
@@ -755,7 +806,7 @@ fun SettingsScreen(
                     }
                     SettingsDivider()
                     SimpleValueActionRow(
-                        icon = Icons.Rounded.CleaningServices,
+                        icon = TempoIconRef.Res(R.drawable.ic_ui_cleaning_services),
                         iconTint = palette.inkSecondary,
                         title = "Clear fetched lyrics",
                         valueLabel = "Remove encrypted offline lyrics",
@@ -765,7 +816,7 @@ fun SettingsScreen(
                     )
                     SettingsDivider()
                     SettingsToggleRow(
-                        icon = Icons.Rounded.Image,
+                        icon = TempoIconRef.Res(if (prefs.youtubeCoverFallbackEnabled) R.drawable.ic_ui_image_filled else R.drawable.ic_ui_image),
                         iconTint = if (prefs.youtubeCoverFallbackEnabled) palette.secondary else palette.inkSecondary,
                         title = androidx.compose.ui.res.stringResource(com.example.R.string.youtube_fallback_title),
                         subtitle = androidx.compose.ui.res.stringResource(com.example.R.string.youtube_fallback_subtitle),
@@ -776,7 +827,7 @@ fun SettingsScreen(
                     )
                     SettingsDivider()
                     SimpleValueActionRow(
-                        icon = Icons.Rounded.Image,
+                        icon = TempoIconRef.Res(R.drawable.ic_ui_image),
                         iconTint = palette.inkSecondary,
                         title = "Clear fetched covers",
                         valueLabel = "Keep embedded local artwork",
@@ -786,7 +837,7 @@ fun SettingsScreen(
                     )
                     SettingsDivider()
                     SimpleValueActionRow(
-                        icon = Icons.Rounded.CleaningServices,
+                        icon = TempoIconRef.Res(R.drawable.ic_ui_cleaning_services),
                         iconTint = palette.inkSecondary,
                         title = "Clear artwork cache",
                         valueLabel = "Using ${formatFileSize(cacheSizeBytes)}",
@@ -805,7 +856,7 @@ fun SettingsScreen(
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Rounded.Info, null, tint = palette.primary, modifier = Modifier.size(22.dp))
+                        Icon(painterResource(R.drawable.ic_ui_info), null, tint = palette.primary, modifier = Modifier.size(22.dp))
                         Spacer(Modifier.width(14.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -822,7 +873,16 @@ fun SettingsScreen(
                     }
                     SettingsDivider()
                     SimpleValueActionRow(
-                        icon = Icons.Rounded.PlayCircleOutline,
+                        icon = TempoIconRef.Res(R.drawable.ic_ui_info),
+                        iconTint = palette.inkSecondary,
+                        title = "Licences & attributions",
+                        valueLabel = "Solar Icon Set • Inter font",
+                        valueColor = palette.inkSecondary,
+                        onClick = { showLicensesDialog = true }
+                    )
+                    SettingsDivider()
+                    SimpleValueActionRow(
+                        icon = TempoIconRef.Res(R.drawable.ic_ui_play_circle_outline),
                         iconTint = palette.primary,
                         title = "Replay intro tutorial",
                         valueLabel = "Quick-start walkthrough",
@@ -833,6 +893,49 @@ fun SettingsScreen(
             }
         }
     }
+
+    if (showLicensesDialog) {
+        AlertDialog(
+            onDismissRequest = { showLicensesDialog = false },
+            containerColor = palette.sheetSurface,
+            titleContentColor = palette.inkPrimary,
+            textContentColor = palette.inkSecondary,
+            title = { Text("Licences & attributions") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Solar Icon Set by 480 Design, CC BY 4.0",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.inkPrimary
+                        )
+                        Text(
+                            text = "Interface vector icons used across Tempo under the Creative Commons Attribution 4.0 International licence.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.inkSecondary
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Inter typeface",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.inkPrimary
+                        )
+                        Text(
+                            text = "Copyright (c) 2016 The Inter Project Authors (Rasmus Andersson). Licensed under the SIL Open Font License 1.1 (assets/licenses/OFL-Inter.txt).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.inkSecondary
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showLicensesDialog = false }) {
+                    Text("Close", color = palette.primary)
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -841,6 +944,17 @@ private fun SettingsGroup(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val palette = LocalTempoPalette.current
+    val groupShape = RoundedCornerShape(22.dp)
+    val shadowMod = if (palette.isCleanLight) {
+        Modifier.shadow(
+            elevation = 8.dp,
+            shape = groupShape,
+            ambientColor = palette.inkPrimary.copy(alpha = 0.08f),
+            spotColor = palette.inkPrimary.copy(alpha = 0.10f)
+        )
+    } else {
+        Modifier
+    }
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(
             text = title,
@@ -851,9 +965,10 @@ private fun SettingsGroup(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
+                .then(shadowMod)
+                .clip(groupShape)
                 .background(palette.cardSurfaceBrush())
-                .border(1.dp, palette.cardBorderBrush(), RoundedCornerShape(22.dp))
+                .border(1.dp, palette.cardBorderBrush(), groupShape)
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -920,7 +1035,7 @@ private fun SimpleCenteredSliderBlock(
 
 @Composable
 private fun SimpleValueActionRow(
-    icon: ImageVector,
+    icon: TempoIconRef,
     iconTint: Color,
     title: String,
     valueLabel: String,
@@ -938,7 +1053,7 @@ private fun SimpleValueActionRow(
             .let { if (testTag != null) it.testTag(testTag) else it },
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(22.dp))
+        Icon(icon.asPainter(), contentDescription = null, tint = iconTint, modifier = Modifier.size(22.dp))
         Spacer(Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -956,7 +1071,7 @@ private fun SimpleValueActionRow(
         }
         if (showChevron) {
             Icon(
-                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                painter = painterResource(R.drawable.ic_ui_keyboard_arrow_right),
                 contentDescription = null,
                 tint = palette.inkMuted
             )
@@ -966,7 +1081,7 @@ private fun SimpleValueActionRow(
 
 @Composable
 private fun SettingsToggleRow(
-    icon: ImageVector,
+    icon: TempoIconRef,
     iconTint: Color,
     title: String,
     subtitle: String,
@@ -985,7 +1100,7 @@ private fun SettingsToggleRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
-            imageVector = icon,
+            painter = icon.asPainter(),
             contentDescription = null,
             tint = if (enabled) iconTint else palette.inkMuted,
             modifier = Modifier.size(22.dp)
@@ -1041,12 +1156,14 @@ private fun ThemePreviewTile(
                 palette.secondary.copy(alpha = 0.68f)
             )
         )
+        TempoThemeMode.CLEAN_LIGHT -> Brush.verticalGradient(listOf(Color(0xFFFFFFFF), Color(0xFFFFFFFF)))
     }
     val labelText = when (mode) {
         TempoThemeMode.LIGHT -> "Light"
         TempoThemeMode.DARK -> "Dark"
         TempoThemeMode.SYSTEM -> "System"
         TempoThemeMode.LIQUID_GLASS -> "Glass"
+        TempoThemeMode.CLEAN_LIGHT -> "Clean"
     }
 
     Column(
@@ -1068,12 +1185,20 @@ private fun ThemePreviewTile(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(48.dp)
+                .then(
+                    if (mode == TempoThemeMode.CLEAN_LIGHT) {
+                        Modifier.shadow(4.dp, RoundedCornerShape(10.dp), ambientColor = Color(0x18171C26), spotColor = Color(0x18171C26))
+                    } else Modifier
+                )
                 .clip(RoundedCornerShape(10.dp))
                 .background(previewBrush)
                 .border(
                     1.dp,
-                    if (mode == TempoThemeMode.LIQUID_GLASS) Color.White.copy(alpha = 0.45f)
-                    else Color.White.copy(alpha = 0.12f),
+                    when (mode) {
+                        TempoThemeMode.LIQUID_GLASS -> Color.White.copy(alpha = 0.45f)
+                        TempoThemeMode.CLEAN_LIGHT -> Color(0xFFE4E7ED)
+                        else -> Color.White.copy(alpha = 0.12f)
+                    },
                     RoundedCornerShape(10.dp)
                 ),
             contentAlignment = Alignment.Center
@@ -1090,16 +1215,22 @@ private fun ThemePreviewTile(
                     modifier = Modifier.size(28.dp)
                 )
                 TempoThemeMode.SYSTEM -> Icon(
-                    imageVector = Icons.Rounded.BrightnessAuto,
+                    painter = painterResource(if (selected) R.drawable.ic_ui_brightness_auto_filled else R.drawable.ic_ui_brightness_auto),
                     contentDescription = "System theme",
                     tint = if (selected) palette.primary else Color(0xFFCBD5E1),
                     modifier = Modifier.size(24.dp)
                 )
                 TempoThemeMode.LIQUID_GLASS -> Icon(
-                    imageVector = Icons.Rounded.BlurOn,
+                    painter = painterResource(if (selected) R.drawable.ic_ui_blur_on_filled else R.drawable.ic_ui_blur_on),
                     contentDescription = "Liquid Glass theme",
                     tint = Color.White,
                     modifier = Modifier.size(24.dp)
+                )
+                TempoThemeMode.CLEAN_LIGHT -> Box(
+                    modifier = Modifier
+                        .size(width = 30.dp, height = 18.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xFF171C26))
                 )
             }
             if (selected) {
@@ -1112,7 +1243,7 @@ private fun ThemePreviewTile(
                         .background(palette.primary),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Rounded.CheckCircle, null, tint = palette.onPrimary, modifier = Modifier.size(14.dp))
+                    Icon(painterResource(R.drawable.ic_ui_check_circle_filled), null, tint = palette.onPrimary, modifier = Modifier.size(14.dp))
                 }
             }
         }

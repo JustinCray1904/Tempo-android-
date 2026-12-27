@@ -24,7 +24,9 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.session.CommandButton
@@ -39,6 +41,7 @@ import com.example.data.model.EqualizerParams
 import com.example.data.model.RepeatMode
 import com.example.data.model.Track
 import com.example.data.model.VideoItem
+import com.example.diagnostics.TempoDiag
 import com.example.intelligence.AudioContextIntelligence
 import com.example.intelligence.SmartQueueEngine
 import com.example.intelligence.TempoIntelligenceStore
@@ -73,8 +76,6 @@ class TempoPlaybackService : MediaSessionService() {
     private lateinit var deckB: ExoPlayer
     private lateinit var processorA: TempoEffectsAudioProcessor
     private lateinit var processorB: TempoEffectsAudioProcessor
-    private lateinit var sessionPlayerA: SessionRoutingPlayer
-    private lateinit var sessionPlayerB: SessionRoutingPlayer
     private lateinit var sessionPlayer: SessionRoutingPlayer
     private lateinit var audioManager: AudioManager
     private lateinit var prefsRepo: PreferencesRepository
@@ -138,6 +139,14 @@ class TempoPlaybackService : MediaSessionService() {
     }
 
     private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        val changeName = when (change) {
+            AudioManager.AUDIOFOCUS_GAIN -> "GAIN"
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> "LOSS_TRANSIENT_CAN_DUCK"
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> "LOSS_TRANSIENT"
+            AudioManager.AUDIOFOCUS_LOSS -> "LOSS"
+            else -> change.toString()
+        }
+        TempoDiag.d("audioFocus change=$changeName activeDeck=${if (activeDeckIsA) "A" else "B"} isPlaying=${activePlayer.isPlaying}")
         when (change) {
             AudioManager.AUDIOFOCUS_GAIN -> {
                 hasAudioFocus = true
@@ -189,6 +198,7 @@ class TempoPlaybackService : MediaSessionService() {
         if (res == AudioManager.AUDIOFOCUS_REQUEST_DELAYED) {
             resumeOnFocusGain = true
         }
+        TempoDiag.d("requestAudioFocus result=$res granted=$hasAudioFocus delayed=${res == AudioManager.AUDIOFOCUS_REQUEST_DELAYED}")
         return hasAudioFocus
     }
 
@@ -290,7 +300,8 @@ class TempoPlaybackService : MediaSessionService() {
             },
             onQuietEndingDetected = {
                 serviceScope.launch { handleQuietEndingDetected(isDeckA = true) }
-            }
+            },
+            shouldComputeVisualizer = { PlaybackEngineBridge.isVisualizerConsumerActive() }
         )
         processorB = TempoEffectsAudioProcessor(
             onEnergySample = { energy ->
@@ -301,19 +312,27 @@ class TempoPlaybackService : MediaSessionService() {
             },
             onQuietEndingDetected = {
                 serviceScope.launch { handleQuietEndingDetected(isDeckA = false) }
-            }
+            },
+            shouldComputeVisualizer = { PlaybackEngineBridge.isVisualizerConsumerActive() }
         )
 
-        deckA = buildDeckPlayer(processorA).also { it.addListener(deckAListener) }
-        deckB = buildDeckPlayer(processorB).also { it.addListener(deckBListener) }
+        deckA = buildDeckPlayer(processorA).also {
+            it.addListener(deckAListener)
+            it.addAnalyticsListener(createAnalyticsListener("DeckA"))
+        }
+        deckB = buildDeckPlayer(processorB).also {
+            it.addListener(deckBListener)
+            it.addAnalyticsListener(createAnalyticsListener("DeckB"))
+        }
 
         val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
         ContextCompat.registerReceiver(this, noisyReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         noisyReceiverRegistered = true
 
-        sessionPlayerA = SessionRoutingPlayer(deckA)
-        sessionPlayerB = SessionRoutingPlayer(deckB)
-        sessionPlayer = sessionPlayerA
+        sessionPlayer = SessionRoutingPlayer(deckA).also { routing ->
+            deckA.addListener(routing.createDeckForwardListener(isDeckA = true))
+            deckB.addListener(routing.createDeckForwardListener(isDeckA = false))
+        }
 
         val sessionActivityIntent = PendingIntent.getActivity(
             this,
@@ -370,7 +389,8 @@ class TempoPlaybackService : MediaSessionService() {
 
         PlaybackEngineBridge.activePlayerRef = deckA
         PlaybackEngineBridge.serviceInstance = this
-        startPositionTicker()
+        val batteryStatus = AudioContextIntelligence.inspectBatteryRestrictions(this)
+        TempoDiag.d("service onCreate wakeMode=LOCAL battery=[${batteryStatus.toLogString()}]")
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
@@ -395,6 +415,12 @@ class TempoPlaybackService : MediaSessionService() {
         }
         PlaybackEngineBridge.spectrumProvider = { uri ->
             intelligenceStore.loadSpectrumForUri(uri)
+        }
+        PlaybackEngineBridge.waveformProvider = { uri ->
+            intelligenceStore.loadWaveformForUri(uri)
+        }
+        PlaybackEngineBridge.requestWaveformAnalysis = { uri ->
+            intelligenceStore.ensureWaveformForUri(uri)
         }
         intelligenceStore.onAnalysisUpdated = { uri, _ ->
             PlaybackEngineBridge.notifyTrackAnalyzed(uri)
@@ -457,6 +483,14 @@ class TempoPlaybackService : MediaSessionService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         flushPlaybackPositionBlocking(timeoutMs = 450L)
+        val activelyPlaying = activePlayer.isPlaying || (isCrossfading && !crossfadePaused)
+        val batteryStatus = AudioContextIntelligence.inspectBatteryRestrictions(this)
+        TempoDiag.d("onTaskRemoved activelyPlaying=$activelyPlaying track=${queueCoordinator.currentTrack?.title} battery=[${batteryStatus.toLogString()}]")
+        if (activelyPlaying) {
+            // Keep foreground audio playback, MediaSession, and notification controls alive when swiped from Recents.
+            rebindSession(activePlayer, forceNotify = true)
+            return
+        }
         cancelCrossfade()
         sleepTimerJob?.cancel()
         sleepEndOfTrack = false
@@ -480,6 +514,7 @@ class TempoPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        TempoDiag.d("service onDestroy activeDeck=${if (activeDeckIsA) "A" else "B"} playing=${activePlayer.isPlaying}")
         flushPlaybackPositionBlocking(timeoutMs = 300L)
         queueBuildJob?.cancel()
         crossfadeJob?.cancel()
@@ -524,11 +559,56 @@ class TempoPlaybackService : MediaSessionService() {
             }
         }
 
-        // Centralized audio focus & noisy handling are managed ONCE by the service across both decks!
+        // Centralized audio focus, wake mode, & noisy handling are managed ONCE across both decks!
         return ExoPlayer.Builder(this, renderersFactory)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ false)
             .setHandleAudioBecomingNoisy(false)
+            .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
+    }
+
+    private fun createAnalyticsListener(deckTag: String) = object : AnalyticsListener {
+        override fun onAudioUnderrun(
+            eventTime: AnalyticsListener.EventTime,
+            bufferSize: Int,
+            bufferSizeMs: Long,
+            elapsedSinceLastFeedMs: Long
+        ) {
+            val battery = AudioContextIntelligence.inspectBatteryRestrictions(this@TempoPlaybackService)
+            TempoDiag.w("$deckTag onAudioUnderrun bufBytes=$bufferSize bufMs=$bufferSizeMs elapsedMs=$elapsedSinceLastFeedMs battery=[${battery.toLogString()}]")
+        }
+
+        override fun onAudioSinkError(
+            eventTime: AnalyticsListener.EventTime,
+            audioSinkError: Exception
+        ) {
+            TempoDiag.e("$deckTag onAudioSinkError: ${audioSinkError.message}", audioSinkError)
+        }
+
+        override fun onAudioCodecError(
+            eventTime: AnalyticsListener.EventTime,
+            audioCodecError: Exception
+        ) {
+            TempoDiag.e("$deckTag onAudioCodecError: ${audioCodecError.message}", audioCodecError)
+        }
+
+        override fun onAudioDecoderInitialized(
+            eventTime: AnalyticsListener.EventTime,
+            decoderName: String,
+            initializedTimestampMs: Long,
+            initializationDurationMs: Long
+        ) {
+            TempoDiag.d("$deckTag audioDecoder=$decoderName initMs=$initializationDurationMs")
+        }
+
+        override fun onPlaybackSuppressionReasonChanged(
+            eventTime: AnalyticsListener.EventTime,
+            playbackSuppressionReason: Int
+        ) {
+            if (playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
+                TempoDiag.w("$deckTag suppressionReason=$playbackSuppressionReason")
+            }
+        }
     }
 
     private fun handleSleepEndOfTrackReached() {
@@ -550,6 +630,8 @@ class TempoPlaybackService : MediaSessionService() {
     private fun createPlayerListener(isDeckA: Boolean) = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isDeckA == activeDeckIsA) {
+                TempoDiag.d("deck${if (isDeckA) "A" else "B"} isPlaying=$isPlaying state=${activePlayer.playbackState} track=${queueCoordinator.currentTrack?.title}")
+                if (isPlaying) ensurePositionTickerRunning()
                 syncPlaybackSnapshot()
             }
         }
@@ -564,11 +646,23 @@ class TempoPlaybackService : MediaSessionService() {
                 handleSleepEndOfTrackReached()
                 return
             }
+            if (playWhenReady) ensurePositionTickerRunning()
             syncPlaybackSnapshot()
+        }
+
+        override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+            if (isDeckA != activeDeckIsA) return
+            if (playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
+                TempoDiag.w("deck${if (isDeckA) "A" else "B"} suppression=$playbackSuppressionReason")
+            }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (isDeckA != activeDeckIsA) return
+            TempoDiag.d("deck${if (isDeckA) "A" else "B"} state=$playbackState crossfading=$isCrossfading")
+            if (playbackState == Player.STATE_BUFFERING) {
+                ensurePositionTickerRunning()
+            }
             if (playbackState == Player.STATE_ENDED) {
                 if (currentVideo != null) {
                     if (videoRepeatOne) {
@@ -624,6 +718,8 @@ class TempoPlaybackService : MediaSessionService() {
 
         override fun onPlayerError(error: PlaybackException) {
             if (isDeckA != activeDeckIsA) return
+            val battery = AudioContextIntelligence.inspectBatteryRestrictions(this@TempoPlaybackService)
+            TempoDiag.e("deck${if (isDeckA) "A" else "B"} onPlayerError code=${error.errorCodeName} msg=${error.message} battery=[${battery.toLogString()}]", error)
             cancelCrossfade()
             val label = currentVideo?.title ?: queueCoordinator.currentTrack?.title ?: "media"
             PlaybackEngineBridge.updateState {
@@ -833,10 +929,11 @@ class TempoPlaybackService : MediaSessionService() {
         player.prepare()
         if (autoPlay && requestAudioFocusForPlayback()) {
             player.playWhenReady = true
+            ensurePositionTickerRunning()
         } else {
             player.playWhenReady = false
         }
-        rebindSession(player)
+        rebindSession(player, forceNotify = true)
         saveCurrentMusicPositionAsync(newTrack.uri, startPos)
         PlaybackEngineBridge.updatePosition(startPos)
         syncPlaybackSnapshot(posMs = startPos)
@@ -901,7 +998,7 @@ class TempoPlaybackService : MediaSessionService() {
         player.volume = effectiveVolume(restoredTrack)
         player.prepare()
         player.playWhenReady = false
-        rebindSession(player)
+        rebindSession(player, forceNotify = true)
         saveCurrentMusicPositionAsync(restoredTrack.uri, startPos)
         PlaybackEngineBridge.updatePosition(startPos)
         syncPlaybackSnapshot(posMs = startPos)
@@ -930,7 +1027,12 @@ class TempoPlaybackService : MediaSessionService() {
     }
 
     private fun resumePlaybackInternal() {
-        if (!requestAudioFocusForPlayback()) return
+        val battery = AudioContextIntelligence.inspectBatteryRestrictions(this)
+        TempoDiag.d("resumePlaybackInternal state=${activePlayer.playbackState} items=${activePlayer.mediaItemCount} crossfading=$isCrossfading battery=[${battery.toLogString()}]")
+        if (!requestAudioFocusForPlayback()) {
+            TempoDiag.w("resumePlaybackInternal deferred: audio focus not granted immediately (resumeOnFocusGain=$resumeOnFocusGain)")
+            return
+        }
         if (pausedAtEndBySleepTimer && currentVideo == null && !queueCoordinator.isEmpty) {
             pausedAtEndBySleepTimer = false
             val outgoing = queueCoordinator.currentTrack
@@ -948,6 +1050,7 @@ class TempoPlaybackService : MediaSessionService() {
                     activePlayer.volume = effectiveVolume(incoming)
                     activePlayer.playWhenReady = true
                     activePlayer.play()
+                    ensurePositionTickerRunning()
                     saveCurrentMusicPositionAsync(incoming?.uri, 0L)
                     PlaybackEngineBridge.updatePosition(0L)
                     syncPlaybackSnapshot(posMs = 0L)
@@ -984,8 +1087,9 @@ class TempoPlaybackService : MediaSessionService() {
             activePlayer.seekTo(0L)
         }
 
+        applyAudioModToDecks()
         activePlayer.volume = effectiveVolume()
-        rebindSession(activePlayer)
+        rebindSession(activePlayer, forceNotify = true)
         recordCurrentTrackStartedOnce()
         activePlayer.playWhenReady = true
         activePlayer.play()
@@ -993,6 +1097,7 @@ class TempoPlaybackService : MediaSessionService() {
             crossfadePaused = false
             standbyPlayer.play()
         }
+        ensurePositionTickerRunning()
     }
 
     fun seekTo(positionMs: Long) {
@@ -1381,7 +1486,11 @@ class TempoPlaybackService : MediaSessionService() {
         player.volume = effectiveVolume(track, snapGain = true)
         player.prepare()
         player.playWhenReady = autoPlay && requestAudioFocusForPlayback()
+        if (player.playWhenReady) {
+            ensurePositionTickerRunning()
+        }
         applyAudioModToDecks()
+        rebindSession(player, forceNotify = true)
         saveCurrentMusicPositionAsync(track.uri, startOffsetMs)
         PlaybackEngineBridge.updatePosition(startOffsetMs)
         syncPlaybackSnapshot(posMs = startOffsetMs)
@@ -1397,18 +1506,38 @@ class TempoPlaybackService : MediaSessionService() {
         }
     }
 
-    private fun startPositionTicker() {
-        positionTickerJob?.cancel()
+    internal var positionTickerTicksForTesting: Int = 0
+        private set
+    internal val isPositionTickerActiveForTesting: Boolean
+        get() = positionTickerJob?.isActive == true
+
+    private fun ensurePositionTickerRunning() {
+        val player = activePlayer
+        val shouldRun = player.isPlaying ||
+            player.playWhenReady ||
+            player.playbackState == Player.STATE_BUFFERING ||
+            (isCrossfading && !crossfadePaused)
+        if (!shouldRun) return
+        if (positionTickerJob?.isActive == true) return
         positionTickerJob = serviceScope.launch {
             while (true) {
-                val player = activePlayer
-                val pos = player.currentPosition.coerceAtLeast(0L)
-                val dur = player.duration.coerceAtLeast(0L)
+                val p = activePlayer
+                val playing = p.isPlaying
+                val buffering = p.playbackState == Player.STATE_BUFFERING
+                val active = playing || buffering || (isCrossfading && !crossfadePaused)
+                if (!active) {
+                    activeProcessor.setTailSilenceDetectionEnabled(false)
+                    standbyProcessor.setTailSilenceDetectionEnabled(false)
+                    break
+                }
 
+                positionTickerTicksForTesting++
+                val pos = p.currentPosition.coerceAtLeast(0L)
+                val dur = p.duration.coerceAtLeast(0L)
                 PlaybackEngineBridge.updatePosition(pos)
 
                 // Periodically save active resume position (~every 5s)
-                if (player.isPlaying) {
+                if (playing) {
                     val now = System.currentTimeMillis()
                     val track = queueCoordinator.currentTrack
                     if (track != null && shouldSavePeriodicPlayback(lastMusicSavedAtMs, now)) {
@@ -1423,7 +1552,7 @@ class TempoPlaybackService : MediaSessionService() {
                 val outgoingAnalysis = outgoing?.let { intelligenceStore.analysisForUri(it.uri) }
                 val isContinuous = isContinuousGaplessPair(outgoing, incomingForCheck)
 
-                val canMonitorTail = player.isPlaying &&
+                val canMonitorTail = playing &&
                     currentVideo == null &&
                     crossfadeSeconds > 0 &&
                     !isCrossfading &&
@@ -1438,7 +1567,7 @@ class TempoPlaybackService : MediaSessionService() {
                 standbyProcessor.setTailSilenceDetectionEnabled(false)
 
                 // Trigger equal-power dual-deck crossfade when eligible and pair is not continuous/gapless
-                if (player.isPlaying && currentVideo == null && !isContinuous) {
+                if (playing && currentVideo == null && !isContinuous) {
                     val tailQuiet = if (PlaybackEngineBridge.smartCrossfadeEnabled && outgoing != null) {
                         outgoingAnalysis?.tailIsQuiet ?: false
                     } else false
@@ -1459,8 +1588,9 @@ class TempoPlaybackService : MediaSessionService() {
                     }
                 }
 
-                delay(if (player.isPlaying) 120L else 400L)
+                delay(if (playing) 120L else 250L)
             }
+            positionTickerJob = null
         }
     }
 
@@ -1554,7 +1684,8 @@ class TempoPlaybackService : MediaSessionService() {
             incoming.pauseAtEndOfMediaItems = sleepEndOfTrack && currentVideo == null
             incoming.volume = effectiveVolume(nextTrack)
             saveCurrentMusicPositionAsync(nextTrack.uri, incoming.currentPosition)
-            rebindSession(activePlayer)
+            rebindSession(activePlayer, forceNotify = true)
+            ensurePositionTickerRunning()
             PlaybackEngineBridge.updateCrossfadeProgress(0f)
             PlaybackEngineBridge.updateState { it.copy(isCrossfading = false) }
             syncPlaybackSnapshot()
@@ -1635,12 +1766,14 @@ class TempoPlaybackService : MediaSessionService() {
         }
     }
 
-    private fun rebindSession(player: ExoPlayer) {
+    internal fun rebindSession(player: ExoPlayer, forceNotify: Boolean = false) {
+        val deckSwitched = PlaybackEngineBridge.activePlayerRef !== player
         PlaybackEngineBridge.activePlayerRef = player
-        val target = if (player === deckA) sessionPlayerA else sessionPlayerB
-        if (sessionPlayer !== target) {
-            sessionPlayer = target
-            mediaSession?.player = target
+        activeDeckIsA = (player === deckA)
+        if (deckSwitched || forceNotify) {
+            TempoDiag.d("rebindSession deck=${if (activeDeckIsA) "A" else "B"} switched=$deckSwitched force=$forceNotify playing=${player.isPlaying}")
+            sessionPlayer.notifyActiveDeckState()
+            runCatching { mediaSession?.let { onUpdateNotification(it, false) } }
         }
     }
 
@@ -1670,13 +1803,14 @@ class TempoPlaybackService : MediaSessionService() {
     }
 
     /**
-     * Single MediaSession Player wrapper routing notification, lock-screen, Bluetooth, and
-     * external MediaController commands through Tempo's dual-deck queue & crossfade engine.
-     * Instances are cached once per deck to eliminate MediaSession churn during crossfades.
+     * Single persistent MediaSession Player instance routing all notification, lock-screen,
+     * Bluetooth, and external MediaController reads/writes dynamically to whichever ExoPlayer
+     * deck (`deckA` or `deckB`) is currently active — never reassigning `mediaSession.player`.
      */
     private inner class SessionRoutingPlayer(initialPlayer: Player) : ForwardingPlayer(initialPlayer) {
 
-        private val listenerWrappers = java.util.IdentityHashMap<Player.Listener, Player.Listener>()
+        private val listeners = java.util.concurrent.CopyOnWriteArraySet<Player.Listener>()
+        private val deck: ExoPlayer get() = this@TempoPlaybackService.activePlayer
 
         private fun mergeAvailableCommands(base: Player.Commands): Player.Commands {
             return base.buildUpon()
@@ -1689,28 +1823,214 @@ class TempoPlaybackService : MediaSessionService() {
                 .build()
         }
 
-        override fun getAvailableCommands(): Player.Commands =
-            mergeAvailableCommands(super.getAvailableCommands())
+        fun createDeckForwardListener(isDeckA: Boolean): Player.Listener = object : Player.Listener {
+            override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+                if (isDeckA == activeDeckIsA) listeners.forEach { it.onTimelineChanged(timeline, reason) }
+            }
 
-        override fun isCommandAvailable(command: Int): Boolean =
-            availableCommands.contains(command)
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (isDeckA == activeDeckIsA) listeners.forEach { it.onMediaItemTransition(mediaItem, reason) }
+            }
 
-        override fun addListener(listener: Player.Listener) {
-            val wrapped = synchronized(listenerWrappers) {
-                listenerWrappers.getOrPut(listener) {
-                    object : Player.Listener by listener {
-                        override fun onAvailableCommandsChanged(availableCommands: Player.Commands) {
-                            listener.onAvailableCommandsChanged(mergeAvailableCommands(availableCommands))
-                        }
-                    }
+            override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
+                if (isDeckA == activeDeckIsA) listeners.forEach { it.onMediaMetadataChanged(mediaMetadata) }
+            }
+
+            override fun onPlaylistMetadataChanged(mediaMetadata: MediaMetadata) {
+                if (isDeckA == activeDeckIsA) listeners.forEach { it.onPlaylistMetadataChanged(mediaMetadata) }
+            }
+
+            override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
+                if (isDeckA == activeDeckIsA) listeners.forEach { it.onTracksChanged(tracks) }
+            }
+
+            override fun onIsLoadingChanged(isLoading: Boolean) {
+                if (isDeckA == activeDeckIsA) listeners.forEach { it.onIsLoadingChanged(isLoading) }
+            }
+
+            override fun onAvailableCommandsChanged(availableCommands: Player.Commands) {
+                if (isDeckA == activeDeckIsA) {
+                    val merged = mergeAvailableCommands(availableCommands)
+                    listeners.forEach { it.onAvailableCommandsChanged(merged) }
                 }
             }
-            super.addListener(wrapped)
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (isDeckA == activeDeckIsA) listeners.forEach { it.onPlaybackStateChanged(playbackState) }
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (isDeckA == activeDeckIsA) listeners.forEach { it.onPlayWhenReadyChanged(playWhenReady, reason) }
+            }
+
+            override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+                if (isDeckA == activeDeckIsA) listeners.forEach { it.onPlaybackSuppressionReasonChanged(playbackSuppressionReason) }
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isDeckA == activeDeckIsA) listeners.forEach { it.onIsPlayingChanged(isPlaying) }
+            }
+
+            override fun onRepeatModeChanged(repeatMode: Int) {
+                if (isDeckA == activeDeckIsA) listeners.forEach { it.onRepeatModeChanged(repeatMode) }
+            }
+
+            override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+                if (isDeckA == activeDeckIsA) listeners.forEach { it.onShuffleModeEnabledChanged(shuffleModeEnabled) }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                if (isDeckA == activeDeckIsA) listeners.forEach { it.onPlayerError(error) }
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                if (isDeckA == activeDeckIsA) listeners.forEach { it.onPositionDiscontinuity(oldPosition, newPosition, reason) }
+            }
+
+            override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
+                if (isDeckA == activeDeckIsA) listeners.forEach { it.onPlaybackParametersChanged(playbackParameters) }
+            }
+
+            override fun onAudioAttributesChanged(audioAttributes: AudioAttributes) {
+                if (isDeckA == activeDeckIsA) listeners.forEach { it.onAudioAttributesChanged(audioAttributes) }
+            }
+
+            override fun onVolumeChanged(volume: Float) {
+                if (isDeckA == activeDeckIsA) listeners.forEach { it.onVolumeChanged(volume) }
+            }
+
+            override fun onEvents(player: Player, events: Player.Events) {
+                if (isDeckA == activeDeckIsA) listeners.forEach { it.onEvents(this@SessionRoutingPlayer, events) }
+            }
+        }
+
+        fun notifyActiveDeckState() {
+            val d = deck
+            val timeline = d.currentTimeline
+            val item = d.currentMediaItem
+            val meta = d.mediaMetadata
+            val state = d.playbackState
+            val pwr = d.playWhenReady
+            val playing = d.isPlaying
+            val cmds = mergeAvailableCommands(d.availableCommands)
+            listeners.forEach { listener ->
+                listener.onTimelineChanged(timeline, Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED)
+                listener.onMediaItemTransition(item, Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED)
+                listener.onMediaMetadataChanged(meta)
+                listener.onPlaybackStateChanged(state)
+                listener.onPlayWhenReadyChanged(pwr, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+                listener.onIsPlayingChanged(playing)
+                listener.onAvailableCommandsChanged(cmds)
+            }
+        }
+
+        override fun addListener(listener: Player.Listener) {
+            listeners.add(listener)
         }
 
         override fun removeListener(listener: Player.Listener) {
-            val wrapped = synchronized(listenerWrappers) { listenerWrappers.remove(listener) }
-            super.removeListener(wrapped ?: listener)
+            listeners.remove(listener)
+        }
+
+        override fun getApplicationLooper(): android.os.Looper = deck.applicationLooper
+        override fun getAudioAttributes(): AudioAttributes = deck.audioAttributes
+        override fun getAvailableCommands(): Player.Commands = mergeAvailableCommands(deck.availableCommands)
+        override fun isCommandAvailable(command: Int): Boolean = availableCommands.contains(command)
+        override fun getPlaybackState(): Int = deck.playbackState
+        override fun getPlaybackSuppressionReason(): Int = deck.playbackSuppressionReason
+        override fun isPlaying(): Boolean = deck.isPlaying || (isCrossfading && !crossfadePaused)
+        override fun getPlayerError(): PlaybackException? = deck.playerError
+        override fun getPlayWhenReady(): Boolean = deck.playWhenReady
+        override fun getPlaybackParameters(): PlaybackParameters = deck.playbackParameters
+        override fun setPlaybackParameters(playbackParameters: PlaybackParameters) {
+            deck.playbackParameters = playbackParameters
+        }
+        override fun getRepeatMode(): Int = deck.repeatMode
+        override fun setRepeatMode(repeatMode: Int) {
+            deck.repeatMode = repeatMode
+        }
+        override fun getShuffleModeEnabled(): Boolean = deck.shuffleModeEnabled
+        override fun setShuffleModeEnabled(shuffleModeEnabled: Boolean) {
+            deck.shuffleModeEnabled = shuffleModeEnabled
+        }
+        override fun isLoading(): Boolean = deck.isLoading
+        override fun getSeekBackIncrement(): Long = deck.seekBackIncrement
+        override fun getSeekForwardIncrement(): Long = deck.seekForwardIncrement
+        override fun getMaxSeekToPreviousPosition(): Long = deck.maxSeekToPreviousPosition
+        override fun getCurrentTimeline(): androidx.media3.common.Timeline = deck.currentTimeline
+        override fun getCurrentPeriodIndex(): Int = deck.currentPeriodIndex
+        override fun getCurrentMediaItemIndex(): Int = deck.currentMediaItemIndex
+        override fun getNextMediaItemIndex(): Int = deck.nextMediaItemIndex
+        override fun getPreviousMediaItemIndex(): Int = deck.previousMediaItemIndex
+        override fun getCurrentMediaItem(): MediaItem? = deck.currentMediaItem
+        override fun getMediaItemCount(): Int = deck.mediaItemCount
+        override fun getMediaItemAt(index: Int): MediaItem = deck.getMediaItemAt(index)
+        override fun getDuration(): Long = deck.duration
+        override fun getCurrentPosition(): Long = deck.currentPosition
+        override fun getBufferedPosition(): Long = deck.bufferedPosition
+        override fun getBufferedPercentage(): Int = deck.bufferedPercentage
+        override fun getTotalBufferedDuration(): Long = deck.totalBufferedDuration
+        override fun isCurrentMediaItemDynamic(): Boolean = deck.isCurrentMediaItemDynamic
+        override fun isCurrentMediaItemLive(): Boolean = deck.isCurrentMediaItemLive
+        override fun getCurrentLiveOffset(): Long = deck.currentLiveOffset
+        override fun isCurrentMediaItemSeekable(): Boolean = deck.isCurrentMediaItemSeekable
+        override fun isPlayingAd(): Boolean = deck.isPlayingAd
+        override fun getCurrentAdGroupIndex(): Int = deck.currentAdGroupIndex
+        override fun getCurrentAdIndexInAdGroup(): Int = deck.currentAdIndexInAdGroup
+        override fun getContentDuration(): Long = deck.contentDuration
+        override fun getContentPosition(): Long = deck.contentPosition
+        override fun getContentBufferedPosition(): Long = deck.contentBufferedPosition
+        override fun getTrackSelectionParameters(): androidx.media3.common.TrackSelectionParameters = deck.trackSelectionParameters
+        override fun setTrackSelectionParameters(parameters: androidx.media3.common.TrackSelectionParameters) {
+            deck.trackSelectionParameters = parameters
+        }
+        override fun getMediaMetadata(): MediaMetadata = deck.mediaMetadata
+        override fun getPlaylistMetadata(): MediaMetadata = deck.playlistMetadata
+        override fun setPlaylistMetadata(mediaMetadata: MediaMetadata) {
+            deck.playlistMetadata = mediaMetadata
+        }
+        override fun getCurrentTracks(): androidx.media3.common.Tracks = deck.currentTracks
+        override fun getVideoSize(): androidx.media3.common.VideoSize = deck.videoSize
+        override fun getVolume(): Float = deck.volume
+        override fun setVolume(volume: Float) {
+            deck.volume = volume
+        }
+        override fun getDeviceInfo(): androidx.media3.common.DeviceInfo = deck.deviceInfo
+        override fun getDeviceVolume(): Int = deck.deviceVolume
+        override fun isDeviceMuted(): Boolean = deck.isDeviceMuted
+        @Suppress("OVERRIDE_DEPRECATION")
+        override fun setDeviceVolume(volume: Int) {
+            deck.setDeviceVolume(volume)
+        }
+        @Suppress("OVERRIDE_DEPRECATION")
+        override fun increaseDeviceVolume() {
+            deck.increaseDeviceVolume()
+        }
+        @Suppress("OVERRIDE_DEPRECATION")
+        override fun decreaseDeviceVolume() {
+            deck.decreaseDeviceVolume()
+        }
+        @Suppress("OVERRIDE_DEPRECATION")
+        override fun setDeviceMuted(muted: Boolean) {
+            deck.setDeviceMuted(muted)
+        }
+
+        override fun prepare() = deck.prepare()
+        override fun stop() = deck.stop()
+        override fun seekBack() = this@TempoPlaybackService.seekRelative(-deck.seekBackIncrement)
+        override fun seekForward() = this@TempoPlaybackService.seekRelative(deck.seekForwardIncrement)
+        override fun seekToDefaultPosition() = this@TempoPlaybackService.seekTo(0L)
+        override fun seekToDefaultPosition(mediaItemIndex: Int) = this@TempoPlaybackService.jumpToQueueIndex(mediaItemIndex)
+        override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
+            if (mediaItemIndex == deck.currentMediaItemIndex) {
+                this@TempoPlaybackService.seekTo(positionMs)
+            } else {
+                this@TempoPlaybackService.jumpToQueueIndex(mediaItemIndex)
+            }
         }
 
         override fun play() = resumePlaybackInternal().also { syncPlaybackSnapshot() }
@@ -1733,6 +2053,7 @@ class TempoPlaybackService : MediaSessionService() {
 
     internal val sessionPlayerForTesting: Player get() = sessionPlayer
     internal val wrappedDeckPlayerForTesting: Player get() = activePlayer
+    internal val standbyDeckPlayerForTesting: ExoPlayer get() = standbyPlayer
 
     private fun Track.toMediaItem(): MediaItem {
         val meta = MediaMetadata.Builder()

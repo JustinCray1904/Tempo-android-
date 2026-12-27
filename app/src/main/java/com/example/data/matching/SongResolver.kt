@@ -1,5 +1,6 @@
 package com.example.data.matching
 
+import com.example.diagnostics.TempoCoverDiag
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -162,7 +163,10 @@ class SongResolver(
         val album = tags.album
         val cacheKey = "$path|$seconds"
 
-        cache[cacheKey]?.let { return it }
+        cache[cacheKey]?.let { cached ->
+            TempoCoverDiag.d("Resolver cache hit key=$cacheKey verified=${cached.verified} covers=${cached.coverUrls.size}")
+            return cached
+        }
 
         val local = SongIdentity(
             artist = artist,
@@ -173,7 +177,10 @@ class SongResolver(
             verified = false,
             answered = false
         )
-        if (title.isEmpty()) return local
+        if (title.isEmpty()) {
+            TempoCoverDiag.w("Resolver skipped empty title path=$path rawTitle='${tags.title}' rawArtist='${tags.artist}'")
+            return local
+        }
 
         val raw = listOf(
             DisplayNames.decodeHtmlEntities(tags.title),
@@ -181,15 +188,25 @@ class SongResolver(
             DisplayNames.decodeHtmlEntities(SongText.fileNameWithoutExtension(path))
         ).joinToString(" ")
 
+        val queryVariants = variants(path, tags, artist, title)
+        TempoCoverDiag.d(
+            "Resolver start artist='$artist' title='$title' album='$album' dur=${seconds.toInt()}s variants=${queryVariants.size}"
+        )
+
         var answered = false
-        for ((qa, qt) in variants(path, tags, artist, title)) {
+        for ((qa, qt) in queryVariants) {
             val query = SongQuery(qa, qt, seconds, raw)
             val term = if (qa.isNotEmpty()) "$qa $qt" else qt
             val (items, ok) = searchCatalogs(term)
             answered = answered || ok
+            TempoCoverDiag.d("Resolver variant term='$term' candidates=${items.size} answered=$ok")
 
             val accepted = items.mapNotNull { entry ->
-                SongMatcher.tryScore(query, entry)?.let { score -> entry to score }
+                val (score, reason) = SongMatcher.evaluateCandidate(query, entry)
+                TempoCoverDiag.d(
+                    "Resolver candidate '${entry.artist} - ${entry.title}' (${entry.seconds.toInt()}s cover=${!entry.cover.isNullOrBlank()}) -> $reason"
+                )
+                score?.let { entry to it }
             }
             if (accepted.isEmpty()) continue
 
@@ -217,9 +234,13 @@ class SongResolver(
 
             if (cache.size > MAX_CACHE_ENTRIES) cache.clear()
             cache[cacheKey] = identity
+            TempoCoverDiag.d(
+                "Resolver verified '${identity.artist} - ${identity.title}' album='${identity.album}' covers=${identity.coverUrls.size}"
+            )
             return identity
         }
 
+        TempoCoverDiag.d("Resolver unverified '$artist - $title' answered=$answered")
         return local.copy(answered = answered)
     }
 
@@ -238,7 +259,8 @@ class SongResolver(
             block()
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            TempoCoverDiag.w("Resolver catalog call exception: ${e.message}")
             emptyList<SongCandidate>() to false
         }
     }
@@ -247,13 +269,19 @@ class SongResolver(
         val encoded = URLEncoder.encode(term, "UTF-8")
         val response = httpClient.getText("https://api.deezer.com/search?limit=10&q=$encoded")
         if (response.code !in 200..299 || response.body.isNullOrBlank()) {
+            TempoCoverDiag.w("Deezer query failed code=${response.code} term='$term'")
             return emptyList<SongCandidate>() to false
         }
-        return parseDeezerResponse(response.body)
+        val parsed = parseDeezerResponse(response.body)
+        TempoCoverDiag.d("Deezer query code=${response.code} items=${parsed.first.size} ok=${parsed.second}")
+        return parsed
     }
 
     private suspend fun queryItunes(term: String): Pair<List<SongCandidate>, Boolean> {
-        if (!isItunesAvailable) return emptyList<SongCandidate>() to false
+        if (!isItunesAvailable) {
+            TempoCoverDiag.d("iTunes skipped (cooldown active) term='$term'")
+            return emptyList<SongCandidate>() to false
+        }
         val encoded = URLEncoder.encode(term, "UTF-8")
         val response = httpClient.getText(
             "https://itunes.apple.com/search?media=music&entity=song&limit=10&term=$encoded"
@@ -261,11 +289,16 @@ class SongResolver(
         if (response.code !in 200..299) {
             if (response.code == 403 || response.code == 429 || response.code == 503) {
                 itunesBlockedUntilMs.set(clockMs() + ITUNES_COOLDOWN_MS)
+                TempoCoverDiag.w("iTunes cooldown 60s triggered code=${response.code} term='$term'")
+            } else {
+                TempoCoverDiag.w("iTunes query failed code=${response.code} term='$term'")
             }
             return emptyList<SongCandidate>() to false
         }
         if (response.body.isNullOrBlank()) return emptyList<SongCandidate>() to true
-        return parseItunesResponse(response.body)
+        val parsed = parseItunesResponse(response.body)
+        TempoCoverDiag.d("iTunes query code=${response.code} items=${parsed.first.size} ok=${parsed.second}")
+        return parsed
     }
 
     companion object {

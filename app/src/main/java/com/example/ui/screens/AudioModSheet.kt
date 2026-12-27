@@ -16,18 +16,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.BookmarkAdd
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.FileDownload
-import androidx.compose.material.icons.rounded.FileUpload
-import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -58,6 +53,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
+import com.example.R
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -75,6 +72,7 @@ import com.example.ui.motion.LocalMotionConfig
 import com.example.ui.motion.tempoPressScale
 import com.example.ui.theme.LocalTempoPalette
 import com.example.ui.theme.MonoBadgeStyle
+import com.example.ui.theme.contrastingInk
 import kotlin.math.roundToInt
 
 /**
@@ -91,6 +89,7 @@ fun AudioModSheet(
     stayOn: Boolean,
     audioEnergyFlow: StateFlow<Float>,
     isPlaying: Boolean,
+    accentOverride: Color? = null,
     onDismiss: () -> Unit,
     onSetEnabled: (Boolean) -> Unit,
     onSetStayOn: (Boolean) -> Unit,
@@ -106,7 +105,9 @@ fun AudioModSheet(
     val motion = LocalMotionConfig.current
     val haptics = LocalHapticFeedback.current
     val params = state.params
-    val accent = palette.primary
+    val accent = accentOverride ?: palette.primary
+    val accentContainer = if (accentOverride != null) accent.copy(alpha = 0.20f) else palette.primaryContainer
+    val onAccent = if (accentOverride != null) contrastingInk(accent) else palette.onPrimary
     var saveDialogOpen by remember { mutableStateOf(false) }
     var selectedSection by remember { mutableIntStateOf(0) } // 0=Presets, 1=Tune, 2=Saved
 
@@ -117,6 +118,7 @@ fun AudioModSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(horizontal = 18.dp)
                 .padding(bottom = 18.dp)
         ) {
@@ -129,7 +131,7 @@ fun AudioModSheet(
                     modifier = Modifier
                         .size(38.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(if (params.enabled) palette.primaryContainer else palette.surfaceHigh.copy(alpha = 0.55f))
+                        .background(if (params.enabled) accentContainer else palette.surfaceHigh.copy(alpha = 0.55f))
                         .border(1.dp, palette.cardBorderBrush(if (params.enabled) accent else null), RoundedCornerShape(12.dp)),
                     contentAlignment = Alignment.Center
                 ) {
@@ -150,7 +152,7 @@ fun AudioModSheet(
                     Text(
                         text = if (state.isDirtyUnsaved) "Unsaved • session only" else state.activePresetName,
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (state.isDirtyUnsaved) palette.secondary else palette.inkMuted,
+                        color = if (state.isDirtyUnsaved) accent else palette.inkMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -162,7 +164,7 @@ fun AudioModSheet(
                         onSetEnabled(it)
                     },
                     colors = SwitchDefaults.colors(
-                        checkedThumbColor = palette.onPrimary,
+                        checkedThumbColor = onAccent,
                         checkedTrackColor = accent,
                         uncheckedTrackColor = palette.surfaceHigh,
                         uncheckedBorderColor = palette.border
@@ -194,7 +196,7 @@ fun AudioModSheet(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(276.dp)
+                    .heightIn(min = 160.dp, max = 300.dp)
             ) {
                 AnimatedContent(
                     targetState = selectedSection,
@@ -204,13 +206,15 @@ fun AudioModSheet(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 276.dp)
+                            .heightIn(max = 300.dp)
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         when (tab) {
                             0 -> BuiltInPresetsGrid(
                                 activePresetId = state.activePresetId,
+                                accent = accent,
+                                accentContainer = accentContainer,
                                 onApplyPreset = {
                                     motion.tick(haptics)
                                     onApplyPreset(it)
@@ -227,6 +231,9 @@ fun AudioModSheet(
                                 customMods = customMods,
                                 activePresetId = state.activePresetId,
                                 stayOn = stayOn,
+                                accent = accent,
+                                accentContainer = accentContainer,
+                                onAccent = onAccent,
                                 onSetStayOn = onSetStayOn,
                                 onApplyPreset = {
                                     motion.tick(haptics)
@@ -254,15 +261,15 @@ fun AudioModSheet(
                     onClick = { saveDialogOpen = true },
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = palette.primary,
-                        contentColor = palette.onPrimary
+                        containerColor = accent,
+                        contentColor = onAccent
                     ),
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
                         .testTag("save_custom_mod_button")
                 ) {
-                    Icon(Icons.Rounded.BookmarkAdd, null, modifier = Modifier.size(18.dp))
+                    Icon(painterResource(R.drawable.ic_ui_bookmark_add), null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Save Mod", maxLines = 1)
                 }
@@ -273,7 +280,7 @@ fun AudioModSheet(
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.inkPrimary),
                     modifier = Modifier.height(48.dp)
                 ) {
-                    Icon(Icons.Rounded.FileUpload, "Import .tempmod", modifier = Modifier.size(18.dp))
+                    Icon(painterResource(R.drawable.ic_ui_file_upload), "Import .tempmod", modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Import", maxLines = 1)
                 }
@@ -284,13 +291,13 @@ fun AudioModSheet(
                     },
                     modifier = Modifier.size(48.dp)
                 ) {
-                    Icon(Icons.Rounded.FileDownload, "Export .tempmod", tint = palette.inkSecondary)
+                    Icon(painterResource(R.drawable.ic_ui_file_download), "Export .tempmod", tint = palette.inkSecondary)
                 }
                 IconButton(
                     onClick = onReset,
                     modifier = Modifier.size(48.dp)
                 ) {
-                    Icon(Icons.Rounded.RestartAlt, "Reset Audio Mod", tint = palette.inkSecondary)
+                    Icon(painterResource(R.drawable.ic_ui_restart_alt), "Reset Audio Mod", tint = palette.inkSecondary)
                 }
             }
         }
@@ -320,7 +327,7 @@ fun AudioModSheet(
                             saveDialogOpen = false
                         }
                     }
-                ) { Text("Save", color = palette.primary) }
+                ) { Text("Save", color = accent) }
             },
             dismissButton = {
                 TextButton(onClick = { saveDialogOpen = false }) { Text("Cancel", color = palette.inkSecondary) }
@@ -332,6 +339,8 @@ fun AudioModSheet(
 @Composable
 private fun BuiltInPresetsGrid(
     activePresetId: String?,
+    accent: Color,
+    accentContainer: Color,
     onApplyPreset: (AudioModPreset) -> Unit
 ) {
     val palette = LocalTempoPalette.current
@@ -346,10 +355,10 @@ private fun BuiltInPresetsGrid(
                     val selected = activePresetId == preset.id
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = if (selected) palette.primaryContainer else palette.surfaceHigh.copy(alpha = 0.28f),
+                        color = if (selected) accentContainer else palette.surfaceHigh.copy(alpha = 0.28f),
                         border = BorderStroke(
                             width = if (selected) 1.5.dp else 1.dp,
-                            brush = palette.cardBorderBrush(if (selected) palette.primary else null)
+                            brush = palette.cardBorderBrush(if (selected) accent else null)
                         ),
                         modifier = Modifier
                             .weight(1f)
@@ -362,7 +371,7 @@ private fun BuiltInPresetsGrid(
                             Text(
                                 text = preset.name,
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (selected) palette.primary else palette.inkPrimary,
+                                color = if (selected) accent else palette.inkPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -506,6 +515,9 @@ private fun SavedModsSection(
     customMods: List<AudioModPreset>,
     activePresetId: String?,
     stayOn: Boolean,
+    accent: Color,
+    accentContainer: Color,
+    onAccent: Color,
     onSetStayOn: (Boolean) -> Unit,
     onApplyPreset: (AudioModPreset) -> Unit,
     onDeleteCustomMod: (AudioModPreset) -> Unit,
@@ -538,8 +550,8 @@ private fun SavedModsSection(
                 checked = stayOn,
                 onCheckedChange = onSetStayOn,
                 colors = SwitchDefaults.colors(
-                    checkedThumbColor = palette.onPrimary,
-                    checkedTrackColor = palette.primary,
+                    checkedThumbColor = onAccent,
+                    checkedTrackColor = accent,
                     uncheckedTrackColor = palette.surfaceHigh,
                     uncheckedBorderColor = palette.border
                 )
@@ -567,8 +579,8 @@ private fun SavedModsSection(
             )
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = onOpenSave) { Text("Save current", color = palette.primary) }
-                TextButton(onClick = onImportTempMod) { Text("Import file", color = palette.secondary) }
+                TextButton(onClick = onOpenSave) { Text("Save current", color = accent) }
+                TextButton(onClick = onImportTempMod) { Text("Import file", color = accent) }
             }
         }
     } else {
@@ -576,10 +588,10 @@ private fun SavedModsSection(
             val selected = activePresetId == preset.id
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = if (selected) palette.secondaryContainer else palette.surfaceHigh.copy(alpha = 0.25f),
+                color = if (selected) accentContainer else palette.surfaceHigh.copy(alpha = 0.25f),
                 border = BorderStroke(
                     width = if (selected) 1.5.dp else 1.dp,
-                    brush = palette.cardBorderBrush(if (selected) palette.secondary else null)
+                    brush = palette.cardBorderBrush(if (selected) accent else null)
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -597,7 +609,7 @@ private fun SavedModsSection(
                         Text(
                             preset.name,
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (selected) palette.secondary else palette.inkPrimary,
+                            color = if (selected) accent else palette.inkPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -609,7 +621,7 @@ private fun SavedModsSection(
                     }
                     IconButton(onClick = { onDeleteCustomMod(preset) }) {
                         Icon(
-                            Icons.Rounded.DeleteOutline,
+                            painterResource(R.drawable.ic_ui_delete_outline),
                             contentDescription = "Delete ${preset.name}",
                             tint = palette.error.copy(alpha = 0.9f),
                             modifier = Modifier.size(20.dp)

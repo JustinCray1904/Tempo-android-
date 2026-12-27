@@ -1,8 +1,11 @@
 package com.example.ui.screens
+import androidx.compose.ui.res.painterResource
+import com.example.R
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -37,22 +40,6 @@ import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Album
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.PlaylistAdd
-import androidx.compose.material.icons.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -92,8 +79,8 @@ import com.example.data.model.PlaylistSummary
 import com.example.data.model.Track
 import com.example.data.model.formatDuration
 import com.example.ui.components.AnimatedEqualizerBars
-import com.example.ui.components.AnimatedFavoriteHeartButton
-import com.example.ui.components.SlidingCapsuleControl
+import com.example.ui.components.CollectionDetailPage
+import com.example.ui.components.SlidingUnderlineTabs
 import com.example.ui.components.TempoArtwork
 import com.example.ui.components.TempoBreathingEmptyEmblem
 import com.example.ui.components.TempoModalBottomSheet
@@ -103,10 +90,6 @@ import com.example.ui.motion.tempoPressScale
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.LaunchedEffect
@@ -116,13 +99,8 @@ import com.example.data.model.formatFileSize
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items as lazyItems
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.border
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.FilterList
-import androidx.compose.material.icons.rounded.Sort
 import com.example.data.model.AudioSortOrder
 import com.example.intelligence.SmartMoodCategory
 import com.example.intelligence.StackedTrack
@@ -251,7 +229,7 @@ fun MusicScreen(
                 modifier = Modifier.testTag("music_search_button")
             ) {
                 Icon(
-                    imageVector = if (searchOpen) Icons.Rounded.Close else Icons.Rounded.Search,
+                    painter = painterResource(if (searchOpen) R.drawable.ic_ui_close else R.drawable.ic_ui_search),
                     contentDescription = "Search music",
                     tint = palette.inkPrimary,
                     modifier = Modifier.size(23.dp)
@@ -273,7 +251,7 @@ fun MusicScreen(
                     )
                 } else {
                     Icon(
-                        imageVector = Icons.Rounded.Refresh,
+                        painter = painterResource(R.drawable.ic_ui_refresh),
                         contentDescription = "Rescan device music",
                         tint = palette.inkSecondary,
                         modifier = Modifier.size(22.dp)
@@ -292,11 +270,11 @@ fun MusicScreen(
                 value = searchQuery,
                 onValueChange = onSearchChange,
                 placeholder = { Text("Search songs, albums, artists...", color = palette.inkMuted) },
-                leadingIcon = { Icon(Icons.Rounded.Search, null, tint = palette.inkSecondary) },
+                leadingIcon = { Icon(painterResource(R.drawable.ic_ui_search), null, tint = palette.inkSecondary) },
                 trailingIcon = {
                     if (searchQuery.isNotEmpty()) {
                         IconButton(onClick = { onSearchChange("") }) {
-                            Icon(Icons.Rounded.Close, "Clear search", tint = palette.inkSecondary)
+                            Icon(painterResource(R.drawable.ic_ui_close), "Clear search", tint = palette.inkSecondary)
                         }
                     }
                 },
@@ -317,12 +295,26 @@ fun MusicScreen(
             )
         }
 
-        // Sliding Capsule Sub-tabs (Songs / Albums / Artists)
-        SlidingCapsuleControl(
+        val pagerState = rememberPagerState(
+            initialPage = MusicSubTab.entries.indexOf(subTab),
+            pageCount = { MusicSubTab.entries.size }
+        )
+        val hasLibraryContent = !(!isLibraryLoaded && tracks.isEmpty()) &&
+            !(tracks.isEmpty() && searchQuery.isEmpty() && selectedMood == SmartMoodCategory.ALL)
+        val tabPagePosition = if (hasLibraryContent) {
+            (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+                .coerceIn(0f, (MusicSubTab.entries.size - 1).toFloat())
+        } else {
+            MusicSubTab.entries.indexOf(subTab).toFloat()
+        }
+
+        // Text sub-tabs with sliding underline (Songs / Albums / Artists)
+        SlidingUnderlineTabs(
             options = MusicSubTab.entries.map { it.label },
             selectedIndex = MusicSubTab.entries.indexOf(subTab),
+            pagePosition = tabPagePosition,
             onSelect = { onSelectSubTab(MusicSubTab.entries[it]) },
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 16.dp),
             testTagPrefix = "music_tab"
         )
 
@@ -349,17 +341,18 @@ fun MusicScreen(
                 onImportFolder = onImportFolder
             )
         } else {
-            val pagerState = rememberPagerState(
-                initialPage = MusicSubTab.entries.indexOf(subTab),
-                pageCount = { MusicSubTab.entries.size }
-            )
-            LaunchedEffect(subTab) {
+            val tabAnimMs = motion.tabTransitionDurationMs
+            LaunchedEffect(subTab, tabAnimMs) {
                 val targetPage = MusicSubTab.entries.indexOf(subTab)
                 if (pagerState.currentPage != targetPage) {
-                    pagerState.animateScrollToPage(
-                        page = targetPage,
-                        animationSpec = tween(durationMillis = 170, easing = FastOutSlowInEasing)
-                    )
+                    if (tabAnimMs <= 0) {
+                        pagerState.scrollToPage(targetPage)
+                    } else {
+                        pagerState.animateScrollToPage(
+                            page = targetPage,
+                            animationSpec = tween(durationMillis = tabAnimMs, easing = FastOutSlowInEasing)
+                        )
+                    }
                 }
             }
             LaunchedEffect(pagerState.settledPage) {
@@ -396,7 +389,10 @@ fun MusicScreen(
                 beyondViewportPageCount = 2,
                 flingBehavior = PagerDefaults.flingBehavior(
                     state = pagerState,
-                    snapAnimationSpec = tween(durationMillis = 170, easing = FastOutSlowInEasing)
+                    snapAnimationSpec = tween(
+                        durationMillis = tabAnimMs.coerceAtLeast(1),
+                        easing = FastOutSlowInEasing
+                    )
                 ),
                 verticalAlignment = Alignment.Top,
                 modifier = Modifier
@@ -463,56 +459,108 @@ fun MusicScreen(
         }
     }
 
-    // Album drill-down sheet
+    // Full-screen Album detail overlay matching Phase 3 layout
     selectedAlbum?.let { album ->
         val coverTrackHash = album.tracks.firstOrNull()?.let(hashForTrack)
-        TrackCollectionSheet(
-            title = album.title,
-            subtitle = "${album.artist} • ${album.trackCount} songs",
-            artUri = album.albumArtUri,
-            trackHash = coverTrackHash,
-            artworkRevision = coverTrackHash?.let { artworkRevisions[it] ?: 0 } ?: 0,
-            tracks = album.tracks,
-            currentTrackUri = currentTrackUri,
-            isPlaying = isPlaying,
-            onDismiss = { selectedAlbum = null },
-            onPlayAll = { idx ->
-                onPlayTracks(album.tracks, idx)
-                selectedAlbum = null
-            },
-            onShufflePlay = {
-                if (album.tracks.isNotEmpty()) {
-                    onTrueShuffle(album.tracks)
-                    selectedAlbum = null
-                }
-            }
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(if (palette.isLiquidGlass) Color(0xFF14151C).copy(alpha = 0.96f) else palette.background)
+        ) {
+            CollectionDetailPage(
+                typeLabel = "Album",
+                metaSummary = "${album.trackCount} ${if (album.trackCount == 1) "song" else "songs"}",
+                title = album.title,
+                subtitle = album.artist,
+                coverArtUri = album.albumArtUri,
+                coverTrackHash = coverTrackHash,
+                coverRevision = coverTrackHash?.let { artworkRevisions[it] ?: 0 } ?: 0,
+                tracks = album.tracks,
+                currentTrackUri = currentTrackUri,
+                isPlaying = isPlaying,
+                bottomContentPadding = bottomContentPadding,
+                backTestTag = "album_detail_back",
+                searchTestTag = "album_detail_search",
+                onBack = { selectedAlbum = null },
+                onPlayTrack = { list, idx -> onPlayTracks(list, idx) },
+                onShufflePlay = { list -> if (list.isNotEmpty()) onTrueShuffle(list) },
+                actionIcons = {
+                    IconButton(onClick = { album.tracks.firstOrNull()?.let { addToPlaylistTrack = it } }) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_ui_playlist_add),
+                            contentDescription = "Add album track to playlist",
+                            tint = palette.inkPrimary,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                    IconButton(onClick = { album.tracks.firstOrNull()?.let(onStartRadio) }) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_ui_radio),
+                            contentDescription = "Start album radio",
+                            tint = palette.inkPrimary,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                },
+                onToggleFavorite = onToggleFavorite,
+                onAddToPlaylist = { track -> addToPlaylistTrack = track },
+                onEnqueueNext = onEnqueueNext,
+                onShareTrack = onShareTrack,
+                onTrackDetails = { track -> detailsTrack = track }
+            )
+        }
     }
 
-    // Artist drill-down sheet
+    // Full-screen Artist detail overlay matching Phase 3 layout
     selectedArtist?.let { artist ->
         val coverTrackHash = artist.tracks.firstOrNull()?.let(hashForTrack)
-        TrackCollectionSheet(
-            title = artist.name,
-            subtitle = "${artist.albumCount} albums • ${artist.trackCount} songs",
-            artUri = artist.albumArtUri,
-            trackHash = coverTrackHash,
-            artworkRevision = coverTrackHash?.let { artworkRevisions[it] ?: 0 } ?: 0,
-            tracks = artist.tracks,
-            currentTrackUri = currentTrackUri,
-            isPlaying = isPlaying,
-            onDismiss = { selectedArtist = null },
-            onPlayAll = { idx ->
-                onPlayTracks(artist.tracks, idx)
-                selectedArtist = null
-            },
-            onShufflePlay = {
-                if (artist.tracks.isNotEmpty()) {
-                    onTrueShuffle(artist.tracks)
-                    selectedArtist = null
-                }
-            }
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(if (palette.isLiquidGlass) Color(0xFF14151C).copy(alpha = 0.96f) else palette.background)
+        ) {
+            CollectionDetailPage(
+                typeLabel = "Artist",
+                metaSummary = "${artist.albumCount} ${if (artist.albumCount == 1) "album" else "albums"} • ${artist.trackCount} ${if (artist.trackCount == 1) "song" else "songs"}",
+                title = artist.name,
+                subtitle = "",
+                coverArtUri = artist.albumArtUri,
+                coverTrackHash = coverTrackHash,
+                coverRevision = coverTrackHash?.let { artworkRevisions[it] ?: 0 } ?: 0,
+                tracks = artist.tracks,
+                currentTrackUri = currentTrackUri,
+                isPlaying = isPlaying,
+                bottomContentPadding = bottomContentPadding,
+                backTestTag = "artist_detail_back",
+                searchTestTag = "artist_detail_search",
+                onBack = { selectedArtist = null },
+                onPlayTrack = { list, idx -> onPlayTracks(list, idx) },
+                onShufflePlay = { list -> if (list.isNotEmpty()) onTrueShuffle(list) },
+                actionIcons = {
+                    IconButton(onClick = { artist.tracks.firstOrNull()?.let { addToPlaylistTrack = it } }) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_ui_playlist_add),
+                            contentDescription = "Add artist track to playlist",
+                            tint = palette.inkPrimary,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                    IconButton(onClick = { artist.tracks.firstOrNull()?.let(onStartRadio) }) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_ui_radio),
+                            contentDescription = "Start artist radio",
+                            tint = palette.inkPrimary,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                },
+                onToggleFavorite = onToggleFavorite,
+                onAddToPlaylist = { track -> addToPlaylistTrack = track },
+                onEnqueueNext = onEnqueueNext,
+                onShareTrack = onShareTrack,
+                onTrackDetails = { track -> detailsTrack = track }
+            )
+        }
     }
 
     // Add to playlist picker
@@ -627,7 +675,7 @@ fun MusicScreen(
                                     )
                                 }
                                 Icon(
-                                    imageVector = Icons.Rounded.PlayArrow,
+                                    painter = painterResource(R.drawable.ic_ui_play_arrow),
                                     contentDescription = "Play ${versionTrack.title}",
                                     tint = palette.primary,
                                     modifier = Modifier.size(22.dp)
@@ -735,7 +783,7 @@ fun MusicScreen(
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Rounded.NotificationsActive, null, tint = palette.primary, modifier = Modifier.size(18.dp))
+                                Icon(painterResource(R.drawable.ic_ui_notifications_active), null, tint = palette.primary, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(10.dp))
                                 Text(kind, style = MaterialTheme.typography.titleSmall, color = palette.inkPrimary)
                             }
@@ -848,7 +896,7 @@ fun MusicScreen(
                             }
                             if (active) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Check,
+                                    painter = painterResource(R.drawable.ic_ui_check),
                                     contentDescription = "Selected",
                                     tint = palette.primary,
                                     modifier = Modifier.size(18.dp)
@@ -917,7 +965,7 @@ fun MusicScreen(
                             )
                             if (active) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Check,
+                                    painter = painterResource(R.drawable.ic_ui_check),
                                     contentDescription = "Selected",
                                     tint = palette.primary,
                                     modifier = Modifier.size(18.dp)
@@ -986,6 +1034,7 @@ private fun SongsList(
     onShowVersions: (StackedTrack) -> Unit
 ) {
     val palette = LocalTempoPalette.current
+    val motion = LocalMotionConfig.current
     val heroTrack = mostPlayed?.first
     val heroStats = mostPlayed?.second
     val listState = rememberLazyListState(
@@ -1036,18 +1085,136 @@ private fun SongsList(
             }
         }
 
-        // Compact Filter & Sort pill buttons row
+        // Play (dark), Shuffle (light), and DJ buttons in one row
+        if (tracks.isNotEmpty()) {
+            val playContainer = if (palette.isLight) palette.darkSurface else palette.primary
+            val playContent = if (palette.isLight) palette.onDarkSurface else palette.onPrimary
+            val shuffleContainer = if (palette.isLight) palette.surfaceRaised else palette.surfaceHigh.copy(alpha = 0.72f)
+            item(key = "quick_actions") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { onPlayTracks(tracks, 0) },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = playContainer,
+                            contentColor = playContent
+                        ),
+                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .tempoPressScale()
+                            .testTag("play_all_button")
+                    ) {
+                        Icon(painterResource(R.drawable.ic_ui_play_circle_outline), null, modifier = Modifier.size(19.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Play", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold), maxLines = 1)
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = shuffleContainer,
+                        border = if (palette.isLiquidGlass) BorderStroke(1.dp, palette.borderSubtle) else null,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .tempoPressScale()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onTrueShuffle(tracks) }
+                            .testTag("shuffle_all_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(painterResource(R.drawable.ic_ui_shuffle), null, tint = palette.inkPrimary, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Shuffle", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold), color = palette.inkPrimary, maxLines = 1)
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (palette.isCleanLight) palette.surfaceRaised else palette.primaryContainer.copy(alpha = if (palette.isLight) 0.72f else 0.50f),
+                        border = if (palette.isLiquidGlass) BorderStroke(1.dp, palette.primary.copy(alpha = 0.45f)) else null,
+                        modifier = Modifier
+                            .height(48.dp)
+                            .tempoPressScale()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onDjFlow(tracks) }
+                            .testTag("dj_flow_button")
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 18.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "DJ",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = if (palette.isCleanLight) palette.inkPrimary else palette.primary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Sort & Filter row below Play / Shuffle / DJ
         item(key = "filter_sort_bar") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (palette.isCleanLight) palette.surfaceRaised else palette.surface,
+                    border = if (palette.isCleanLight) null else BorderStroke(1.dp, palette.cardBorderBrush()),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .weight(1f)
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable { onOpenSort() }
+                        .testTag("music_sort_button")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_ui_sort),
+                            contentDescription = "Sort",
+                            tint = palette.inkSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = sortOrder.label,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                            color = palette.inkPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
                 val filterActive = selectedMood != SmartMoodCategory.ALL
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = if (filterActive) palette.primaryContainer else palette.surface,
-                    border = BorderStroke(
+                    color = when {
+                        filterActive && palette.isCleanLight -> palette.darkSurface
+                        filterActive -> palette.primaryContainer
+                        palette.isCleanLight -> palette.surfaceRaised
+                        else -> palette.surface
+                    },
+                    border = if (palette.isCleanLight) null else BorderStroke(
                         1.dp,
                         palette.cardBorderBrush(if (filterActive) palette.primary else null)
                     ),
@@ -1066,9 +1233,13 @@ private fun SongsList(
                         horizontalArrangement = Arrangement.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.FilterList,
+                            painter = painterResource(if (filterActive) R.drawable.ic_ui_filter_list_filled else R.drawable.ic_ui_filter_list),
                             contentDescription = "Filter",
-                            tint = if (filterActive) palette.primary else palette.inkSecondary,
+                            tint = when {
+                                filterActive && palette.isCleanLight -> palette.onDarkSurface
+                                filterActive -> palette.primary
+                                else -> palette.inkSecondary
+                            },
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(Modifier.width(8.dp))
@@ -1077,42 +1248,11 @@ private fun SongsList(
                             style = MaterialTheme.typography.labelLarge.copy(
                                 fontWeight = if (filterActive) FontWeight.SemiBold else FontWeight.Medium
                             ),
-                            color = if (filterActive) palette.primary else palette.inkPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = palette.surface,
-                    border = BorderStroke(1.dp, palette.cardBorderBrush()),
-                    modifier = Modifier
-                        .height(48.dp)
-                        .weight(1f)
-                        .clip(RoundedCornerShape(999.dp))
-                        .clickable { onOpenSort() }
-                        .testTag("music_sort_button")
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Sort,
-                            contentDescription = "Sort",
-                            tint = palette.inkSecondary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = sortOrder.label,
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
-                            color = palette.inkPrimary,
+                            color = when {
+                                filterActive && palette.isCleanLight -> palette.onDarkSurface
+                                filterActive -> palette.primary
+                                else -> palette.inkPrimary
+                            },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -1127,7 +1267,7 @@ private fun SongsList(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
+                            painter = painterResource(R.drawable.ic_ui_auto_awesome),
                             contentDescription = null,
                             tint = palette.primary,
                             modifier = Modifier.size(16.dp)
@@ -1188,66 +1328,6 @@ private fun SongsList(
             }
         }
 
-        if (tracks.isNotEmpty()) {
-            item(key = "quick_actions") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = { onPlayTracks(tracks, 0) },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = palette.primary,
-                            contentColor = palette.onPrimary
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .tempoPressScale()
-                            .testTag("play_all_button")
-                    ) {
-                        Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(19.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Play All", style = MaterialTheme.typography.labelLarge, maxLines = 1)
-                    }
-                    OutlinedButton(
-                        onClick = { onTrueShuffle(tracks) },
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, palette.border),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = if (palette.isLiquidGlass) palette.surface else Color.Transparent,
-                            contentColor = palette.inkPrimary
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .tempoPressScale()
-                            .testTag("shuffle_all_button")
-                    ) {
-                        Icon(Icons.Rounded.Shuffle, null, modifier = Modifier.size(17.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Shuffle", style = MaterialTheme.typography.labelLarge, maxLines = 1)
-                    }
-                    OutlinedButton(
-                        onClick = { onDjFlow(tracks) },
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, palette.secondary.copy(alpha = 0.65f)),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = if (palette.isLiquidGlass) palette.surface else Color.Transparent,
-                            contentColor = palette.secondary
-                        ),
-                        modifier = Modifier
-                            .height(48.dp)
-                            .tempoPressScale()
-                            .testTag("dj_flow_button")
-                    ) {
-                        Text("DJ", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
-                    }
-                }
-            }
-        }
-
         itemsIndexed(tracks, key = { _, t -> t.id }) { index, track ->
             val stacked = stackedByUri[track.uri]
             val trackHash = remember(track.id) { hashForTrack(track) }
@@ -1264,6 +1344,15 @@ private fun SongsList(
             val onRowSetAs = remember(track.id) { { onRequestSetAs(track) } }
             val onRowShowVersions = remember(stacked) {
                 stacked?.takeIf { it.totalRelatedCount > 0 }?.let { item -> { onShowVersions(item) } }
+            }
+            val rowAnimModifier = if (motion.enableSpringPhysics) {
+                Modifier.animateItem(
+                    fadeInSpec = tween(durationMillis = 160),
+                    placementSpec = spring(dampingRatio = 0.85f, stiffness = 520f),
+                    fadeOutSpec = tween(durationMillis = 120)
+                )
+            } else {
+                Modifier
             }
             TrackRowCard(
                 track = track,
@@ -1284,7 +1373,8 @@ private fun SongsList(
                 onOpenAlbum = onRowOpenAlbum,
                 onOpenArtist = onRowOpenArtist,
                 onSetAs = onRowSetAs,
-                onShowVersions = onRowShowVersions
+                onShowVersions = onRowShowVersions,
+                modifier = rowAnimModifier
             )
         }
 
@@ -1378,7 +1468,7 @@ private fun MostPlayedHeroCard(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(horizontal = 14.dp)
                         ) {
-                            Icon(Icons.Rounded.PlayArrow, null, tint = palette.onPrimary, modifier = Modifier.size(16.dp))
+                            Icon(painterResource(R.drawable.ic_ui_play_arrow), null, tint = palette.onPrimary, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Play", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = palette.onPrimary)
                         }
@@ -1397,7 +1487,7 @@ private fun MostPlayedHeroCard(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(horizontal = 12.dp)
                         ) {
-                            Icon(Icons.Rounded.Radio, null, tint = palette.inkPrimary, modifier = Modifier.size(14.dp))
+                            Icon(painterResource(R.drawable.ic_ui_radio), null, tint = palette.inkPrimary, modifier = Modifier.size(14.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Radio", style = MaterialTheme.typography.labelMedium, color = palette.inkPrimary)
                         }
@@ -1434,136 +1524,137 @@ fun TrackRowCard(
     val palette = LocalTempoPalette.current
     var menuOpen by remember { mutableStateOf(false) }
 
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = if (isCurrent) palette.primaryContainer else palette.surface,
-        border = BorderStroke(
-            width = 1.dp,
-            brush = palette.cardBorderBrush(if (isCurrent) palette.primary else null)
-        ),
+    val rowBg = when {
+        !isCurrent -> Color.Transparent
+        palette.isCleanLight -> palette.surfaceRaised
+        palette.isLight -> palette.surfaceHigh.copy(alpha = 0.72f)
+        else -> palette.primaryContainer.copy(alpha = if (palette.isLiquidGlass) 0.55f else 0.72f)
+    }
+
+    Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(14.dp))
+            .background(rowBg)
             .clickable(onClick = onClick)
-            .testTag("track_row_${track.id}")
+            .padding(start = 8.dp, end = 2.dp, top = 8.dp, bottom = 8.dp)
+            .testTag("track_row_${track.id}"),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                TempoArtwork(
-                    artUri = track.albumArtUri,
-                    trackHash = trackHash,
-                    revision = artworkRevision,
-                    contentDescription = "${track.title} artwork",
-                    cornerRadius = 12.dp,
-                    modifier = Modifier.size(50.dp)
-                )
-                if (isCurrent) {
-                    Box(
-                        modifier = Modifier
-                            .size(50.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color.Black.copy(alpha = 0.52f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        AnimatedEqualizerBars(isPlaying = isPlaying, color = palette.primaryHighlight)
-                    }
-                }
-            }
-
-            Spacer(Modifier.width(12.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = track.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = if (isCurrent) palette.primary else palette.inkPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(Modifier.height(2.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = "${track.artist} • ${track.album}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.inkSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    if (extraVersionsCount > 0 && qualityLabel != null) {
-                        Spacer(Modifier.width(6.dp))
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = palette.primaryContainer,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .then(
-                                    if (onShowVersions != null) {
-                                        Modifier.clickable(onClick = onShowVersions)
-                                    } else Modifier
-                                )
-                                .testTag("versions_badge_${track.id}")
-                        ) {
-                            Text(
-                                text = "$qualityLabel +$extraVersionsCount",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.primary,
-                                maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            Text(
-                text = formatDuration(track.durationMs),
-                style = MonoTimeStyle,
-                color = palette.inkMuted,
-                modifier = Modifier.padding(horizontal = 4.dp)
+        Box(contentAlignment = Alignment.Center) {
+            TempoArtwork(
+                artUri = track.albumArtUri,
+                trackHash = trackHash,
+                revision = artworkRevision,
+                contentDescription = "${track.title} artwork",
+                cornerRadius = 12.dp,
+                modifier = Modifier.size(48.dp)
             )
-
-            AnimatedFavoriteHeartButton(
-                isFavorite = track.isFavorite,
-                onToggle = onToggleFavorite,
-                activeTint = palette.primary,
-                inactiveTint = palette.inkMuted,
-                iconSize = 19.dp,
-                modifier = Modifier.testTag("fav_btn_${track.id}")
-            )
-
-            Box {
-                IconButton(onClick = { menuOpen = true }) {
-                    Icon(
-                        imageVector = Icons.Rounded.MoreVert,
-                        contentDescription = "Track options",
-                        tint = palette.inkSecondary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                DropdownMenu(
-                    expanded = menuOpen,
-                    onDismissRequest = { menuOpen = false },
-                    shape = RoundedCornerShape(18.dp),
-                    containerColor = if (palette.isLiquidGlass) Color(0xFF141418).copy(alpha = 0.90f) else palette.sheetSurface,
-                    border = if (palette.isLiquidGlass) BorderStroke(1.dp, palette.cardBorderBrush()) else null
+            if (isCurrent) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.Black.copy(alpha = 0.48f)),
+                    contentAlignment = Alignment.Center
                 ) {
-                    DropdownMenuItem(
-                        text = { Text("Add", color = palette.inkPrimary) },
-                        leadingIcon = { Icon(Icons.Rounded.PlaylistAdd, null, tint = palette.primary) },
-                        onClick = {
-                            menuOpen = false
-                            onAddToPlaylist()
-                        }
+                    AnimatedEqualizerBars(
+                        isPlaying = isPlaying,
+                        color = if (palette.isCleanLight) Color.White else palette.primaryHighlight
                     )
+                }
+            }
+        }
+
+        Spacer(Modifier.width(12.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = track.title,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.SemiBold
+                ),
+                color = if (isCurrent && !palette.isCleanLight) palette.primary else palette.inkPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(2.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "${track.artist} • ${formatDuration(track.durationMs)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.inkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (extraVersionsCount > 0 && qualityLabel != null) {
+                    Spacer(Modifier.width(6.dp))
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = palette.primaryContainer,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .then(
+                                if (onShowVersions != null) {
+                                    Modifier.clickable(onClick = onShowVersions)
+                                } else Modifier
+                            )
+                            .testTag("versions_badge_${track.id}")
+                    ) {
+                        Text(
+                            text = "$qualityLabel +$extraVersionsCount",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.primary,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        Box {
+            IconButton(onClick = { menuOpen = true }) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_ui_more_vert),
+                    contentDescription = "Track options",
+                    tint = palette.inkSecondary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            DropdownMenu(
+                expanded = menuOpen,
+                onDismissRequest = { menuOpen = false },
+                shape = RoundedCornerShape(18.dp),
+                containerColor = if (palette.isLiquidGlass) Color(0xFF141418).copy(alpha = 0.90f) else palette.sheetSurface,
+                border = if (palette.isLiquidGlass) BorderStroke(1.dp, palette.cardBorderBrush()) else null
+            ) {
+                DropdownMenuItem(
+                    text = { Text(if (track.isFavorite) "Remove favorite" else "Favorite", color = palette.inkPrimary) },
+                    leadingIcon = {
+                        Icon(
+                            painterResource(if (track.isFavorite) R.drawable.ic_ui_favorite else R.drawable.ic_ui_favorite_border),
+                            null,
+                            tint = if (track.isFavorite) palette.primary else palette.inkSecondary
+                        )
+                    },
+                    onClick = {
+                        menuOpen = false
+                        onToggleFavorite()
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text("Add", color = palette.inkPrimary) },
+                    leadingIcon = { Icon(painterResource(R.drawable.ic_ui_playlist_add), null, tint = palette.primary) },
+                    onClick = {
+                        menuOpen = false
+                        onAddToPlaylist()
+                    }
+                )
                     DropdownMenuItem(
                         text = { Text("Play next", color = palette.inkPrimary) },
-                        leadingIcon = { Icon(Icons.Rounded.QueueMusic, null, tint = palette.inkSecondary) },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_ui_queue_music), null, tint = palette.inkSecondary) },
                         onClick = {
                             menuOpen = false
                             onEnqueueNext()
@@ -1572,7 +1663,7 @@ fun TrackRowCard(
                     if (onStartRadio != null) {
                         DropdownMenuItem(
                             text = { Text("Start Radio", color = palette.inkPrimary) },
-                            leadingIcon = { Icon(Icons.Rounded.Radio, null, tint = palette.primary) },
+                            leadingIcon = { Icon(painterResource(R.drawable.ic_ui_radio), null, tint = palette.primary) },
                             onClick = {
                                 menuOpen = false
                                 onStartRadio()
@@ -1582,7 +1673,7 @@ fun TrackRowCard(
                     if (onDelete != null) {
                         DropdownMenuItem(
                             text = { Text("Delete", color = palette.error) },
-                            leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = palette.error) },
+                            leadingIcon = { Icon(painterResource(R.drawable.ic_ui_delete_outline), null, tint = palette.error) },
                             onClick = {
                                 menuOpen = false
                                 onDelete()
@@ -1592,7 +1683,7 @@ fun TrackRowCard(
                     if (onShare != null) {
                         DropdownMenuItem(
                             text = { Text("Share", color = palette.inkPrimary) },
-                            leadingIcon = { Icon(Icons.Rounded.Share, null, tint = palette.inkSecondary) },
+                            leadingIcon = { Icon(painterResource(R.drawable.ic_ui_share), null, tint = palette.inkSecondary) },
                             onClick = {
                                 menuOpen = false
                                 onShare()
@@ -1605,7 +1696,7 @@ fun TrackRowCard(
                     if (onTrackDetails != null) {
                         DropdownMenuItem(
                             text = { Text("Track details", color = palette.inkPrimary) },
-                            leadingIcon = { Icon(Icons.Rounded.Info, null, tint = palette.inkSecondary) },
+                            leadingIcon = { Icon(painterResource(R.drawable.ic_ui_info), null, tint = palette.inkSecondary) },
                             onClick = {
                                 menuOpen = false
                                 onTrackDetails()
@@ -1615,7 +1706,7 @@ fun TrackRowCard(
                     if (onOpenAlbum != null) {
                         DropdownMenuItem(
                             text = { Text("Album", color = palette.inkPrimary) },
-                            leadingIcon = { Icon(Icons.Rounded.Album, null, tint = palette.inkSecondary) },
+                            leadingIcon = { Icon(painterResource(R.drawable.ic_ui_album), null, tint = palette.inkSecondary) },
                             onClick = {
                                 menuOpen = false
                                 onOpenAlbum()
@@ -1625,7 +1716,7 @@ fun TrackRowCard(
                     if (onOpenArtist != null) {
                         DropdownMenuItem(
                             text = { Text("Artist", color = palette.inkPrimary) },
-                            leadingIcon = { Icon(Icons.Rounded.Person, null, tint = palette.inkSecondary) },
+                            leadingIcon = { Icon(painterResource(R.drawable.ic_ui_person), null, tint = palette.inkSecondary) },
                             onClick = {
                                 menuOpen = false
                                 onOpenArtist()
@@ -1635,14 +1726,13 @@ fun TrackRowCard(
                     if (onSetAs != null) {
                         DropdownMenuItem(
                             text = { Text("Set as", color = palette.inkPrimary) },
-                            leadingIcon = { Icon(Icons.Rounded.NotificationsActive, null, tint = palette.inkSecondary) },
+                            leadingIcon = { Icon(painterResource(R.drawable.ic_ui_notifications_active), null, tint = palette.inkSecondary) },
                             onClick = {
                                 menuOpen = false
                                 onSetAs()
                             }
                         )
                     }
-                }
             }
         }
     }
@@ -1800,7 +1890,7 @@ private fun ArtistsList(
                                 modifier = Modifier.fillMaxSize()
                             )
                         } else {
-                            Icon(Icons.Rounded.Person, null, tint = palette.primary, modifier = Modifier.size(24.dp))
+                            Icon(painterResource(R.drawable.ic_ui_person), null, tint = palette.primary, modifier = Modifier.size(24.dp))
                         }
                     }
                     Spacer(Modifier.width(14.dp))
@@ -1819,7 +1909,7 @@ private fun ArtistsList(
                         )
                     }
                     Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
+                        painter = painterResource(R.drawable.ic_ui_play_arrow),
                         contentDescription = "Open artist",
                         tint = palette.primary,
                         modifier = Modifier.size(22.dp)
@@ -1846,7 +1936,7 @@ private fun MusicEmptyState(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        TempoBreathingEmptyEmblem(icon = Icons.Rounded.MusicNote, accentColor = palette.primary)
+        TempoBreathingEmptyEmblem(iconRes = R.drawable.ic_ui_music_note, accentColor = palette.primary)
         Spacer(Modifier.height(22.dp))
         Text(
             text = "Your offline library is ready",
@@ -1883,7 +1973,7 @@ private fun MusicEmptyState(
                     modifier = Modifier.size(20.dp)
                 )
             } else {
-                Icon(Icons.Rounded.GraphicEq, null, modifier = Modifier.size(20.dp))
+                Icon(painterResource(R.drawable.ic_ui_graphic_eq), null, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(8.dp))
                 Text("Scan Device Music", style = MaterialTheme.typography.titleMedium)
             }
@@ -1907,7 +1997,7 @@ private fun MusicEmptyState(
                     .tempoPressScale()
                     .testTag("import_music_folder_button")
             ) {
-                Icon(Icons.Rounded.FolderOpen, null, modifier = Modifier.size(18.dp))
+                Icon(painterResource(R.drawable.ic_ui_folder_open), null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("Folder", style = MaterialTheme.typography.labelLarge)
             }
@@ -1925,7 +2015,7 @@ private fun MusicEmptyState(
                     .tempoPressScale()
                     .testTag("import_music_files_button")
             ) {
-                Icon(Icons.Rounded.Album, null, modifier = Modifier.size(18.dp))
+                Icon(painterResource(R.drawable.ic_ui_album), null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("Files", style = MaterialTheme.typography.labelLarge)
             }
@@ -1977,7 +2067,7 @@ private fun TrackCollectionSheet(
                     colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = palette.onPrimary),
                     modifier = Modifier.weight(1f).height(48.dp)
                 ) {
-                    Icon(Icons.Rounded.PlayArrow, null)
+                    Icon(painterResource(R.drawable.ic_ui_play_arrow), null)
                     Spacer(Modifier.width(6.dp))
                     Text("Play")
                 }
@@ -1988,7 +2078,7 @@ private fun TrackCollectionSheet(
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.inkPrimary),
                     modifier = Modifier.weight(1f).height(48.dp)
                 ) {
-                    Icon(Icons.Rounded.Shuffle, null)
+                    Icon(painterResource(R.drawable.ic_ui_shuffle), null)
                     Spacer(Modifier.width(6.dp))
                     Text("Shuffle")
                 }
@@ -2079,7 +2169,7 @@ internal fun AddToPlaylistSheet(
                         .padding(horizontal = 12.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Rounded.QueueMusic, null, tint = palette.primary)
+                    Icon(painterResource(R.drawable.ic_ui_queue_music), null, tint = palette.primary)
                     Spacer(Modifier.width(12.dp))
                     Text(pl.name, style = MaterialTheme.typography.titleMedium, color = palette.inkPrimary, modifier = Modifier.weight(1f))
                     Text("${pl.trackCount} songs", style = MaterialTheme.typography.bodySmall, color = palette.inkMuted)

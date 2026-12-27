@@ -7,6 +7,7 @@ import com.example.data.matching.DisplayNames
 import com.example.data.matching.SongHttpClient
 import com.example.data.matching.SongQuery
 import com.example.data.matching.SongText
+import com.example.diagnostics.TempoCoverDiag
 import java.io.ByteArrayOutputStream
 import java.net.URLDecoder
 import java.net.URLEncoder
@@ -28,40 +29,107 @@ class YouTubeCovers(
 ) {
     data class ThumbnailResult(val url: String, val bytes: ByteArray)
 
+    sealed class SearchOutcome {
+        data class Found(val videoId: String) : SearchOutcome()
+        data object NoMatch : SearchOutcome()
+        data class Failed(val reason: String) : SearchOutcome()
+    }
+
+    sealed class ThumbOutcome {
+        data class Found(val result: ThumbnailResult) : ThumbOutcome()
+        data object NotFound : ThumbOutcome()
+        data class Failed(val reason: String) : ThumbOutcome()
+    }
+
     suspend fun searchVideoId(artist: String, title: String, seconds: Double): String? {
+        return (searchVideoIdWithOutcome(artist, title, seconds) as? SearchOutcome.Found)?.videoId
+    }
+
+    suspend fun searchVideoIdWithOutcome(artist: String, title: String, seconds: Double): SearchOutcome {
         val term = "$artist $title".trim()
-        if (term.isEmpty()) return null
+        if (term.isEmpty()) return SearchOutcome.NoMatch
 
         val encoded = URLEncoder.encode(term, "UTF-8")
         val url = "https://www.youtube.com/results?hl=en&sp=EgIQAQ%253D%253D&search_query=$encoded"
         val response = httpClient.getText(url, DESKTOP_HEADERS)
-        if (response.code !in 200..299 || response.body.isNullOrBlank()) return null
+        if (response.code !in 200..299 || response.body.isNullOrBlank()) {
+            TempoCoverDiag.w("YT search failed code=${response.code} bodyBlank=${response.body.isNullOrBlank()} term='$term'")
+            return SearchOutcome.Failed("http_${response.code}")
+        }
+        if (isUnreadableOrBlockedHtml(response.body)) {
+            TempoCoverDiag.w("YT search returned consent/blocked/unreadable HTML len=${response.body.length} term='$term'")
+            return SearchOutcome.Failed("unreadable_or_consent_html")
+        }
 
-        return parseSearchHtml(
+        val id = parseSearchHtml(
             page = response.body,
             artist = artist,
             title = title,
             seconds = seconds
         )
+        return if (id != null) {
+            TempoCoverDiag.d("YT search matched videoId=$id term='$term'")
+            SearchOutcome.Found(id)
+        } else {
+            TempoCoverDiag.d("YT search yielded no matching video term='$term'")
+            SearchOutcome.NoMatch
+        }
     }
 
     suspend fun fetchThumbnail(
         videoId: String,
         isRejectedUrl: (String) -> Boolean = { false }
     ): ThumbnailResult? {
+        return (fetchThumbnailWithOutcome(videoId, isRejectedUrl) as? ThumbOutcome.Found)?.result
+    }
+
+    suspend fun fetchThumbnailWithOutcome(
+        videoId: String,
+        isRejectedUrl: (String) -> Boolean = { false }
+    ): ThumbOutcome {
+        var sawFailure = false
+        var lastFailureReason = ""
         for (name in THUMBNAIL_SIZES) {
             val url = "https://i.ytimg.com/vi/$videoId/$name.jpg"
-            if (isRejectedUrl(url)) continue
+            if (isRejectedUrl(url)) {
+                TempoCoverDiag.d("YT thumb skipped bad url=$url")
+                continue
+            }
             val response = httpClient.getBytes(url, maxBytes = MAX_THUMBNAIL_BYTES, headers = DESKTOP_HEADERS)
-            if (response.code !in 200..299) continue
-            val data = response.bytes ?: continue
-            if (data.size < MIN_THUMBNAIL_BYTES) continue // Skip YouTube's grey placeholder
-            val squared = cropper(data) ?: continue
-            if (squared.isNotEmpty()) {
-                return ThumbnailResult(url = url, bytes = squared)
+            if (response.code == -1 || response.code == 403 || response.code == 429 || response.code >= 500) {
+                sawFailure = true
+                lastFailureReason = "http_${response.code}"
+                TempoCoverDiag.w("YT thumb HTTP error code=${response.code} url=$url")
+                continue
+            }
+            if (response.code !in 200..299) {
+                TempoCoverDiag.d("YT thumb absent code=${response.code} url=$url")
+                continue
+            }
+            val data = response.bytes
+            if (data == null) {
+                sawFailure = true
+                lastFailureReason = "null_bytes"
+                TempoCoverDiag.w("YT thumb null bytes code=${response.code} url=$url")
+                continue
+            }
+            if (data.size < MIN_THUMBNAIL_BYTES) {
+                TempoCoverDiag.d("YT thumb skipped tiny placeholder (${data.size}B) url=$url")
+                continue // Skip YouTube's grey placeholder
+            }
+            val squared = cropper(data)
+            if (squared != null && squared.isNotEmpty()) {
+                TempoCoverDiag.d("YT thumb success (${squared.size}B) url=$url")
+                return ThumbOutcome.Found(ThumbnailResult(url = url, bytes = squared))
+            } else {
+                TempoCoverDiag.w("YT thumb crop failed (${data.size}B) url=$url")
             }
         }
-        return null
+        return if (sawFailure) {
+            ThumbOutcome.Failed(lastFailureReason)
+        } else {
+            ThumbOutcome.NotFound
+        }
     }
 
     companion object {
@@ -120,6 +188,22 @@ class YouTubeCovers(
             )
         }
 
+        fun isUnreadableOrBlockedHtml(page: String): Boolean {
+            if (page.isBlank()) return true
+            val blockedMarkers = listOf(
+                "consent.youtube.com",
+                "Before you continue to YouTube",
+                "g-recaptcha",
+                "/sorry/index",
+                "unusual traffic from your computer"
+            )
+            if (blockedMarkers.any { page.contains(it, ignoreCase = true) }) {
+                return true
+            }
+            val hasResultsPayload = page.contains("ytInitialData") || page.contains("\"videoRenderer\"")
+            return !hasResultsPayload
+        }
+
         /**
          * Pure parser over YouTube search HTML results (testable offline with fixture HTML).
          */
@@ -149,15 +233,26 @@ class YouTubeCovers(
                 val videoWords = SongText.tokens(videoTitle)
 
                 val hit = query.clean.count { SongText.containsToken(videoWords, it) }
-                if (hit.toDouble() / query.clean.size.toDouble() < 0.8) continue
-                if (!query.junkWanted && SongText.JUNK.containsMatchIn(videoTitle)) continue
+                val coverage = hit.toDouble() / query.clean.size.toDouble()
+                if (coverage < 0.8) {
+                    TempoCoverDiag.d("YT candidate $id '$videoTitle' rejected: coverage=${(coverage * 100).toInt()}%")
+                    continue
+                }
+                if (!query.junkWanted && SongText.JUNK.containsMatchIn(videoTitle)) {
+                    TempoCoverDiag.d("YT candidate $id '$videoTitle' rejected: junk_marker")
+                    continue
+                }
 
                 var gap = 0.0
                 val lenMatch = LENGTH_IN.find(chunk)
                 if (seconds > 0.0 && lenMatch != null) {
                     gap = abs(secondsOf(lenMatch.groupValues[1]) - seconds)
-                    if (gap > 12.0) continue
+                    if (gap > 12.0) {
+                        TempoCoverDiag.d("YT candidate $id '$videoTitle' rejected: duration_gap=${gap.toInt()}s")
+                        continue
+                    }
                 }
+                TempoCoverDiag.d("YT candidate $id '$videoTitle' accepted (cov=${(coverage * 100).toInt()}% gap=${gap.toInt()}s)")
                 if (gap < bestGap) {
                     bestGap = gap
                     bestId = id

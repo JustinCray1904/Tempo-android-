@@ -4,6 +4,8 @@ import android.content.Context
 import com.example.data.local.PreferencesRepository
 import com.example.data.local.TempoDatabase
 import com.example.data.model.Track
+import com.example.diagnostics.TempoDiag
+import com.example.playback.PlaybackEngineBridge
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -15,7 +17,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
@@ -34,9 +38,11 @@ class TempoIntelligenceStore private constructor(private val appContext: Context
     private val prefsRepo = PreferencesRepository(appContext)
     private val dao = TempoDatabase.getInstance(appContext).tempoDao()
     private val spectrumCache = SpectrumCache(File(appContext.cacheDir, "spectrum_cache"))
+    private val waveformCache = WaveformCache(File(appContext.cacheDir, "waveform_cache"))
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val statsMutex = Mutex()
     private val loadMutex = Mutex()
+    private val decodeSemaphore = Semaphore(1)
 
     private val _smartStats = MutableStateFlow(SmartStatsSnapshot())
     val smartStats: StateFlow<SmartStatsSnapshot> = _smartStats.asStateFlow()
@@ -110,6 +116,38 @@ class TempoIntelligenceStore private constructor(private val appContext: Context
         return spectrumCache.load(key)
     }
 
+    fun loadWaveformForUri(uri: String): FloatArray? {
+        val analysis = analysisForUri(uri)
+        val explicitKey = analysis?.waveformKey
+        if (!explicitKey.isNullOrBlank()) {
+            waveformCache.load(explicitKey)?.let { return it }
+        }
+        val mapping = _smartStats.value.uriMappings[uri] ?: return null
+        val derivedKey = WaveformCache.buildCacheKey(
+            uri = uri,
+            sizeBytes = mapping.sizeBytes,
+            lastModifiedMs = mapping.lastModifiedMs
+        )
+        return waveformCache.load(derivedKey)
+    }
+
+    fun ensureWaveformForUri(uri: String) {
+        if (uri.isBlank()) return
+        scope.launch {
+            ensureLoaded()
+            val track = tracksByUri[uri] ?: return@launch
+            val mood = TrackMetadataIntelligence.classifyMood(track)
+            val analyzed = analyzeAndCommitSingleTrack(
+                track = track,
+                mood = mood,
+                requireWaveform = true
+            ) { false }
+            if (analyzed != null) {
+                onAnalysisUpdated?.invoke(track.uri, analyzed)
+            }
+        }
+    }
+
     fun normalizationGainForUri(uri: String): Float {
         val analysis = analysisForUri(uri) ?: return 1f
         return AudioContextIntelligence.dbToLinearGain(analysis.gainDbOffset)
@@ -147,39 +185,50 @@ class TempoIntelligenceStore private constructor(private val appContext: Context
     private suspend fun analyzeAndCommitSingleTrack(
         track: Track,
         mood: SmartMoodCategory,
+        requireWaveform: Boolean = false,
         isCancelled: () -> Boolean
     ): AudioAnalysisEntry? {
         val snapNow = _smartStats.value
         val fingerprint = AudioContextIntelligence.readFileFingerprint(appContext, track.uri)
+        val cacheKey = SpectrumCache.buildCacheKey(
+            uri = track.uri,
+            sizeBytes = fingerprint.sizeBytes,
+            lastModifiedMs = fingerprint.lastModifiedMs
+        )
         val cachedMapping = snapNow.uriMappings[track.uri]
         val cachedAnalysis = cachedMapping?.let { snapNow.analysisByHash[it.contentHash] }
-        if (SmartStatsEngine.isCachedMappingValid(
-                mapping = cachedMapping,
-                analysis = cachedAnalysis,
-                currentSizeBytes = fingerprint.sizeBytes,
-                currentLastModifiedMs = fingerprint.lastModifiedMs
-            )
-        ) {
+        val mappingValid = SmartStatsEngine.isCachedMappingValid(
+            mapping = cachedMapping,
+            analysis = cachedAnalysis,
+            currentSizeBytes = fingerprint.sizeBytes,
+            currentLastModifiedMs = fingerprint.lastModifiedMs
+        )
+        val waveformReady = !requireWaveform ||
+            cachedAnalysis?.hasWaveform == true ||
+            waveformCache.exists(cachedAnalysis?.waveformKey ?: cacheKey)
+        if (mappingValid && waveformReady) {
             uriToContentHash[track.uri] = cachedMapping!!.contentHash
             return cachedAnalysis
         }
         if (!inFlightUris.add(track.uri)) return null
         try {
-            val spectrumKey = SpectrumCache.buildCacheKey(
-                uri = track.uri,
-                sizeBytes = fingerprint.sizeBytes,
-                lastModifiedMs = fingerprint.lastModifiedMs
-            )
-            val result = AudioContextIntelligence.analyzeTrackSinglePass(
-                context = appContext,
-                track = track,
-                mood = mood,
-                spectrumKey = spectrumKey,
-                isCancelled = isCancelled
-            ) ?: return null
+            val result = decodeSemaphore.withPermit {
+                TempoDiag.d("priority analysis acquire decode slot track=${track.title}")
+                AudioContextIntelligence.analyzeTrackSinglePass(
+                    context = appContext,
+                    track = track,
+                    mood = mood,
+                    spectrumKey = cacheKey,
+                    waveformKey = cacheKey,
+                    isCancelled = isCancelled
+                )
+            } ?: return null
             val (hash, payload) = result
             if (payload.spectrum != null) {
-                spectrumCache.save(spectrumKey, payload.spectrum)
+                spectrumCache.save(cacheKey, payload.spectrum)
+            }
+            if (payload.waveformPeaks != null) {
+                waveformCache.save(cacheKey, payload.waveformPeaks)
             }
             val entry = payload.entry
             uriToContentHash[track.uri] = hash
@@ -347,6 +396,12 @@ class TempoIntelligenceStore private constructor(private val appContext: Context
                     continue
                 }
 
+                while (PlaybackEngineBridge.isPlaybackActiveForAnalysis() && backgroundScanJob?.isCancelled != true) {
+                    _scannerStatusText.value = "Paused during playback ($analyzedCount / ${library.size})"
+                    delay(750L)
+                }
+                if (backgroundScanJob?.isCancelled == true) break
+
                 if (!AudioContextIntelligence.canRunHeavyBackgroundScan(appContext)) {
                     _scannerStatusText.value =
                         AudioContextIntelligence.scannerStatusLabel(appContext, analyzedCount, library.size)
@@ -362,15 +417,28 @@ class TempoIntelligenceStore private constructor(private val appContext: Context
                         sizeBytes = fingerprint.sizeBytes,
                         lastModifiedMs = fingerprint.lastModifiedMs
                     )
-                    AudioContextIntelligence.analyzeTrackSinglePass(
-                        context = appContext,
-                        track = track,
-                        mood = item.mood,
-                        spectrumKey = spectrumKey,
-                        isCancelled = { backgroundScanJob?.isCancelled == true }
-                    )?.also { (_, payload) ->
-                        if (payload.spectrum != null) {
-                            spectrumCache.save(spectrumKey, payload.spectrum)
+                    decodeSemaphore.withPermit {
+                        if (PlaybackEngineBridge.isPlaybackActiveForAnalysis()) {
+                            TempoDiag.d("background scan yielding mid-slot track=${track.title}")
+                            return@withPermit null
+                        }
+                        TempoDiag.d("background scan decode start track=${track.title}")
+                        AudioContextIntelligence.analyzeTrackSinglePass(
+                            context = appContext,
+                            track = track,
+                            mood = item.mood,
+                            spectrumKey = spectrumKey,
+                            waveformKey = spectrumKey,
+                            isCancelled = {
+                                backgroundScanJob?.isCancelled == true || PlaybackEngineBridge.isPlaybackActiveForAnalysis()
+                            }
+                        )?.also { (_, payload) ->
+                            if (payload.spectrum != null) {
+                                spectrumCache.save(spectrumKey, payload.spectrum)
+                            }
+                            if (payload.waveformPeaks != null) {
+                                waveformCache.save(spectrumKey, payload.waveformPeaks)
+                            }
                         }
                     }
                 } finally {

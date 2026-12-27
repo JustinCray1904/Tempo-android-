@@ -27,12 +27,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.BluetoothConnected
-import androidx.compose.material.icons.rounded.BluetoothDisabled
-import androidx.compose.material.icons.rounded.Headphones
-import androidx.compose.material.icons.rounded.HeadsetOff
-import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -43,10 +37,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.playback.AudioRouteEvent
 import com.example.playback.AudioRouteKind
 import com.example.ui.theme.LocalTempoPalette
@@ -87,9 +83,9 @@ fun AudioRouteOverlay(
                 .padding(top = 10.dp, start = 16.dp, end = 16.dp)
         ) {
             disconnectedEvent?.let { ev ->
-                val icon = when (ev.kind) {
-                    AudioRouteKind.BLUETOOTH -> Icons.Rounded.BluetoothDisabled
-                    AudioRouteKind.WIRED, AudioRouteKind.USB -> Icons.Rounded.HeadsetOff
+                val iconRes = when (ev.kind) {
+                    AudioRouteKind.BLUETOOTH -> R.drawable.ic_ui_bluetooth_disabled
+                    AudioRouteKind.WIRED, AudioRouteKind.USB -> R.drawable.ic_ui_headset_off
                 }
                 val message = if (ev.playbackPaused) {
                     "${ev.deviceName} disconnected • Paused"
@@ -113,7 +109,7 @@ fun AudioRouteOverlay(
                         horizontalArrangement = Arrangement.Center
                     ) {
                         Icon(
-                            imageVector = icon,
+                            painter = painterResource(iconRes),
                             contentDescription = "Audio device disconnected",
                             tint = Color(0xFFFF8A80),
                             modifier = Modifier.size(18.dp)
@@ -150,10 +146,10 @@ fun AudioRouteOverlay(
                 .padding(horizontal = 32.dp)
         ) {
             connectedEvent?.let { ev ->
-                val icon = when (ev.kind) {
-                    AudioRouteKind.BLUETOOTH -> Icons.Rounded.BluetoothConnected
-                    AudioRouteKind.WIRED -> Icons.Rounded.Headphones
-                    AudioRouteKind.USB -> Icons.Rounded.Usb
+                val iconRes = when (ev.kind) {
+                    AudioRouteKind.BLUETOOTH -> R.drawable.ic_ui_bluetooth_connected_filled
+                    AudioRouteKind.WIRED -> R.drawable.ic_ui_headphones_filled
+                    AudioRouteKind.USB -> R.drawable.ic_ui_usb_filled
                 }
                 val subtitle = when (ev.kind) {
                     AudioRouteKind.BLUETOOTH -> "Bluetooth Audio Connected"
@@ -183,7 +179,7 @@ fun AudioRouteOverlay(
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = icon,
+                                painter = painterResource(iconRes),
                                 contentDescription = subtitle,
                                 tint = palette.primary,
                                 modifier = Modifier.size(28.dp)

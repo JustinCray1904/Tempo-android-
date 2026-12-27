@@ -29,7 +29,8 @@ data class MotionConfig(
     val enableAmbientMesh: Boolean = true,
     val enableVisualizer: Boolean = true,
     val enableHaptics: Boolean = true,
-    val enableSpringPhysics: Boolean = true
+    val enableSpringPhysics: Boolean = true,
+    val systemReduced: Boolean = false
 ) {
     fun <T> sheetSpec(): FiniteAnimationSpec<T> = when {
         performanceModeEnabled || effectiveIntensity == AnimationIntensity.REDUCED ->
@@ -67,9 +68,24 @@ data class MotionConfig(
 
     val tabTransitionDurationMs: Int
         get() = when {
+            systemReduced -> 0
             performanceModeEnabled || effectiveIntensity == AnimationIntensity.REDUCED -> 90
             effectiveIntensity == AnimationIntensity.SUBTLE -> 140
+            else -> 200
+        }
+
+    val coverCrossfadeMs: Int
+        get() = when {
+            systemReduced || performanceModeEnabled || effectiveIntensity == AnimationIntensity.REDUCED -> 0
+            effectiveIntensity == AnimationIntensity.SUBTLE -> 120
             else -> 180
+        }
+
+    val themeFadeDurationMs: Int
+        get() = when {
+            systemReduced || performanceModeEnabled || effectiveIntensity == AnimationIntensity.REDUCED -> 0
+            effectiveIntensity == AnimationIntensity.SUBTLE -> 140
+            else -> 200
         }
 
     fun tick(haptics: HapticFeedback) {
@@ -105,7 +121,8 @@ fun resolveMotionConfig(
             enableAmbientMesh = false,
             enableVisualizer = false,
             enableHaptics = hapticsEnabled,
-            enableSpringPhysics = false
+            enableSpringPhysics = false,
+            systemReduced = systemReduced
         )
     }
     val allowRich = requestedIntensity != AnimationIntensity.REDUCED
@@ -115,7 +132,8 @@ fun resolveMotionConfig(
         enableAmbientMesh = ambientGlowEnabled && allowRich,
         enableVisualizer = liveVisualizerEnabled && allowRich,
         enableHaptics = hapticsEnabled,
-        enableSpringPhysics = allowRich
+        enableSpringPhysics = allowRich,
+        systemReduced = false
     )
 }
 

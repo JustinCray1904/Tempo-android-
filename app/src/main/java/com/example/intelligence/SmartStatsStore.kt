@@ -50,6 +50,8 @@ data class AudioAnalysisEntry(
     val explicitGaplessTag: Boolean = false,
     val hasSpectrum: Boolean = false,
     val spectrumKey: String? = null,
+    val hasWaveform: Boolean = false,
+    val waveformKey: String? = null,
     val analysisVersion: Int = ANALYSIS_VERSION,
     val analyzedAtMs: Long = System.currentTimeMillis()
 ) {

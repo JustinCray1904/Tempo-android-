@@ -33,6 +33,7 @@ import com.example.data.model.EqualizerParams
 import com.example.data.model.MainTab
 import com.example.data.model.MusicSubTab
 import com.example.data.model.PlaylistSummary
+import com.example.data.model.SeekBarStyle
 import com.example.data.model.RepeatMode
 import com.example.data.model.TempoAccentColor
 import com.example.data.model.TempoThemeMode
@@ -172,6 +173,9 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _currentCoverBytes = MutableStateFlow<ByteArray?>(null)
     val currentCoverBytes: StateFlow<ByteArray?> = _currentCoverBytes.asStateFlow()
+
+    private val _currentWaveformPeaks = MutableStateFlow<FloatArray?>(null)
+    val currentWaveformPeaks: StateFlow<FloatArray?> = _currentWaveformPeaks.asStateFlow()
 
     private val _artworkRevisions = MutableStateFlow<Map<String, Int>>(emptyMap())
     val artworkRevisions: StateFlow<Map<String, Int>> = _artworkRevisions.asStateFlow()
@@ -554,14 +558,20 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun bindPlaybackService() {
         if (android.os.Build.FINGERPRINT.contains("robolectric", ignoreCase = true)) return
+        controllerFuture?.let { prev ->
+            runCatching { MediaController.releaseFuture(prev) }
+        }
         val token = SessionToken(context, ComponentName(context, TempoPlaybackService::class.java))
         controllerFuture = MediaController.Builder(context, token).buildAsync().also { future ->
             future.addListener({
                 viewModelScope.launch {
                     val prefs = repository.preferencesRepository.current()
+                    val alreadyRestored = PlaybackEngineBridge.state.value.hasActiveMedia
                     PlaybackEngineBridge.setCrossfadeSeconds(prefs.crossfadeSeconds)
-                    PlaybackEngineBridge.setShuffleEnabled(prefs.shuffleEnabled)
-                    PlaybackEngineBridge.setRepeatMode(prefs.repeatMode)
+                    if (!alreadyRestored) {
+                        PlaybackEngineBridge.setShuffleEnabled(prefs.shuffleEnabled)
+                        PlaybackEngineBridge.setRepeatMode(prefs.repeatMode)
+                    }
                     PlaybackEngineBridge.applyAudioMod(_audioModState.value.params)
                     PlaybackEngineBridge.applyEqualizer(prefs.equalizer)
                 }
@@ -664,6 +674,7 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                             while (recentArtistsPlayed.size > 6) recentArtistsPlayed.removeFirst()
                         }
                         lastTrackedUri = track.uri
+                        _currentWaveformPeaks.value = null
                         val trackHash = hashForTrack(track)
                         // Strictly local/encrypted cache only on track change (zero automatic network fetches)
                         viewModelScope.launch(Dispatchers.IO) {
@@ -674,9 +685,14 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                                 allowNetwork = false
                             )
                             val cachedCover = coverArtFetcher.getCachedCoverBytes(trackHash)
+                            val cachedPeaks = intelligenceStore.loadWaveformForUri(track.uri)
                             if (playback.value.currentTrack?.uri == track.uri) {
                                 _currentLyrics.value = cachedLyrics
                                 _currentCoverBytes.value = cachedCover
+                                _currentWaveformPeaks.value = cachedPeaks
+                            }
+                            if (cachedPeaks == null && preferences.value.seekBarStyle == SeekBarStyle.WAVEFORM) {
+                                intelligenceStore.ensureWaveformForUri(track.uri)
                             }
                         }
                     }
@@ -684,7 +700,23 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                     lastTrackedUri = null
                     _currentLyrics.value = null
                     _currentCoverBytes.value = null
+                    _currentWaveformPeaks.value = null
                     _audioContextHint.value = AudioContextIntelligence.inspectAudioContext(context, null)
+                }
+            }
+        }
+
+        // Refresh waveform peaks as soon as background single-pass analysis completes
+        viewModelScope.launch {
+            PlaybackEngineBridge.analysisCompleted.collect { (analyzedUri, _) ->
+                val currentUri = playback.value.currentTrack?.uri ?: return@collect
+                if (analyzedUri == currentUri && _currentWaveformPeaks.value == null) {
+                    val peaks = withContext(Dispatchers.IO) {
+                        intelligenceStore.loadWaveformForUri(currentUri)
+                    }
+                    if (playback.value.currentTrack?.uri == currentUri && peaks != null) {
+                        _currentWaveformPeaks.value = peaks
+                    }
                 }
             }
         }
@@ -1375,7 +1407,9 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     fun closeVideoPlayer() {
         videoController.stopAndClear()
         _videoExpanded.value = false
-        PlaybackEngineBridge.restoreSavedMusicAfterVideo()
+        if (PlaybackEngineBridge.restoreSavedMusicAfterVideo()) {
+            ensureServiceBound()
+        }
     }
 
     fun pauseVideoIfPlaying() = videoController.pauseIfPlaying()
@@ -1469,6 +1503,10 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
 
     fun removeTrackFromPlaylist(playlistId: Long, trackUri: String) {
         viewModelScope.launch { repository.removeTrackFromPlaylist(playlistId, trackUri) }
+    }
+
+    fun moveTrackInPlaylist(playlistId: Long, fromIndex: Int, toIndex: Int) {
+        viewModelScope.launch { repository.moveTrackInPlaylist(playlistId, fromIndex, toIndex) }
     }
 
     // Video Playlists CRUD
@@ -1797,6 +1835,27 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setResumeLastPosition(enabled: Boolean) {
         viewModelScope.launch { repository.preferencesRepository.setResumeLastPosition(enabled) }
+    }
+
+    fun setSeekBarStyle(style: SeekBarStyle) {
+        viewModelScope.launch {
+            repository.preferencesRepository.setSeekBarStyle(style)
+            if (style == SeekBarStyle.WAVEFORM) {
+                val uri = playback.value.currentTrack?.uri ?: return@launch
+                if (_currentWaveformPeaks.value == null) {
+                    val cached = withContext(Dispatchers.IO) {
+                        intelligenceStore.loadWaveformForUri(uri)
+                    }
+                    if (cached != null) {
+                        if (playback.value.currentTrack?.uri == uri) {
+                            _currentWaveformPeaks.value = cached
+                        }
+                    } else {
+                        intelligenceStore.ensureWaveformForUri(uri)
+                    }
+                }
+            }
+        }
     }
 
     fun setAudioModStayOn(enabled: Boolean) {

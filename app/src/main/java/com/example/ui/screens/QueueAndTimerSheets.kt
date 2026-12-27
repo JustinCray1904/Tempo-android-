@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -9,20 +11,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.ArrowDownward
-import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.material.icons.rounded.Bedtime
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DeleteSweep
-import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -44,9 +40,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.data.model.Track
 import com.example.data.model.formatDuration
 import com.example.ui.components.AnimatedEqualizerBars
@@ -54,6 +53,7 @@ import com.example.ui.components.SearchableMultiPickerSheet
 import com.example.ui.components.SelectableMediaRow
 import com.example.ui.components.TempoArtwork
 import com.example.ui.components.TempoModalBottomSheet
+import com.example.ui.motion.LocalMotionConfig
 import com.example.ui.theme.LocalTempoPalette
 import com.example.ui.theme.MonoTimeStyle
 
@@ -64,6 +64,7 @@ fun QueueSheet(
     currentIndex: Int,
     isPlaying: Boolean,
     allLibraryTracks: List<Track> = emptyList(),
+    accentOverride: Color? = null,
     onDismiss: () -> Unit,
     onJumpToIndex: (Int) -> Unit,
     onMoveItem: (Int, Int) -> Unit,
@@ -73,6 +74,8 @@ fun QueueSheet(
     onSaveAsPlaylist: (String) -> Unit
 ) {
     val palette = LocalTempoPalette.current
+    val accent = accentOverride ?: palette.primary
+    val accentContainer = if (accentOverride != null) accent.copy(alpha = 0.20f) else palette.primaryContainer
     var saveDialogOpen by remember { mutableStateOf(false) }
     var showAddTracksPicker by remember { mutableStateOf(false) }
 
@@ -80,7 +83,12 @@ fun QueueSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ) {
-        Column(modifier = Modifier.padding(horizontal = 20.dp).padding(bottom = 26.dp)) {
+        Column(
+            modifier = Modifier
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 26.dp)
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -94,15 +102,15 @@ fun QueueSheet(
                         onClick = { showAddTracksPicker = true },
                         modifier = Modifier.testTag("queue_add_songs_button")
                     ) {
-                        Icon(Icons.Rounded.Add, "Add songs to queue", tint = palette.primary)
+                        Icon(painterResource(R.drawable.ic_ui_add), "Add songs to queue", tint = accent)
                     }
                 }
                 if (queue.isNotEmpty()) {
                     IconButton(onClick = { saveDialogOpen = true }) {
-                        Icon(Icons.Rounded.PlaylistAdd, "Save queue as playlist", tint = palette.primary)
+                        Icon(painterResource(R.drawable.ic_ui_playlist_add), "Save queue as playlist", tint = accent)
                     }
                     IconButton(onClick = onClearQueue) {
-                        Icon(Icons.Rounded.DeleteSweep, "Clear queue", tint = palette.error.copy(alpha = 0.85f))
+                        Icon(painterResource(R.drawable.ic_ui_delete_sweep), "Clear queue", tint = palette.error.copy(alpha = 0.85f))
                     }
                 }
             }
@@ -124,30 +132,49 @@ fun QueueSheet(
                         OutlinedButton(
                             onClick = { showAddTracksPicker = true },
                             shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.5f)),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.primary),
+                            border = BorderStroke(1.dp, accent.copy(alpha = 0.5f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = accent),
                             modifier = Modifier
                                 .height(48.dp)
                                 .testTag("queue_empty_add_button")
                         ) {
-                            Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))
+                            Icon(painterResource(R.drawable.ic_ui_add), null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Add Music to Queue")
                         }
                     }
                 }
             } else {
+                val motion = LocalMotionConfig.current
+                val queueKeys = remember(queue) {
+                    val counts = HashMap<String, Int>(queue.size)
+                    queue.map { t ->
+                        val base = "${t.id}_${t.uri}"
+                        val occurrence = counts.getOrDefault(base, 0)
+                        counts[base] = occurrence + 1
+                        if (occurrence == 0) base else "${base}#$occurrence"
+                    }
+                }
                 LazyColumn(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.height(380.dp)
+                    modifier = Modifier.heightIn(min = 140.dp, max = 380.dp)
                 ) {
-                    itemsIndexed(queue, key = { idx, t -> "${t.id}_$idx" }) { idx, track ->
+                    itemsIndexed(queue, key = { idx, _ -> queueKeys[idx] }) { idx, track ->
                         val active = idx == currentIndex
+                        val itemAnimModifier = if (motion.enableSpringPhysics) {
+                            Modifier.animateItem(
+                                fadeInSpec = tween(durationMillis = 160),
+                                placementSpec = spring(dampingRatio = 0.85f, stiffness = 520f),
+                                fadeOutSpec = tween(durationMillis = 120)
+                            )
+                        } else {
+                            Modifier
+                        }
                         Row(
-                            modifier = Modifier
+                            modifier = itemAnimModifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(if (active) palette.primaryContainer else palette.surface)
+                                .background(if (active) accentContainer else palette.surface)
                                 .clickable { onJumpToIndex(idx) }
                                 .padding(start = 10.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -163,7 +190,7 @@ fun QueueSheet(
                                 Text(
                                     text = track.title,
                                     style = MaterialTheme.typography.titleSmall,
-                                    color = if (active) palette.primary else palette.inkPrimary,
+                                    color = if (active) accent else palette.inkPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -175,21 +202,21 @@ fun QueueSheet(
                                 )
                             }
                             if (active) {
-                                AnimatedEqualizerBars(isPlaying = isPlaying, color = palette.primary)
+                                AnimatedEqualizerBars(isPlaying = isPlaying, color = accent)
                                 Spacer(Modifier.width(4.dp))
                             }
                             if (idx > 0) {
                                 IconButton(onClick = { onMoveItem(idx, idx - 1) }) {
-                                    Icon(Icons.Rounded.ArrowUpward, "Move up", tint = palette.inkMuted, modifier = Modifier.size(18.dp))
+                                    Icon(painterResource(R.drawable.ic_ui_arrow_upward), "Move up", tint = palette.inkMuted, modifier = Modifier.size(18.dp))
                                 }
                             }
                             if (idx < queue.lastIndex) {
                                 IconButton(onClick = { onMoveItem(idx, idx + 1) }) {
-                                    Icon(Icons.Rounded.ArrowDownward, "Move down", tint = palette.inkMuted, modifier = Modifier.size(18.dp))
+                                    Icon(painterResource(R.drawable.ic_ui_arrow_downward), "Move down", tint = palette.inkMuted, modifier = Modifier.size(18.dp))
                                 }
                             }
                             IconButton(onClick = { onRemoveIndex(idx) }) {
-                                Icon(Icons.Rounded.Close, "Remove from queue", tint = palette.inkMuted, modifier = Modifier.size(18.dp))
+                                Icon(painterResource(R.drawable.ic_ui_close), "Remove from queue", tint = palette.inkMuted, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -246,7 +273,7 @@ fun QueueSheet(
                         onSaveAsPlaylist(name.trim())
                         saveDialogOpen = false
                     }
-                }) { Text("Save", color = palette.primary) }
+                }) { Text("Save", color = accent) }
             },
             dismissButton = {
                 TextButton(onClick = { saveDialogOpen = false }) { Text("Cancel", color = palette.inkSecondary) }
@@ -260,19 +287,27 @@ fun QueueSheet(
 fun SleepTimerSheet(
     remainingMs: Long?,
     endOfTrack: Boolean,
+    accentOverride: Color? = null,
     onDismiss: () -> Unit,
     onSelectMinutes: (Int) -> Unit,
     onSelectEndOfTrack: () -> Unit,
     onCancel: () -> Unit
 ) {
     val palette = LocalTempoPalette.current
+    val accent = accentOverride ?: palette.primary
+    val accentContainer = if (accentOverride != null) accent.copy(alpha = 0.20f) else palette.primaryContainer
     val options = listOf(10, 15, 30, 45, 60, 90)
     TempoModalBottomSheet(
         onDismissRequest = onDismiss
     ) {
-        Column(modifier = Modifier.padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
+        Column(
+            modifier = Modifier
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp)
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.Bedtime, null, tint = palette.primary, modifier = Modifier.size(22.dp))
+                Icon(painterResource(if (remainingMs != null || endOfTrack) R.drawable.ic_ui_bedtime_filled else R.drawable.ic_ui_bedtime), null, tint = accent, modifier = Modifier.size(22.dp))
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Sleep Timer", style = MaterialTheme.typography.headlineSmall, color = palette.inkPrimary)
@@ -283,7 +318,7 @@ fun SleepTimerSheet(
                             else -> "Gently fades volume over the final 5 seconds"
                         },
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (remainingMs != null || endOfTrack) palette.primary else palette.inkSecondary
+                        color = if (remainingMs != null || endOfTrack) accent else palette.inkSecondary
                     )
                 }
             }
@@ -324,8 +359,8 @@ fun SleepTimerSheet(
 
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = if (endOfTrack) palette.primaryContainer else palette.surface,
-                border = BorderStroke(1.dp, if (endOfTrack) palette.primary else palette.border),
+                color = if (endOfTrack) accentContainer else palette.surface,
+                border = BorderStroke(1.dp, if (endOfTrack) accent else palette.border),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
@@ -342,7 +377,7 @@ fun SleepTimerSheet(
                     Text(
                         "End of current track",
                         style = MaterialTheme.typography.labelLarge,
-                        color = if (endOfTrack) palette.primary else palette.inkPrimary
+                        color = if (endOfTrack) accent else palette.inkPrimary
                     )
                 }
             }
