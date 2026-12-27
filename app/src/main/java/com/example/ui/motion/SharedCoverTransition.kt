@@ -82,5 +82,51 @@ fun shouldShowFlyingCover(
 ): Boolean {
     if (!animationsEnabled) return false
     if (miniBounds?.isValid != true || fullBounds?.isValid != true) return false
-    return progress > 0.005f && progress < 0.995f
+    return progress > 0.005f && progress < 0.965f
 }
+
+/**
+ * Fades mini-player content out early (fully hidden by 28% expansion) so it never
+ * overlaps visibly with the sliding Now Playing sheet or flying cover.
+ */
+fun miniPlayerContentAlpha(progress: Float): Float {
+    val p = progress.coerceIn(0f, 1f)
+    return (1f - (p / 0.28f)).coerceIn(0f, 1f)
+}
+
+/**
+ * Fades Now Playing header, title, seek bar, and controls in late (starts at 52%,
+ * full at 94%) so the sliding opaque backdrop and morphing cover lead cleanly.
+ */
+fun nowPlayingControlsAlpha(progress: Float): Float {
+    val p = progress.coerceIn(0f, 1f)
+    return ((p - 0.52f) / 0.42f).coerceIn(0f, 1f)
+}
+
+/**
+ * Morphs cover corner radius smoothly from the Mini Player rounded square (`miniRadiusDp`)
+ * to the circular Now Playing cover (`fullRadiusDp` = width / 2).
+ */
+fun morphCoverCornerRadiusDp(
+    miniRadiusDp: Float,
+    fullRadiusDp: Float,
+    progress: Float
+): Float {
+    val t = progress.coerceIn(0f, 1f)
+    return miniRadiusDp + (fullRadiusDp - miniRadiusDp) * t
+}
+
+/**
+ * Returns the unscaled corner radius in px to draw on a full-size layer scaled down by [scale]
+ * so the rendered visual corner radius equals the exact morphed radius between mini & full.
+ */
+fun adjustedFlyingCornerRadiusPx(
+    miniRadiusPx: Float,
+    fullWidthPx: Float,
+    progress: Float,
+    scale: Float
+): Float {
+    val targetPx = morphCoverCornerRadiusDp(miniRadiusPx, fullWidthPx * 0.5f, progress)
+    return if (scale > 0.01f) targetPx / scale else targetPx
+}
+

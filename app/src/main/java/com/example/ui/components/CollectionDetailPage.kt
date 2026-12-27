@@ -13,10 +13,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,8 +27,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -49,6 +52,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -63,6 +67,7 @@ import com.example.data.model.Track
 import com.example.data.model.formatDuration
 import com.example.ui.motion.LocalMotionConfig
 import com.example.ui.motion.tempoPressScale
+import com.example.ui.theme.CoverPalette
 import com.example.ui.theme.LocalTempoPalette
 import com.example.ui.theme.MonoTimeStyle
 
@@ -131,16 +136,35 @@ fun CollectionDetailPage(
     }
     val canReorderVisible = allowReorder && reorderModeActive && searchQuery.isBlank()
 
-    // In light/clean themes Play uses the crisp darkSurface pill; in dark/glass it uses the cover accent.
+    val pageBg = if (palette.isLiquidGlass) {
+        lerp(Color(0xFF12131A), palette.background.copy(alpha = 1f), 0.20f).copy(alpha = 1f)
+    } else {
+        palette.background
+    }
     val playContainer = if (palette.isLight) palette.darkSurface else palette.primary
-    val playContent = if (palette.isLight) palette.onDarkSurface else palette.onPrimary
-    val shuffleContainer = if (palette.isLight) palette.surfaceRaised else palette.surfaceHigh.copy(alpha = 0.72f)
-    val shuffleContent = palette.inkPrimary
+    val playContent = CoverPalette.ensureContrast(
+        if (palette.isLight) palette.onDarkSurface else palette.onPrimary,
+        playContainer,
+        4.5
+    )
+    val shuffleContainer = when {
+        palette.isLight -> palette.surfaceRaised
+        palette.isLiquidGlass -> Color(0xFF262938)
+        else -> palette.surfaceHigh
+    }
+    val shuffleContent = CoverPalette.ensureContrast(
+        if (palette.isLight) palette.inkPrimary else Color.White,
+        shuffleContainer,
+        4.5
+    )
+    val detailPrimaryInk = CoverPalette.ensureContrast(palette.inkPrimary, pageBg, 4.5)
+    val detailSecondaryInk = CoverPalette.ensureContrast(palette.inkSecondary, pageBg, 4.5)
+    val heroShape = RoundedCornerShape(18.dp)
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Transparent)
+            .background(pageBg)
     ) {
         // Top Bar: Back & Search
         Row(
@@ -218,250 +242,362 @@ fun CollectionDetailPage(
             )
         }
 
-        LazyColumn(
-            modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(
-                start = 20.dp,
-                end = 20.dp,
-                top = 8.dp,
-                bottom = bottomContentPadding
-            ),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            // Hero Header: Circular Cover + Metadata + Action Icons
-            item(key = "collection_hero") {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+        BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            val isTwoPaneLandscape = maxWidth >= 600.dp && maxWidth > maxHeight * 1.15f
+
+            val coverBlock: @Composable (Dp) -> Unit = { coverSize ->
+                Box(
+                    modifier = Modifier
+                        .size(coverSize)
+                        .shadow(
+                            elevation = if (palette.isCleanLight) 8.dp else 12.dp,
+                            shape = heroShape,
+                            ambientColor = if (palette.isCleanLight) Color.Black.copy(alpha = 0.14f) else palette.primary.copy(alpha = 0.35f),
+                            spotColor = if (palette.isCleanLight) Color.Black.copy(alpha = 0.14f) else palette.primary.copy(alpha = 0.35f)
+                        )
+                        .clip(heroShape)
+                        .background(palette.surfaceHigh)
+                        .then(
+                            if (onCoverClick != null) Modifier.clickable(onClick = onCoverClick) else Modifier
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isFavoritesHero && coverArtUri == null && coverTrackHash == null) {
                         Box(
                             modifier = Modifier
-                                .size(116.dp)
-                                .shadow(
-                                    elevation = if (palette.isCleanLight) 8.dp else 14.dp,
-                                    shape = CircleShape,
-                                    ambientColor = if (palette.isCleanLight) Color.Black.copy(alpha = 0.14f) else palette.primary.copy(alpha = 0.4f),
-                                    spotColor = if (palette.isCleanLight) Color.Black.copy(alpha = 0.14f) else palette.primary.copy(alpha = 0.4f)
-                                )
-                                .clip(CircleShape)
-                                .background(palette.surfaceHigh)
-                                .then(
-                                    if (onCoverClick != null) Modifier.clickable(onClick = onCoverClick) else Modifier
-                                ),
+                                .fillMaxSize()
+                                .background(palette.primaryContainer),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (isFavoritesHero && coverArtUri == null && coverTrackHash == null) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .background(palette.primaryContainer),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        painter = painterResource(R.drawable.ic_ui_favorite),
-                                        contentDescription = title,
-                                        tint = palette.primary,
-                                        modifier = Modifier.size(48.dp)
-                                    )
-                                }
-                            } else {
-                                TempoArtwork(
-                                    artUri = coverArtUri,
-                                    trackHash = coverTrackHash,
-                                    revision = coverRevision,
-                                    contentDescription = title,
-                                    cornerRadius = 999.dp,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
-                        }
-
-                        Spacer(Modifier.width(18.dp))
-
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                text = listOf(typeLabel, metaSummary).filter { it.isNotBlank() }.joinToString(" • "),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = palette.inkSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = title,
-                                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
-                                color = palette.inkPrimary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (subtitle.isNotBlank()) {
-                                Text(
-                                    text = subtitle,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        textDecoration = TextDecoration.Underline
-                                    ),
-                                    color = palette.inkSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Spacer(Modifier.height(4.dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(0.dp)
-                            ) {
-                                actionIcons()
-                            }
-                        }
-                    }
-
-                    Spacer(Modifier.height(22.dp))
-
-                    // Play (dark) & Shuffle (light) buttons
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Button(
-                            onClick = {
-                                if (tracks.isNotEmpty()) {
-                                    motion.tick(haptics)
-                                    onPlayTrack(tracks, 0)
-                                }
-                            },
-                            enabled = tracks.isNotEmpty(),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = playContainer,
-                                contentColor = playContent,
-                                disabledContainerColor = playContainer.copy(alpha = 0.4f),
-                                disabledContentColor = playContent.copy(alpha = 0.6f)
-                            ),
-                            elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .tempoPressScale()
-                                .testTag("collection_play_button")
-                        ) {
                             Icon(
-                                painter = painterResource(R.drawable.ic_ui_play_circle_outline),
-                                contentDescription = null,
-                                modifier = Modifier.size(19.dp)
-                            )
-                            Spacer(Modifier.width(7.dp))
-                            Text(
-                                text = "Play",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                maxLines = 1
+                                painter = painterResource(R.drawable.ic_ui_favorite),
+                                contentDescription = title,
+                                tint = palette.primary,
+                                modifier = Modifier.size(coverSize * 0.42f)
                             )
                         }
-
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = shuffleContainer,
-                            border = if (palette.isLiquidGlass) BorderStroke(1.dp, palette.borderSubtle) else null,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .tempoPressScale()
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable(enabled = tracks.isNotEmpty()) {
-                                    motion.tick(haptics)
-                                    onShufflePlay(tracks)
-                                }
-                                .testTag("collection_shuffle_button")
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxSize(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center
-                            ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_ui_shuffle),
-                                    contentDescription = null,
-                                    tint = if (tracks.isNotEmpty()) shuffleContent else shuffleContent.copy(alpha = 0.4f),
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(7.dp))
-                                Text(
-                                    text = "Shuffle",
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                    color = if (tracks.isNotEmpty()) shuffleContent else shuffleContent.copy(alpha = 0.4f),
-                                    maxLines = 1
-                                )
-                            }
-                        }
+                    } else {
+                        TempoArtwork(
+                            artUri = coverArtUri,
+                            trackHash = coverTrackHash,
+                            revision = coverRevision,
+                            contentDescription = title,
+                            cornerRadius = 18.dp,
+                            modifier = Modifier.fillMaxSize()
+                        )
                     }
-
-                    Spacer(Modifier.height(14.dp))
                 }
             }
 
-            if (displayedTracks.isEmpty()) {
-                item(key = "collection_empty") {
+            val actionButtonsRow: @Composable () -> Unit = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            if (tracks.isNotEmpty()) {
+                                motion.tick(haptics)
+                                onPlayTrack(tracks, 0)
+                            }
+                        },
+                        enabled = tracks.isNotEmpty(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = playContainer,
+                            contentColor = playContent,
+                            disabledContainerColor = playContainer.copy(alpha = 0.4f),
+                            disabledContentColor = playContent.copy(alpha = 0.6f)
+                        ),
+                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .tempoPressScale()
+                            .testTag("collection_play_button")
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_ui_play_circle_outline),
+                            contentDescription = null,
+                            modifier = Modifier.size(19.dp)
+                        )
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            text = "Play",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1
+                        )
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = shuffleContainer,
+                        border = if (palette.isLiquidGlass) BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)) else null,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .tempoPressScale()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable(enabled = tracks.isNotEmpty()) {
+                                motion.tick(haptics)
+                                onShufflePlay(tracks)
+                            }
+                            .testTag("collection_shuffle_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_ui_shuffle),
+                                contentDescription = null,
+                                tint = if (tracks.isNotEmpty()) shuffleContent else shuffleContent.copy(alpha = 0.45f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(7.dp))
+                            Text(
+                                text = "Shuffle",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (tracks.isNotEmpty()) shuffleContent else shuffleContent.copy(alpha = 0.45f),
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
+            val metaColumn: @Composable (Modifier) -> Unit = { colMod ->
+                Column(
+                    modifier = colMod,
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = listOf(typeLabel, metaSummary).filter { it.isNotBlank() }.joinToString(" • "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = detailSecondaryInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                        color = detailPrimaryInk,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (subtitle.isNotBlank()) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                textDecoration = TextDecoration.Underline
+                            ),
+                            color = detailSecondaryInk,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(0.dp)
+                    ) {
+                        actionIcons()
+                    }
+                }
+            }
+
+            if (isTwoPaneLandscape) {
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalArrangement = Arrangement.spacedBy(20.dp)
+                ) {
                     Column(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 40.dp, horizontal = 16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                            .weight(0.42f)
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState())
+                            .padding(start = 20.dp, top = 6.dp, bottom = bottomContentPadding),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        TempoBreathingEmptyEmblem(iconRes = R.drawable.ic_ui_queue_music, accentColor = palette.primary)
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            text = if (searchQuery.isNotBlank()) "No matching songs" else emptyTitle,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = palette.inkPrimary,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = if (searchQuery.isNotBlank()) "Try a different title or artist." else emptyMessage,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.inkSecondary,
-                            textAlign = TextAlign.Center
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            coverBlock(108.dp)
+                            metaColumn(Modifier.weight(1f))
+                        }
+                        actionButtonsRow()
+                    }
+
+                    LazyColumn(
+                        modifier = Modifier.weight(0.58f).fillMaxHeight(),
+                        contentPadding = PaddingValues(
+                            start = 4.dp,
+                            end = 20.dp,
+                            top = 4.dp,
+                            bottom = bottomContentPadding
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (displayedTracks.isEmpty()) {
+                            item(key = "collection_empty") {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 32.dp, horizontal = 16.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    TempoBreathingEmptyEmblem(iconRes = R.drawable.ic_ui_queue_music, accentColor = palette.primary)
+                                    Spacer(Modifier.height(12.dp))
+                                    Text(
+                                        text = if (searchQuery.isNotBlank()) "No matching songs" else emptyTitle,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = detailPrimaryInk,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = if (searchQuery.isNotBlank()) "Try a different title or artist." else emptyMessage,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = detailSecondaryInk,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                        } else {
+                            itemsIndexed(
+                                items = displayedTracks,
+                                key = { idx, _ -> trackKeys[idx] }
+                            ) { idx, track ->
+                                val isCurrent = track.uri == currentTrackUri
+                                val originalIndex = if (searchQuery.isBlank()) idx else tracks.indexOfFirst { it.uri == track.uri }.coerceAtLeast(0)
+                                val rowAnimModifier = if (motion.enableSpringPhysics) {
+                                    Modifier.animateItem(
+                                        fadeInSpec = tween(durationMillis = 160),
+                                        placementSpec = spring(dampingRatio = 0.85f, stiffness = 520f),
+                                        fadeOutSpec = tween(durationMillis = 120)
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                                NumberedTrackRow(
+                                    index = originalIndex,
+                                    track = track,
+                                    isCurrent = isCurrent,
+                                    isPlaying = isPlaying && isCurrent,
+                                    pageBg = pageBg,
+                                    reorderMode = canReorderVisible,
+                                    canMoveUp = canReorderVisible && originalIndex > 0 && onMoveTrackUp != null,
+                                    canMoveDown = canReorderVisible && originalIndex < tracks.lastIndex && onMoveTrackDown != null,
+                                    onMoveUp = { onMoveTrackUp?.invoke(originalIndex) },
+                                    onMoveDown = { onMoveTrackDown?.invoke(originalIndex) },
+                                    onClick = { onPlayTrack(displayedTracks, idx) },
+                                    onToggleFavorite = onToggleFavorite?.let { cb -> { cb(track) } },
+                                    onAddToPlaylist = onAddToPlaylist?.let { cb -> { cb(track) } },
+                                    onEnqueueNext = onEnqueueNext?.let { cb -> { cb(track) } },
+                                    onShare = onShareTrack?.let { cb -> { cb(track) } },
+                                    onDetails = onTrackDetails?.let { cb -> { cb(track) } },
+                                    onRemove = onRemoveTrack?.let { cb -> { cb(track) } },
+                                    removeLabel = removeLabel,
+                                    modifier = rowAnimModifier
+                                )
+                            }
+                        }
                     }
                 }
             } else {
-                itemsIndexed(
-                    items = displayedTracks,
-                    key = { idx, _ -> trackKeys[idx] }
-                ) { idx, track ->
-                    val isCurrent = track.uri == currentTrackUri
-                    val originalIndex = if (searchQuery.isBlank()) idx else tracks.indexOfFirst { it.uri == track.uri }.coerceAtLeast(0)
-                    val rowAnimModifier = if (motion.enableSpringPhysics) {
-                        Modifier.animateItem(
-                            fadeInSpec = tween(durationMillis = 160),
-                            placementSpec = spring(dampingRatio = 0.85f, stiffness = 520f),
-                            fadeOutSpec = tween(durationMillis = 120)
-                        )
-                    } else {
-                        Modifier
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = 20.dp,
+                        end = 20.dp,
+                        top = 8.dp,
+                        bottom = bottomContentPadding
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    // Hero Header: Rounded-square Cover + Metadata + Action Icons
+                    item(key = "collection_hero") {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                coverBlock(116.dp)
+                                Spacer(Modifier.width(18.dp))
+                                metaColumn(Modifier.weight(1f))
+                            }
+                            Spacer(Modifier.height(22.dp))
+                            actionButtonsRow()
+                            Spacer(Modifier.height(14.dp))
+                        }
                     }
-                    NumberedTrackRow(
-                        index = originalIndex,
-                        track = track,
-                        isCurrent = isCurrent,
-                        isPlaying = isPlaying && isCurrent,
-                        reorderMode = canReorderVisible,
-                        canMoveUp = canReorderVisible && originalIndex > 0 && onMoveTrackUp != null,
-                        canMoveDown = canReorderVisible && originalIndex < tracks.lastIndex && onMoveTrackDown != null,
-                        onMoveUp = { onMoveTrackUp?.invoke(originalIndex) },
-                        onMoveDown = { onMoveTrackDown?.invoke(originalIndex) },
-                        onClick = { onPlayTrack(displayedTracks, idx) },
-                        onToggleFavorite = onToggleFavorite?.let { cb -> { cb(track) } },
-                        onAddToPlaylist = onAddToPlaylist?.let { cb -> { cb(track) } },
-                        onEnqueueNext = onEnqueueNext?.let { cb -> { cb(track) } },
-                        onShare = onShareTrack?.let { cb -> { cb(track) } },
-                        onDetails = onTrackDetails?.let { cb -> { cb(track) } },
-                        onRemove = onRemoveTrack?.let { cb -> { cb(track) } },
-                        removeLabel = removeLabel,
-                        modifier = rowAnimModifier
-                    )
+
+                    if (displayedTracks.isEmpty()) {
+                        item(key = "collection_empty") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 40.dp, horizontal = 16.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                TempoBreathingEmptyEmblem(iconRes = R.drawable.ic_ui_queue_music, accentColor = palette.primary)
+                                Spacer(Modifier.height(12.dp))
+                                Text(
+                                    text = if (searchQuery.isNotBlank()) "No matching songs" else emptyTitle,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = detailPrimaryInk,
+                                    textAlign = TextAlign.Center
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = if (searchQuery.isNotBlank()) "Try a different title or artist." else emptyMessage,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = detailSecondaryInk,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    } else {
+                        itemsIndexed(
+                            items = displayedTracks,
+                            key = { idx, _ -> trackKeys[idx] }
+                        ) { idx, track ->
+                            val isCurrent = track.uri == currentTrackUri
+                            val originalIndex = if (searchQuery.isBlank()) idx else tracks.indexOfFirst { it.uri == track.uri }.coerceAtLeast(0)
+                            val rowAnimModifier = if (motion.enableSpringPhysics) {
+                                Modifier.animateItem(
+                                    fadeInSpec = tween(durationMillis = 160),
+                                    placementSpec = spring(dampingRatio = 0.85f, stiffness = 520f),
+                                    fadeOutSpec = tween(durationMillis = 120)
+                                )
+                            } else {
+                                Modifier
+                            }
+                            NumberedTrackRow(
+                                index = originalIndex,
+                                track = track,
+                                isCurrent = isCurrent,
+                                isPlaying = isPlaying && isCurrent,
+                                pageBg = pageBg,
+                                reorderMode = canReorderVisible,
+                                canMoveUp = canReorderVisible && originalIndex > 0 && onMoveTrackUp != null,
+                                canMoveDown = canReorderVisible && originalIndex < tracks.lastIndex && onMoveTrackDown != null,
+                                onMoveUp = { onMoveTrackUp?.invoke(originalIndex) },
+                                onMoveDown = { onMoveTrackDown?.invoke(originalIndex) },
+                                onClick = { onPlayTrack(displayedTracks, idx) },
+                                onToggleFavorite = onToggleFavorite?.let { cb -> { cb(track) } },
+                                onAddToPlaylist = onAddToPlaylist?.let { cb -> { cb(track) } },
+                                onEnqueueNext = onEnqueueNext?.let { cb -> { cb(track) } },
+                                onShare = onShareTrack?.let { cb -> { cb(track) } },
+                                onDetails = onTrackDetails?.let { cb -> { cb(track) } },
+                                onRemove = onRemoveTrack?.let { cb -> { cb(track) } },
+                                removeLabel = removeLabel,
+                                modifier = rowAnimModifier
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -474,6 +610,7 @@ private fun NumberedTrackRow(
     track: Track,
     isCurrent: Boolean,
     isPlaying: Boolean,
+    pageBg: Color,
     reorderMode: Boolean,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
@@ -496,8 +633,20 @@ private fun NumberedTrackRow(
         !isCurrent -> Color.Transparent
         palette.isCleanLight -> palette.surfaceRaised
         palette.isLight -> palette.surfaceHigh.copy(alpha = 0.72f)
-        else -> palette.primaryContainer.copy(alpha = if (palette.isLiquidGlass) 0.55f else 0.75f)
+        else -> palette.primaryContainer.copy(alpha = if (palette.isLiquidGlass) 0.42f else 0.56f)
     }
+    val effectiveBg = if (isCurrent) CoverPalette.compositeOver(rowBg, pageBg) else pageBg
+    val activeTitleColor = CoverPalette.ensureContrast(
+        if (isCurrent && !palette.isCleanLight) palette.primaryHighlight else palette.inkPrimary,
+        effectiveBg,
+        4.5
+    )
+    val rowSubColor = CoverPalette.ensureContrast(palette.inkSecondary, effectiveBg, 4.5)
+    val eqColor = CoverPalette.ensureContrast(
+        if (palette.isCleanLight) palette.inkPrimary else palette.primaryHighlight,
+        effectiveBg,
+        3.0
+    )
 
     Row(
         modifier = modifier
@@ -516,14 +665,14 @@ private fun NumberedTrackRow(
             if (isCurrent) {
                 AnimatedEqualizerBars(
                     isPlaying = isPlaying,
-                    color = if (palette.isCleanLight) palette.inkPrimary else palette.primary,
+                    color = eqColor,
                     modifier = Modifier.size(16.dp)
                 )
             } else {
                 Text(
                     text = formatTrackNumber(index),
                     style = MonoTimeStyle.copy(fontWeight = FontWeight.Medium),
-                    color = palette.inkPrimary
+                    color = activeTitleColor
                 )
             }
         }
@@ -536,7 +685,7 @@ private fun NumberedTrackRow(
                 style = MaterialTheme.typography.titleMedium.copy(
                     fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.SemiBold
                 ),
-                color = if (isCurrent && !palette.isCleanLight) palette.primary else palette.inkPrimary,
+                color = activeTitleColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -544,7 +693,7 @@ private fun NumberedTrackRow(
             Text(
                 text = "${track.artist} • ${formatDuration(track.durationMs)}",
                 style = MaterialTheme.typography.bodySmall,
-                color = palette.inkSecondary,
+                color = rowSubColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )

@@ -303,3 +303,64 @@ class WaveformCache(
         ): String = SpectrumCache.buildCacheKey(uri, sizeBytes, lastModifiedMs, analysisVersion)
     }
 }
+
+/**
+ * Pure partial-waveform normalization helper (~15 updates per track, flat un-decoded tail)
+ * matching `WaveformLoader.cs`. Kept pure JVM for direct unit testing.
+ */
+object WaveformPartialHelper {
+    const val TARGET_UPDATES = 15
+
+    fun reportInterval(buckets: Int = WaveformPeaks.BUCKETS): Int =
+        max(1, buckets / TARGET_UPDATES)
+
+    /**
+     * Produces a snapshot of [rawPeaks] up to [completedBucket] (exclusive), normalized
+     * against the running maximum using the 0.8 power curve, with un-decoded tail left at 0f.
+     * Returns null if nothing above [WaveformPeaks.SILENCE_PEAK_THRESHOLD] has been decoded yet.
+     */
+    fun buildPartialSnapshot(rawPeaks: FloatArray, completedBucket: Int): FloatArray? {
+        val upto = completedBucket.coerceIn(0, rawPeaks.size)
+        if (upto <= 0) return null
+        var runningMax = 0f
+        for (i in 0 until upto) {
+            val v = rawPeaks[i]
+            if (v.isFinite() && v > runningMax) runningMax = v
+        }
+        if (runningMax < WaveformPeaks.SILENCE_PEAK_THRESHOLD) return null
+        val shown = FloatArray(rawPeaks.size)
+        for (i in 0 until upto) {
+            val ratio = (rawPeaks[i].coerceAtLeast(0f) / runningMax).coerceIn(0f, 1f).toDouble()
+            shown[i] = ratio.pow(WaveformPeaks.POWER_EXPONENT).toFloat().coerceIn(0f, 1f)
+        }
+        return shown
+    }
+}
+
+/**
+ * Pure planner ordering background waveform prefetch work:
+ * current track first, next track second, remaining tracks after, skipping cached items.
+ */
+object WaveformPrefetchPlanner {
+    fun orderedUncached(
+        libraryUris: List<String>,
+        currentUri: String?,
+        nextUri: String?,
+        isCached: (String) -> Boolean
+    ): List<String> {
+        val seen = HashSet<String>(libraryUris.size + 2)
+        val result = ArrayList<String>(libraryUris.size)
+        fun consider(uri: String?) {
+            if (uri.isNullOrBlank()) return
+            if (!seen.add(uri)) return
+            if (!isCached(uri)) result.add(uri)
+        }
+        consider(currentUri)
+        consider(nextUri)
+        for (uri in libraryUris) {
+            consider(uri)
+        }
+        return result
+    }
+}
+

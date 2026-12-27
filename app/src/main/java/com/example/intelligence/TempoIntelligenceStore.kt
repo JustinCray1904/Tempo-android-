@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -22,6 +23,14 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+
+data class WaveformPrefetchProgress(
+    val cachedCount: Int = 0,
+    val totalCount: Int = 0,
+    val isRunning: Boolean = false,
+    val pauseReason: String? = null
+)
 
 /**
  * Process-scoped intelligence & playback persistence store backed by Application context.
@@ -50,18 +59,33 @@ class TempoIntelligenceStore private constructor(private val appContext: Context
     private val _scannerStatusText = MutableStateFlow("")
     val scannerStatusText: StateFlow<String> = _scannerStatusText.asStateFlow()
 
+    private val _waveformPrefetchProgress = MutableStateFlow(WaveformPrefetchProgress())
+    val waveformPrefetchProgress: StateFlow<WaveformPrefetchProgress> = _waveformPrefetchProgress.asStateFlow()
+
     private val tracksByUri = ConcurrentHashMap<String, Track>()
     private val uriToContentHash = ConcurrentHashMap<String, String>()
     private val liveLastPlayedMsByUri = ConcurrentHashMap<String, Long>()
     private val inFlightUris = ConcurrentHashMap.newKeySet<String>()
+    private val waveformDecodeSemaphore = Semaphore(1)
 
     @Volatile
     var onAnalysisUpdated: ((uri: String, entry: AudioAnalysisEntry) -> Unit)? = null
 
     @Volatile
+    var currentPlayingUri: String? = null
+
+    @Volatile
+    var nextQueuedUri: String? = null
+
+    @Volatile
     private var loaded = false
     private var backgroundScanJob: Job? = null
+    private var backgroundScanCancelled: AtomicBoolean = AtomicBoolean(false)
     private var priorityScanJob: Job? = null
+    private var priorityScanCancelled: AtomicBoolean = AtomicBoolean(false)
+    private var waveformJob: Job? = null
+    private var waveformJobCancelled: AtomicBoolean = AtomicBoolean(false)
+    private var lastWaveformUri: String? = null
     private var lastScannedLibrarySignature: Int = 0
     private var lastPriorityPair: Pair<String?, String?> = null to null
 
@@ -131,20 +155,129 @@ class TempoIntelligenceStore private constructor(private val appContext: Context
         return waveformCache.load(derivedKey)
     }
 
+    fun allIndexedTracks(): List<Track> = tracksByUri.values.toList()
+
+    fun updateWaveformPrefetchProgress(progress: WaveformPrefetchProgress) {
+        _waveformPrefetchProgress.value = progress
+    }
+
+    fun isWaveformCached(track: Track): Boolean {
+        val analysis = analysisForUri(track.uri)
+        val explicitKey = analysis?.waveformKey
+        if (!explicitKey.isNullOrBlank() && waveformCache.exists(explicitKey)) {
+            return true
+        }
+        val mapping = _smartStats.value.uriMappings[track.uri]
+        if (mapping != null) {
+            val derivedKey = WaveformCache.buildCacheKey(
+                uri = track.uri,
+                sizeBytes = mapping.sizeBytes,
+                lastModifiedMs = mapping.lastModifiedMs
+            )
+            if (waveformCache.exists(derivedKey)) return true
+        }
+        val fingerprint = AudioContextIntelligence.readFileFingerprint(appContext, track.uri)
+        val fpKey = WaveformCache.buildCacheKey(
+            uri = track.uri,
+            sizeBytes = fingerprint.sizeBytes,
+            lastModifiedMs = fingerprint.lastModifiedMs
+        )
+        return waveformCache.exists(fpKey)
+    }
+
+    /**
+     * Decodes a track's waveform peaks only (no FFT/loudness/silence), caching to disk.
+     * Used by `WaveformPrefetchWorker` at low priority and by `ensureWaveformForUri` at
+     * slightly reduced normal priority for the active song.
+     */
+    suspend fun decodeAndCacheWaveformOnly(
+        track: Track,
+        lowPriority: Boolean,
+        isCancelled: () -> Boolean,
+        onPartial: ((FloatArray) -> Unit)? = null
+    ): FloatArray? {
+        if (isCancelled()) return null
+        val fingerprint = AudioContextIntelligence.readFileFingerprint(appContext, track.uri)
+        val cacheKey = WaveformCache.buildCacheKey(
+            uri = track.uri,
+            sizeBytes = fingerprint.sizeBytes,
+            lastModifiedMs = fingerprint.lastModifiedMs
+        )
+        waveformCache.load(cacheKey)?.let { cached ->
+            return cached
+        }
+        val peaks = waveformDecodeSemaphore.withPermit {
+            if (isCancelled()) return@withPermit null
+            // Re-check disk cache after acquiring slot
+            waveformCache.load(cacheKey)?.let { return@withPermit it }
+            AudioContextIntelligence.decodeWaveformPeaksOnly(
+                context = appContext,
+                trackTitle = track.title,
+                uriString = track.uri,
+                hintDurationMs = track.durationMs,
+                lowPriority = lowPriority,
+                isCancelled = isCancelled,
+                onPartial = onPartial
+            )?.also { decoded ->
+                waveformCache.save(cacheKey, decoded)
+            }
+        }
+        if (peaks != null) {
+            val existingMapping = _smartStats.value.uriMappings[track.uri]
+            val existingHash = existingMapping?.contentHash ?: uriToContentHash[track.uri]
+            if (existingHash != null) {
+                val existingEntry = _smartStats.value.analysisByHash[existingHash]
+                if (existingEntry != null && (!existingEntry.hasWaveform || existingEntry.waveformKey != cacheKey)) {
+                    mutateSmartStats(persist = false) { snap ->
+                        val cur = snap.analysisByHash[existingHash] ?: return@mutateSmartStats snap
+                        snap.copy(
+                            analysisByHash = snap.analysisByHash + (
+                                existingHash to cur.copy(hasWaveform = true, waveformKey = cacheKey)
+                                )
+                        )
+                    }
+                }
+            }
+            PlaybackEngineBridge.notifyPartialWaveform(track.uri, peaks)
+            PlaybackEngineBridge.notifyTrackAnalyzed(track.uri)
+        }
+        return peaks
+    }
+
+    /**
+     * Immediately generates the waveform for the requested URI using a lightweight peaks-only
+     * decode at normal-slightly-reduced priority, publishing ~15 partial snapshots as it loads.
+     * Cancels any stale waveform decode from a previous track via per-job cancellation token.
+     */
     fun ensureWaveformForUri(uri: String) {
         if (uri.isBlank()) return
-        scope.launch {
+        if (lastWaveformUri == uri && waveformJob?.isActive == true) return
+        lastWaveformUri = uri
+        waveformJobCancelled.set(true)
+        waveformJob?.cancel()
+        val myCancelled = AtomicBoolean(false)
+        waveformJobCancelled = myCancelled
+
+        waveformJob = scope.launch {
+            val thisJob = coroutineContext[Job]
             ensureLoaded()
-            val track = tracksByUri[uri] ?: return@launch
-            val mood = TrackMetadataIntelligence.classifyMood(track)
-            val analyzed = analyzeAndCommitSingleTrack(
-                track = track,
-                mood = mood,
-                requireWaveform = true
-            ) { false }
-            if (analyzed != null) {
-                onAnalysisUpdated?.invoke(track.uri, analyzed)
+            if (myCancelled.get() || thisJob?.isActive == false) return@launch
+            loadWaveformForUri(uri)?.let { cached ->
+                PlaybackEngineBridge.notifyPartialWaveform(uri, cached)
+                PlaybackEngineBridge.notifyTrackAnalyzed(uri)
+                return@launch
             }
+            val track = tracksByUri[uri] ?: return@launch
+            decodeAndCacheWaveformOnly(
+                track = track,
+                lowPriority = false,
+                isCancelled = { myCancelled.get() || thisJob?.isActive == false },
+                onPartial = { partial ->
+                    if (!myCancelled.get() && thisJob?.isActive != false) {
+                        PlaybackEngineBridge.notifyPartialWaveform(uri, partial)
+                    }
+                }
+            )
         }
     }
 
@@ -160,22 +293,34 @@ class TempoIntelligenceStore private constructor(private val appContext: Context
     /**
      * Prioritizes single-pass analysis of the currently playing track first, then the next
      * queued track, cancelling stale priority work if playback switches again.
+     * Captures each job's OWN cancellation token so it never checks a newer job's state.
      */
     fun prioritizeTracks(currentUri: String?, nextUri: String?) {
+        currentPlayingUri = currentUri
+        nextQueuedUri = nextUri
         val pair = currentUri to nextUri
         if (pair == lastPriorityPair && priorityScanJob?.isActive == true) return
         lastPriorityPair = pair
+        priorityScanCancelled.set(true)
         priorityScanJob?.cancel()
+        val myCancelled = AtomicBoolean(false)
+        priorityScanCancelled = myCancelled
         if (currentUri.isNullOrBlank() && nextUri.isNullOrBlank()) return
 
         priorityScanJob = scope.launch {
+            val thisJob = coroutineContext[Job]
             ensureLoaded()
             val targets = listOfNotNull(currentUri, nextUri).distinct()
             for (uri in targets) {
+                if (myCancelled.get() || thisJob?.isActive == false) break
                 val track = tracksByUri[uri] ?: continue
                 val mood = TrackMetadataIntelligence.classifyMood(track)
-                val analyzed = analyzeAndCommitSingleTrack(track, mood) { priorityScanJob?.isCancelled == true }
-                if (analyzed != null) {
+                val analyzed = analyzeAndCommitSingleTrack(
+                    track = track,
+                    mood = mood,
+                    isCancelled = { myCancelled.get() || thisJob?.isActive == false }
+                )
+                if (analyzed != null && !myCancelled.get()) {
                     onAnalysisUpdated?.invoke(track.uri, analyzed)
                 }
             }
@@ -340,8 +485,12 @@ class TempoIntelligenceStore private constructor(private val appContext: Context
         if (sig == lastScannedLibrarySignature && backgroundScanJob?.isActive == true) return
         lastScannedLibrarySignature = sig
 
+        backgroundScanCancelled.set(true)
         backgroundScanJob?.cancel()
+        val myBgCancelled = AtomicBoolean(false)
+        backgroundScanCancelled = myBgCancelled
         backgroundScanJob = scope.launch {
+            val myBgJob = coroutineContext[Job]
             ensureLoaded()
 
             // Immediately migrate any pre-existing fallback-hash records whose real hash is already known
@@ -396,11 +545,11 @@ class TempoIntelligenceStore private constructor(private val appContext: Context
                     continue
                 }
 
-                while (PlaybackEngineBridge.isPlaybackActiveForAnalysis() && backgroundScanJob?.isCancelled != true) {
+                while (PlaybackEngineBridge.isPlaybackActiveForAnalysis() && !myBgCancelled.get() && myBgJob?.isActive != false) {
                     _scannerStatusText.value = "Paused during playback ($analyzedCount / ${library.size})"
                     delay(750L)
                 }
-                if (backgroundScanJob?.isCancelled == true) break
+                if (myBgCancelled.get() || myBgJob?.isActive == false) break
 
                 if (!AudioContextIntelligence.canRunHeavyBackgroundScan(appContext)) {
                     _scannerStatusText.value =
@@ -418,7 +567,7 @@ class TempoIntelligenceStore private constructor(private val appContext: Context
                         lastModifiedMs = fingerprint.lastModifiedMs
                     )
                     decodeSemaphore.withPermit {
-                        if (PlaybackEngineBridge.isPlaybackActiveForAnalysis()) {
+                        if (PlaybackEngineBridge.isPlaybackActiveForAnalysis() || myBgCancelled.get() || myBgJob?.isActive == false) {
                             TempoDiag.d("background scan yielding mid-slot track=${track.title}")
                             return@withPermit null
                         }
@@ -430,7 +579,7 @@ class TempoIntelligenceStore private constructor(private val appContext: Context
                             spectrumKey = spectrumKey,
                             waveformKey = spectrumKey,
                             isCancelled = {
-                                backgroundScanJob?.isCancelled == true || PlaybackEngineBridge.isPlaybackActiveForAnalysis()
+                                myBgCancelled.get() || myBgJob?.isActive == false || PlaybackEngineBridge.isPlaybackActiveForAnalysis()
                             }
                         )?.also { (_, payload) ->
                             if (payload.spectrum != null) {

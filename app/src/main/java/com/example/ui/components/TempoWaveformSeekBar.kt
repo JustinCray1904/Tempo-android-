@@ -94,7 +94,9 @@ fun TempoWaveformSeekBar(
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier,
     activeColor: Color = LocalTempoPalette.current.primary,
-    showTimestamps: Boolean = true
+    showTimestamps: Boolean = true,
+    elapsedColor: Color? = null,
+    remainingColor: Color? = null
 ) {
     val palette = LocalTempoPalette.current
     val motion = LocalMotionConfig.current
@@ -287,13 +289,13 @@ fun TempoWaveformSeekBar(
                 Text(
                     text = formatDuration(displayMs),
                     style = MonoTimeStyle,
-                    color = if (isDragging) playedColor else palette.inkSecondary
+                    color = if (isDragging) playedColor else (elapsedColor ?: palette.inkSecondary)
                 )
                 val remaining = (safeDuration - displayMs).coerceAtLeast(0L)
                 Text(
                     text = if (safeDuration > 0L) "-${formatDuration(remaining)}" else "0:00",
                     style = MonoTimeStyle,
-                    color = palette.inkMuted
+                    color = remainingColor ?: palette.inkMuted
                 )
             }
         }

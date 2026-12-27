@@ -465,7 +465,11 @@ fun MusicScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(if (palette.isLiquidGlass) Color(0xFF14151C).copy(alpha = 0.96f) else palette.background)
+                .background(
+                    if (palette.isLiquidGlass) {
+                        androidx.compose.ui.graphics.lerp(Color(0xFF12131A), palette.background.copy(alpha = 1f), 0.20f).copy(alpha = 1f)
+                    } else palette.background
+                )
         ) {
             CollectionDetailPage(
                 typeLabel = "Album",
@@ -517,7 +521,11 @@ fun MusicScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(if (palette.isLiquidGlass) Color(0xFF14151C).copy(alpha = 0.96f) else palette.background)
+                .background(
+                    if (palette.isLiquidGlass) {
+                        androidx.compose.ui.graphics.lerp(Color(0xFF12131A), palette.background.copy(alpha = 1f), 0.20f).copy(alpha = 1f)
+                    } else palette.background
+                )
         ) {
             CollectionDetailPage(
                 typeLabel = "Artist",
@@ -1528,8 +1536,16 @@ fun TrackRowCard(
         !isCurrent -> Color.Transparent
         palette.isCleanLight -> palette.surfaceRaised
         palette.isLight -> palette.surfaceHigh.copy(alpha = 0.72f)
-        else -> palette.primaryContainer.copy(alpha = if (palette.isLiquidGlass) 0.55f else 0.72f)
+        else -> palette.primaryContainer.copy(alpha = if (palette.isLiquidGlass) 0.42f else 0.56f)
     }
+    val effectiveBaseBg = if (palette.isLiquidGlass) Color(0xFF20222E) else palette.background
+    val effectiveRowBg = if (isCurrent) com.example.ui.theme.CoverPalette.compositeOver(rowBg, effectiveBaseBg) else effectiveBaseBg
+    val activeTitleColor = com.example.ui.theme.CoverPalette.ensureContrast(
+        if (isCurrent && !palette.isCleanLight) palette.primaryHighlight else palette.inkPrimary,
+        effectiveRowBg,
+        4.5
+    )
+    val subColor = com.example.ui.theme.CoverPalette.ensureContrast(palette.inkSecondary, effectiveRowBg, 4.5)
 
     Row(
         modifier = modifier
@@ -1560,7 +1576,7 @@ fun TrackRowCard(
                 ) {
                     AnimatedEqualizerBars(
                         isPlaying = isPlaying,
-                        color = if (palette.isCleanLight) Color.White else palette.primaryHighlight
+                        color = if (palette.isCleanLight) Color.White else com.example.ui.theme.CoverPalette.ensureContrast(palette.primaryHighlight, Color(0xFF14151A), 3.0)
                     )
                 }
             }
@@ -1574,7 +1590,7 @@ fun TrackRowCard(
                 style = MaterialTheme.typography.titleMedium.copy(
                     fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.SemiBold
                 ),
-                color = if (isCurrent && !palette.isCleanLight) palette.primary else palette.inkPrimary,
+                color = activeTitleColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1583,7 +1599,7 @@ fun TrackRowCard(
                 Text(
                     text = "${track.artist} • ${formatDuration(track.durationMs)}",
                     style = MaterialTheme.typography.bodySmall,
-                    color = palette.inkSecondary,
+                    color = subColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
@@ -1876,7 +1892,7 @@ private fun ArtistsList(
                     Box(
                         modifier = Modifier
                             .size(50.dp)
-                            .clip(CircleShape)
+                            .clip(RoundedCornerShape(12.dp))
                             .background(palette.surfaceHigh),
                         contentAlignment = Alignment.Center
                     ) {
@@ -1886,7 +1902,7 @@ private fun ArtistsList(
                                 trackHash = artistCoverHash,
                                 revision = artistRevision,
                                 contentDescription = artist.name,
-                                cornerRadius = 25.dp,
+                                cornerRadius = 12.dp,
                                 modifier = Modifier.fillMaxSize()
                             )
                         } else {

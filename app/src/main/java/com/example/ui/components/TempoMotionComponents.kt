@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -631,7 +632,10 @@ fun TempoLiquidScrubber(
     modifier: Modifier = Modifier,
     activeColor: Color = LocalTempoPalette.current.primary,
     secondaryColor: Color = LocalTempoPalette.current.primaryHighlight,
-    showTimestamps: Boolean = true
+    showTimestamps: Boolean = true,
+    showGlassThumb: Boolean = LocalTempoPalette.current.isLiquidGlass,
+    elapsedColor: Color? = null,
+    remainingColor: Color? = null
 ) {
     val palette = LocalTempoPalette.current
     val motion = LocalMotionConfig.current
@@ -728,15 +732,15 @@ fun TempoLiquidScrubber(
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(if (palette.isLiquidGlass) 28.dp else trackHeight)
+                    .height(if (showGlassThumb) 28.dp else trackHeight)
             ) {
-                val trackH = if (palette.isLiquidGlass) trackHeight.toPx() else size.height
+                val trackH = if (showGlassThumb) trackHeight.toPx() else size.height
                 val topY = (size.height - trackH) / 2f
                 val midY = size.height / 2f
                 val r = trackH / 2f
 
                 drawRoundRect(
-                    color = palette.inkPrimary.copy(alpha = if (palette.isLight) 0.14f else if (palette.isLiquidGlass) 0.24f else 0.18f),
+                    color = (elapsedColor ?: palette.inkPrimary).copy(alpha = if (palette.isLight) 0.16f else if (showGlassThumb) 0.28f else 0.20f),
                     topLeft = Offset(0f, topY),
                     size = Size(size.width, trackH),
                     cornerRadius = CornerRadius(r, r)
@@ -753,7 +757,7 @@ fun TempoLiquidScrubber(
                     )
                 }
 
-                if (palette.isLiquidGlass) {
+                if (showGlassThumb) {
                     val beadR = (if (isDragging) 11.dp else 9.dp).toPx()
                     val cx = fillW.coerceIn(beadR, (size.width - beadR).coerceAtLeast(beadR))
                     val center = Offset(cx, midY)
@@ -1214,7 +1218,7 @@ fun TempoModalBottomSheet(
 ) {
     val palette = LocalTempoPalette.current
     val sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-    val glassBacking = Color(0xFF141418).copy(alpha = 0.90f)
+    val glassBacking = Color(0xFF15161D)
     val glassScrim = Color(0xB8080A10)
 
     ModalBottomSheet(
@@ -1225,58 +1229,32 @@ fun TempoModalBottomSheet(
         containerColor = if (palette.isLiquidGlass) glassBacking else palette.sheetSurface,
         contentColor = contentColor,
         scrimColor = if (palette.isLiquidGlass) glassScrim else Color.Black.copy(alpha = 0.52f),
+        contentWindowInsets = { androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0) },
         dragHandle = null
     ) {
-        Box(
+        // Single clean surface — no nested border/frame box creating a double outline or top gap in landscape
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(
-                    if (palette.isLiquidGlass) {
-                        Modifier
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(
-                                        Color.White.copy(alpha = 0.08f),
-                                        Color.White.copy(alpha = 0.03f),
-                                        Color.Transparent
-                                    )
-                                )
-                            )
-                            .border(
-                                width = 1.dp,
-                                brush = Brush.linearGradient(
-                                    colors = listOf(
-                                        Color.White.copy(alpha = 0.58f),
-                                        Color.White.copy(alpha = 0.18f),
-                                        Color.Transparent
-                                    )
-                                ),
-                                shape = sheetShape
-                            )
-                    } else {
-                        Modifier
-                    }
-                )
+                .navigationBarsPadding()
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp, bottom = 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 12.dp, bottom = 10.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(width = 36.dp, height = 4.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (palette.isLiquidGlass) Color.White.copy(alpha = 0.45f)
-                                else palette.inkMuted.copy(alpha = 0.42f)
-                            )
-                    )
-                }
-                content()
+                        .size(width = 36.dp, height = 4.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (palette.isLiquidGlass) Color.White.copy(alpha = 0.42f)
+                            else palette.inkMuted.copy(alpha = 0.42f)
+                        )
+                )
             }
+            content()
         }
     }
 }

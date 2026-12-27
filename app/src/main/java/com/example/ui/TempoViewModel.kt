@@ -244,6 +244,8 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     val smartStats: StateFlow<SmartStatsSnapshot> = intelligenceStore.smartStats
 
     val scannerStatusText: StateFlow<String> = intelligenceStore.scannerStatusText
+    val waveformPrefetchProgress: StateFlow<com.example.intelligence.WaveformPrefetchProgress> =
+        intelligenceStore.waveformPrefetchProgress
 
     private val _audioContextHint = MutableStateFlow(
         AudioContextHint("Speaker", false, false, null, null)
@@ -690,6 +692,7 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                                 _currentLyrics.value = cachedLyrics
                                 _currentCoverBytes.value = cachedCover
                                 _currentWaveformPeaks.value = cachedPeaks
+                                PlaybackEngineBridge.onTrackArtworkBytesUpdated?.invoke(track.uri, cachedCover)
                             }
                             if (cachedPeaks == null && preferences.value.seekBarStyle == SeekBarStyle.WAVEFORM) {
                                 intelligenceStore.ensureWaveformForUri(track.uri)
@@ -702,6 +705,17 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                     _currentCoverBytes.value = null
                     _currentWaveformPeaks.value = null
                     _audioContextHint.value = AudioContextIntelligence.inspectAudioContext(context, null)
+                }
+            }
+        }
+
+        // Stream partial waveform snapshots immediately as they decode (~15 updates per song)
+        viewModelScope.launch {
+            PlaybackEngineBridge.partialWaveform.collect { (partialUri, peaks, _) ->
+                if (partialUri.isBlank() || peaks == null) return@collect
+                val currentUri = playback.value.currentTrack?.uri ?: return@collect
+                if (partialUri == currentUri) {
+                    _currentWaveformPeaks.value = peaks
                 }
             }
         }
@@ -759,6 +773,9 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                     // Defer full library intelligence scan past initial paint
                     delay(1500L)
                     intelligenceStore.scheduleLibraryScan(library)
+                    if (preferences.value.waveformPrefetchEnabled) {
+                        com.example.intelligence.WaveformPrefetchWorker.enqueue(getApplication())
+                    }
                     // Covers are loaded on demand through Coil (TempoCoverFetcher)
                 }
         }
@@ -984,6 +1001,7 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     if (playback.value.currentTrack?.uri == track.uri) {
                         _currentCoverBytes.value = res.jpegBytes
+                        PlaybackEngineBridge.onTrackArtworkBytesUpdated?.invoke(track.uri, res.jpegBytes)
                     }
                     emitToast("Cover art updated from ${res.sourceLabel}.")
                 }
@@ -1017,6 +1035,7 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (playback.value.currentTrack?.uri == track.uri) {
                 _currentCoverBytes.value = null
+                PlaybackEngineBridge.onTrackArtworkBytesUpdated?.invoke(track.uri, null)
             }
             emitToast("Cover marked as wrong. Tap Look again to search for another.")
         }
@@ -1034,6 +1053,7 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
             ArtworkColorExtractor.evict("tempo_cover_${track.id}_r${nextRev - 1}")
             ArtworkColorExtractor.evict("tempo_cover_${track.id}_r$nextRev")
             _currentCoverBytes.value = null
+            PlaybackEngineBridge.onTrackArtworkBytesUpdated?.invoke(track.uri, null)
             emitToast("Fetched cover removed.")
         }
     }
@@ -1854,6 +1874,23 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                         intelligenceStore.ensureWaveformForUri(uri)
                     }
                 }
+            }
+        }
+    }
+
+    fun setWaveformPrefetchEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.preferencesRepository.setWaveformPrefetchEnabled(enabled)
+            if (enabled) {
+                com.example.intelligence.WaveformPrefetchWorker.enqueue(getApplication(), replace = true)
+            } else {
+                com.example.intelligence.WaveformPrefetchWorker.cancel(getApplication())
+                intelligenceStore.updateWaveformPrefetchProgress(
+                    intelligenceStore.waveformPrefetchProgress.value.copy(
+                        isRunning = false,
+                        pauseReason = "Off"
+                    )
+                )
             }
         }
     }

@@ -138,8 +138,10 @@ import com.example.ui.components.TempoAppBackdrop
 import com.example.ui.components.TempoArtwork
 import com.example.ui.motion.CoverBounds
 import com.example.ui.motion.LocalMotionConfig
+import com.example.ui.motion.adjustedFlyingCornerRadiusPx
 import com.example.ui.motion.dragDeltaToExpandProgress
 import com.example.ui.motion.lerpCoverBounds
+import com.example.ui.motion.miniPlayerContentAlpha
 import com.example.ui.motion.resolveExpandRelease
 import com.example.ui.motion.shouldShowFlyingCover
 import com.example.ui.screens.AddToPlaylistSheet
@@ -254,6 +256,7 @@ private fun TempoApp(
     val isLyricsLoading by viewModel.isLyricsLoading.collectAsStateWithLifecycle()
     val currentCoverBytes by viewModel.currentCoverBytes.collectAsStateWithLifecycle()
     val currentWaveformPeaks by viewModel.currentWaveformPeaks.collectAsStateWithLifecycle()
+    val waveformPrefetchProgress by viewModel.waveformPrefetchProgress.collectAsStateWithLifecycle()
     val artworkRevisions by viewModel.artworkRevisions.collectAsStateWithLifecycle()
     val pendingDeleteVideoConsent by viewModel.pendingDeleteVideoConsent.collectAsStateWithLifecycle()
     val isCoverFetching by viewModel.isCoverFetching.collectAsStateWithLifecycle()
@@ -673,15 +676,15 @@ private fun TempoApp(
             }
             if (motion.systemReduced) {
                 expandAnim.snapTo(target)
-            } else if (motion.performanceModeEnabled || !motion.enableSpringPhysics) {
-                expandAnim.animateTo(
-                    targetValue = target,
-                    animationSpec = tween(durationMillis = motion.tabTransitionDurationMs.coerceAtLeast(80), easing = FastOutSlowInEasing)
-                )
             } else {
+                val durationMs = if (motion.performanceModeEnabled || !motion.enableSpringPhysics) {
+                    motion.tabTransitionDurationMs.coerceIn(120, 240)
+                } else {
+                    300
+                }
                 expandAnim.animateTo(
                     targetValue = target,
-                    animationSpec = spring(dampingRatio = 0.88f, stiffness = 460f)
+                    animationSpec = tween(durationMillis = durationMs, easing = FastOutSlowInEasing)
                 )
             }
         }
@@ -719,7 +722,7 @@ private fun TempoApp(
             val showVideoMini = activeVideo != null && !videoExpanded && !inPipMode
             val showMiniBar = showMusicMini || showVideoMini
             val listBottomPadding = when {
-                useRail && showMiniBar -> 96.dp
+                useRail && showMiniBar -> 84.dp
                 useRail -> 24.dp
                 showMiniBar -> 174.dp
                 else -> 100.dp
@@ -936,6 +939,8 @@ private fun TempoApp(
                                     onSetHaptics = viewModel::setHaptics,
                                     onSetCrossfadeSeconds = viewModel::setCrossfadeSeconds,
                                     onSetSeekBarStyle = viewModel::setSeekBarStyle,
+                                    waveformPrefetchProgress = waveformPrefetchProgress,
+                                    onSetWaveformPrefetchEnabled = viewModel::setWaveformPrefetchEnabled,
                                     onSetPeakLimiter = viewModel::setPeakLimiter,
                                     onSetResumeLastPosition = viewModel::setResumeLastPosition,
                                     onSetAudioModStayOn = viewModel::setAudioModStayOn,
@@ -1001,10 +1006,6 @@ private fun TempoApp(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
-                                .then(
-                                    if (useRail) Modifier.windowInsetsPadding(WindowInsets.navigationBars)
-                                    else Modifier
-                                )
                         ) {
                             AnimatedVisibility(
                                 visible = showVideoMini,
@@ -1020,7 +1021,8 @@ private fun TempoApp(
                                         onExpand = viewModel::expandVideoPlayer,
                                         onTogglePlayPause = viewModel::toggleVideoPlayPause,
                                         onClose = viewModel::closeVideoPlayer,
-                                        joinedToBottomBar = !useRail
+                                        joinedToBottomBar = !useRail,
+                                        isLandscapeDocked = useRail
                                     )
                                 }
                             }
@@ -1039,6 +1041,7 @@ private fun TempoApp(
                                         coverArtBytes = currentCoverBytes,
                                         artworkRevision = currentArtworkRevision,
                                         hideCoverArt = showFlyingCover,
+                                        contentAlpha = miniPlayerContentAlpha(expandProgress),
                                         onCoverBoundsChanged = { bounds ->
                                             if (expandProgress <= 0.02f || miniCoverBounds == null) {
                                                 miniCoverBounds = bounds
@@ -1049,7 +1052,8 @@ private fun TempoApp(
                                         onSkipNext = viewModel::skipNext,
                                         onSkipPrevious = viewModel::skipPrevious,
                                         onToggleFavorite = { viewModel.toggleFavorite(track) },
-                                        joinedToBottomBar = !useRail
+                                        joinedToBottomBar = !useRail,
+                                        isLandscapeDocked = useRail
                                     )
                                 }
                             }
@@ -1182,16 +1186,15 @@ private fun TempoApp(
                                     val target = if (shouldStayExpanded) 1f else 0f
                                     if (motion.systemReduced) {
                                         expandAnim.snapTo(target)
-                                    } else if (motion.performanceModeEnabled || !motion.enableSpringPhysics) {
-                                        expandAnim.animateTo(
-                                            targetValue = target,
-                                            animationSpec = tween(durationMillis = motion.tabTransitionDurationMs.coerceAtLeast(80), easing = FastOutSlowInEasing)
-                                        )
                                     } else {
+                                        val durationMs = if (motion.performanceModeEnabled || !motion.enableSpringPhysics) {
+                                            motion.tabTransitionDurationMs.coerceIn(120, 240)
+                                        } else {
+                                            300
+                                        }
                                         expandAnim.animateTo(
                                             targetValue = target,
-                                            initialVelocity = if (dragTravelPx > 1f) -velocityY / dragTravelPx else 0f,
-                                            animationSpec = spring(dampingRatio = 0.88f, stiffness = 460f)
+                                            animationSpec = tween(durationMillis = durationMs, easing = FastOutSlowInEasing)
                                         )
                                     }
                                 }
@@ -1205,6 +1208,15 @@ private fun TempoApp(
                             val scale = (currentBounds.width / baseSizePx).coerceAtLeast(0.05f)
                             val tx = currentBounds.left - rootOffsetInWindow.x
                             val ty = currentBounds.top - rootOffsetInWindow.y
+                            val miniRadiusPx = with(density) { 10.dp.toPx() }
+                            val morphedCornerPx = adjustedFlyingCornerRadiusPx(
+                                miniRadiusPx = miniRadiusPx,
+                                fullWidthPx = baseSizePx,
+                                progress = expandProgress,
+                                scale = scale
+                            )
+                            val morphedCornerDp = with(density) { morphedCornerPx.toDp() }
+                            val morphedShape = RoundedCornerShape(morphedCornerDp)
                             val effectiveArtUri = if (skippedEmbeddedHashes.contains(viewModel.hashForTrack(track))) {
                                 null
                             } else {
@@ -1213,7 +1225,7 @@ private fun TempoApp(
                             TempoArtwork(
                                 artUri = effectiveArtUri,
                                 contentDescription = "",
-                                cornerRadius = 999.dp,
+                                cornerRadius = morphedCornerDp,
                                 artBytes = currentCoverBytes,
                                 revision = currentArtworkRevision,
                                 modifier = Modifier
@@ -1226,8 +1238,8 @@ private fun TempoApp(
                                         scaleY = scale
                                     }
                                     .shadow(
-                                        elevation = (8f + 16f * expandProgress).dp,
-                                        shape = CircleShape
+                                        elevation = (6f + 14f * expandProgress).dp,
+                                        shape = morphedShape
                                     )
                             )
                         }
@@ -1795,30 +1807,36 @@ private fun TempoNavigationRail(
     onSelectTab: (MainTab) -> Unit
 ) {
     val palette = LocalTempoPalette.current
-    NavigationRail(
-        containerColor = if (palette.isLiquidGlass) palette.glassBar else palette.surface,
-        contentColor = palette.inkPrimary,
-        modifier = Modifier
-            .fillMaxHeight()
-            .statusBarsPadding()
-            .windowInsetsPadding(WindowInsets.navigationBars)
+    val railBg = if (palette.isLiquidGlass) palette.glassBar else palette.surface
+    Surface(
+        color = railBg,
+        modifier = Modifier.fillMaxHeight()
     ) {
-        Spacer(Modifier.height(16.dp))
-        MainTab.entries.forEach { tab ->
-            val selected = tab == selectedTab
-            NavigationRailItem(
-                selected = selected,
-                onClick = { onSelectTab(tab) },
-                icon = { Icon(painterResource(tab.iconRes(selected)), contentDescription = tab.label) },
-                label = { Text(tab.label, style = MaterialTheme.typography.labelSmall) },
-                colors = NavigationRailItemDefaults.colors(
-                    selectedIconColor = palette.primary,
-                    selectedTextColor = palette.primary,
-                    indicatorColor = palette.primaryContainer,
-                    unselectedIconColor = palette.inkMuted,
-                    unselectedTextColor = palette.inkMuted
+        NavigationRail(
+            containerColor = ComposeColor.Transparent,
+            contentColor = palette.inkPrimary,
+            modifier = Modifier
+                .fillMaxHeight()
+                .statusBarsPadding()
+                .windowInsetsPadding(WindowInsets.navigationBars)
+        ) {
+            Spacer(Modifier.height(16.dp))
+            MainTab.entries.forEach { tab ->
+                val selected = tab == selectedTab
+                NavigationRailItem(
+                    selected = selected,
+                    onClick = { onSelectTab(tab) },
+                    icon = { Icon(painterResource(tab.iconRes(selected)), contentDescription = tab.label) },
+                    label = { Text(tab.label, style = MaterialTheme.typography.labelSmall) },
+                    colors = NavigationRailItemDefaults.colors(
+                        selectedIconColor = palette.primary,
+                        selectedTextColor = palette.primary,
+                        indicatorColor = palette.primaryContainer,
+                        unselectedIconColor = palette.inkMuted,
+                        unselectedTextColor = palette.inkMuted
+                    )
                 )
-            )
+            }
         }
     }
 }

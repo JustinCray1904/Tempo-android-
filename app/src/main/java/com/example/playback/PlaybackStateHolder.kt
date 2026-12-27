@@ -351,6 +351,16 @@ object PlaybackEngineBridge {
         _analysisCompleted.value = uri to (_analysisCompleted.value.second + 1)
     }
 
+    private val _partialWaveform = MutableStateFlow<Triple<String, FloatArray?, Int>>(Triple("", null, 0))
+    val partialWaveform: StateFlow<Triple<String, FloatArray?, Int>> = _partialWaveform.asStateFlow()
+
+    fun notifyPartialWaveform(uri: String, peaks: FloatArray) {
+        _partialWaveform.value = Triple(uri, peaks, _partialWaveform.value.third + 1)
+    }
+
+    @Volatile
+    var onTrackArtworkBytesUpdated: ((trackUri: String, bytes: ByteArray?) -> Unit)? = null
+
     @Volatile
     var onTrackListenOutcome: ((trackUri: String, listenedMs: Long, durationMs: Long, isManualSkip: Boolean) -> Unit)? = null
 

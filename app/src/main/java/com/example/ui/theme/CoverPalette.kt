@@ -273,6 +273,58 @@ object CoverPalette {
             0.0722 * channel(color.blue.toDouble())
     }
 
+    /** Composites a potentially translucent foreground color over an opaque background color. */
+    fun compositeOver(fg: Color, bg: Color): Color {
+        val a = fg.alpha.coerceIn(0f, 1f)
+        val inv = 1f - a
+        return Color(
+            red = (fg.red * a + bg.red * inv).coerceIn(0f, 1f),
+            green = (fg.green * a + bg.green * inv).coerceIn(0f, 1f),
+            blue = (fg.blue * a + bg.blue * inv).coerceIn(0f, 1f),
+            alpha = 1f
+        )
+    }
+
+    /** WCAG 2.1 contrast ratio between two colors (1.0 .. 21.0). */
+    fun contrastRatio(fg: Color, bg: Color): Double {
+        val opaqueBg = if (bg.alpha < 1f) compositeOver(bg, Color.Black) else bg
+        val opaqueFg = if (fg.alpha < 1f) compositeOver(fg, opaqueBg) else fg
+        val l1 = relativeLuminance(opaqueFg)
+        val l2 = relativeLuminance(opaqueBg)
+        val hi = max(l1, l2)
+        val lo = min(l1, l2)
+        return (hi + 0.05) / (lo + 0.05)
+    }
+
+    /**
+     * Adjusts [preferred] toward white or dark ink until it achieves at least [minRatio]
+     * WCAG contrast against [background] (4.5 for text, 3.0 for icons/large controls).
+     */
+    fun ensureContrast(
+        preferred: Color,
+        background: Color,
+        minRatio: Double = 4.5
+    ): Color {
+        val opaqueBg = if (background.alpha < 1f) compositeOver(background, Color.Black) else background
+        val base = if (preferred.alpha < 1f) compositeOver(preferred, opaqueBg) else preferred
+        if (contrastRatio(base, opaqueBg) >= minRatio) return base
+
+        val darkInk = Color(0x10, 0x12, 0x18)
+        val whiteInk = Color.White
+        val target = when {
+            contrastRatio(whiteInk, opaqueBg) >= contrastRatio(darkInk, opaqueBg) &&
+                contrastRatio(whiteInk, opaqueBg) >= minRatio -> whiteInk
+            contrastRatio(darkInk, opaqueBg) >= minRatio -> darkInk
+            contrastRatio(Color.Black, opaqueBg) >= contrastRatio(whiteInk, opaqueBg) -> Color.Black
+            else -> whiteInk
+        }
+        for (step in 1..20) {
+            val candidate = mix(base, target, step / 20.0)
+            if (contrastRatio(candidate, opaqueBg) >= minRatio) return candidate
+        }
+        return target
+    }
+
     /** Euclidean RGB distance (0..441.67). */
     fun distance(a: Color, b: Color): Double {
         val dr = (a.red - b.red) * 255.0

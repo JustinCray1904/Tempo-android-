@@ -429,6 +429,18 @@ class TempoPlaybackService : MediaSessionService() {
                 activeProcessor.setNormalizationGain(trackGainMultiplier(queueCoordinator.currentTrack), snap = false)
             }
         }
+        PlaybackEngineBridge.onTrackArtworkBytesUpdated = { uri, bytes ->
+            if (bytes != null && bytes.isNotEmpty()) {
+                fetchedArtworkBytesByUri[uri] = bytes
+            } else {
+                fetchedArtworkBytesByUri.remove(uri)
+            }
+            if (currentVideo == null && queueCoordinator.currentTrack?.uri == uri) {
+                serviceScope.launch(Dispatchers.Main.immediate) {
+                    sessionPlayer.notifyMetadataChanged()
+                }
+            }
+        }
     }
 
     private fun observeIntelligencePreferences() {
@@ -1815,12 +1827,20 @@ class TempoPlaybackService : MediaSessionService() {
         private fun mergeAvailableCommands(base: Player.Commands): Player.Commands {
             return base.buildUpon()
                 .add(Player.COMMAND_PLAY_PAUSE)
+                .add(Player.COMMAND_GET_CURRENT_MEDIA_ITEM)
+                .add(Player.COMMAND_GET_METADATA)
+                .add(Player.COMMAND_GET_TIMELINE)
                 .add(Player.COMMAND_SEEK_TO_NEXT)
                 .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
                 .add(Player.COMMAND_SEEK_TO_PREVIOUS)
                 .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
                 .add(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
                 .build()
+        }
+
+        fun notifyMetadataChanged() {
+            val enriched = getMediaMetadata()
+            listeners.forEach { it.onMediaMetadataChanged(enriched) }
         }
 
         fun createDeckForwardListener(isDeckA: Boolean): Player.Listener = object : Player.Listener {
@@ -1833,7 +1853,10 @@ class TempoPlaybackService : MediaSessionService() {
             }
 
             override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
-                if (isDeckA == activeDeckIsA) listeners.forEach { it.onMediaMetadataChanged(mediaMetadata) }
+                if (isDeckA == activeDeckIsA) {
+                    val enriched = enrichMediaMetadata(mediaMetadata, queueCoordinator.currentTrack)
+                    listeners.forEach { it.onMediaMetadataChanged(enriched) }
+                }
             }
 
             override fun onPlaylistMetadataChanged(mediaMetadata: MediaMetadata) {
@@ -1912,7 +1935,7 @@ class TempoPlaybackService : MediaSessionService() {
             val d = deck
             val timeline = d.currentTimeline
             val item = d.currentMediaItem
-            val meta = d.mediaMetadata
+            val meta = enrichMediaMetadata(d.mediaMetadata, queueCoordinator.currentTrack)
             val state = d.playbackState
             val pwr = d.playWhenReady
             val playing = d.isPlaying
@@ -1969,7 +1992,12 @@ class TempoPlaybackService : MediaSessionService() {
         override fun getCurrentMediaItem(): MediaItem? = deck.currentMediaItem
         override fun getMediaItemCount(): Int = deck.mediaItemCount
         override fun getMediaItemAt(index: Int): MediaItem = deck.getMediaItemAt(index)
-        override fun getDuration(): Long = deck.duration
+        override fun getDuration(): Long {
+            val d = deck.duration
+            if (d > 0L && d != androidx.media3.common.C.TIME_UNSET) return d
+            val fallback = queueCoordinator.currentTrack?.durationMs ?: currentVideo?.durationMs ?: 0L
+            return if (fallback > 0L) fallback else d
+        }
         override fun getCurrentPosition(): Long = deck.currentPosition
         override fun getBufferedPosition(): Long = deck.bufferedPosition
         override fun getBufferedPercentage(): Int = deck.bufferedPercentage
@@ -1977,18 +2005,26 @@ class TempoPlaybackService : MediaSessionService() {
         override fun isCurrentMediaItemDynamic(): Boolean = deck.isCurrentMediaItemDynamic
         override fun isCurrentMediaItemLive(): Boolean = deck.isCurrentMediaItemLive
         override fun getCurrentLiveOffset(): Long = deck.currentLiveOffset
-        override fun isCurrentMediaItemSeekable(): Boolean = deck.isCurrentMediaItemSeekable
+        override fun isCurrentMediaItemSeekable(): Boolean =
+            deck.isCurrentMediaItemSeekable ||
+                (queueCoordinator.currentTrack?.durationMs ?: currentVideo?.durationMs ?: 0L) > 0L
         override fun isPlayingAd(): Boolean = deck.isPlayingAd
         override fun getCurrentAdGroupIndex(): Int = deck.currentAdGroupIndex
         override fun getCurrentAdIndexInAdGroup(): Int = deck.currentAdIndexInAdGroup
-        override fun getContentDuration(): Long = deck.contentDuration
+        override fun getContentDuration(): Long {
+            val d = deck.contentDuration
+            if (d > 0L && d != androidx.media3.common.C.TIME_UNSET) return d
+            val fallback = queueCoordinator.currentTrack?.durationMs ?: currentVideo?.durationMs ?: 0L
+            return if (fallback > 0L) fallback else d
+        }
         override fun getContentPosition(): Long = deck.contentPosition
         override fun getContentBufferedPosition(): Long = deck.contentBufferedPosition
         override fun getTrackSelectionParameters(): androidx.media3.common.TrackSelectionParameters = deck.trackSelectionParameters
         override fun setTrackSelectionParameters(parameters: androidx.media3.common.TrackSelectionParameters) {
             deck.trackSelectionParameters = parameters
         }
-        override fun getMediaMetadata(): MediaMetadata = deck.mediaMetadata
+        override fun getMediaMetadata(): MediaMetadata =
+            enrichMediaMetadata(deck.mediaMetadata, queueCoordinator.currentTrack)
         override fun getPlaylistMetadata(): MediaMetadata = deck.playlistMetadata
         override fun setPlaylistMetadata(mediaMetadata: MediaMetadata) {
             deck.playlistMetadata = mediaMetadata
@@ -2055,17 +2091,87 @@ class TempoPlaybackService : MediaSessionService() {
     internal val wrappedDeckPlayerForTesting: Player get() = activePlayer
     internal val standbyDeckPlayerForTesting: ExoPlayer get() = standbyPlayer
 
+    private val fetchedArtworkBytesByUri = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
+
+    private val defaultArtworkBytes: ByteArray by lazy {
+        val size = 512
+        val bmp = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bmp)
+        val bgPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            shader = android.graphics.LinearGradient(
+                0f, 0f, size.toFloat(), size.toFloat(),
+                android.graphics.Color.parseColor("#2A2D38"),
+                android.graphics.Color.parseColor("#181A22"),
+                android.graphics.Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRect(0f, 0f, size.toFloat(), size.toFloat(), bgPaint)
+        runCatching {
+            val d = androidx.core.content.ContextCompat.getDrawable(this, R.drawable.ic_ui_music_note)?.mutate()
+            if (d != null) {
+                d.setTint(android.graphics.Color.parseColor("#E8EAF2"))
+                val pad = (size * 0.24f).toInt()
+                d.setBounds(pad, pad, size - pad, size - pad)
+                d.draw(canvas)
+            }
+        }
+        java.io.ByteArrayOutputStream().use { out ->
+            bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 92, out)
+            bmp.recycle()
+            out.toByteArray()
+        }
+    }
+
+    private fun enrichMediaMetadata(base: MediaMetadata, track: Track?): MediaMetadata {
+        val builder = base.buildUpon()
+        if (track != null) {
+            if (base.title.isNullOrBlank()) builder.setTitle(track.title)
+            if (base.artist.isNullOrBlank()) builder.setArtist(track.artist)
+            if (base.albumTitle.isNullOrBlank()) builder.setAlbumTitle(track.album)
+            val durMs = track.durationMs
+            if (durMs > 0L && (base.durationMs == null || base.durationMs == androidx.media3.common.C.TIME_UNSET || base.durationMs!! <= 0L)) {
+                builder.setDurationMs(durMs)
+            }
+            val fetched = fetchedArtworkBytesByUri[track.uri]
+            when {
+                fetched != null && fetched.isNotEmpty() -> {
+                    builder.setArtworkData(fetched, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                    builder.setArtworkUri(null)
+                }
+                base.artworkData == null && base.artworkUri == null && track.albumArtUri.isNullOrBlank() -> {
+                    builder.setArtworkData(defaultArtworkBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                }
+                base.artworkData == null && base.artworkUri == null && !track.albumArtUri.isNullOrBlank() -> {
+                    builder.setArtworkUri(Uri.parse(track.albumArtUri))
+                }
+            }
+        } else if (base.artworkData == null && base.artworkUri == null) {
+            builder.setArtworkData(defaultArtworkBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+        }
+        return builder.build()
+    }
+
     private fun Track.toMediaItem(): MediaItem {
-        val meta = MediaMetadata.Builder()
+        val fetched = fetchedArtworkBytesByUri[uri]
+        val metaBuilder = MediaMetadata.Builder()
             .setTitle(title)
             .setArtist(artist)
             .setAlbumTitle(album)
-            .setArtworkUri(albumArtUri?.let(Uri::parse))
-            .build()
+        if (durationMs > 0L) {
+            metaBuilder.setDurationMs(durationMs)
+        }
+        when {
+            fetched != null && fetched.isNotEmpty() ->
+                metaBuilder.setArtworkData(fetched, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+            !albumArtUri.isNullOrBlank() ->
+                metaBuilder.setArtworkUri(Uri.parse(albumArtUri))
+            else ->
+                metaBuilder.setArtworkData(defaultArtworkBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+        }
         return MediaItem.Builder()
             .setMediaId(id)
             .setUri(Uri.parse(uri))
-            .setMediaMetadata(meta)
+            .setMediaMetadata(metaBuilder.build())
             .build()
     }
 

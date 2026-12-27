@@ -71,6 +71,7 @@ import com.example.ui.icons.asPainter
 import com.example.ui.motion.LocalMotionConfig
 import com.example.ui.motion.tempoPressScale
 import com.example.ui.theme.LocalTempoPalette
+import com.example.intelligence.WaveformPrefetchProgress
 import kotlin.math.roundToInt
 
 /**
@@ -101,6 +102,8 @@ fun SettingsScreen(
     onSetHaptics: (Boolean) -> Unit,
     onSetCrossfadeSeconds: (Int) -> Unit,
     onSetSeekBarStyle: (SeekBarStyle) -> Unit = {},
+    waveformPrefetchProgress: WaveformPrefetchProgress = WaveformPrefetchProgress(),
+    onSetWaveformPrefetchEnabled: (Boolean) -> Unit = {},
     onSetPeakLimiter: (Boolean) -> Unit,
     onSetResumeLastPosition: (Boolean) -> Unit,
     onSetAudioModStayOn: (Boolean) -> Unit,
@@ -552,6 +555,27 @@ fun SettingsScreen(
                             testTagPrefix = "seek_bar_style"
                         )
                     }
+                    SettingsDivider()
+                    val wfStatus = when {
+                        !prefs.waveformPrefetchEnabled -> "Off"
+                        waveformPrefetchProgress.pauseReason != null ->
+                            "${waveformPrefetchProgress.pauseReason} (${waveformPrefetchProgress.cachedCount}/${waveformPrefetchProgress.totalCount})"
+                        waveformPrefetchProgress.totalCount == 0 -> "Waiting for music"
+                        waveformPrefetchProgress.cachedCount >= waveformPrefetchProgress.totalCount ->
+                            "All cached (${waveformPrefetchProgress.cachedCount}/${waveformPrefetchProgress.totalCount})"
+                        waveformPrefetchProgress.isRunning ->
+                            "Caching ${waveformPrefetchProgress.cachedCount}/${waveformPrefetchProgress.totalCount}…"
+                        else -> "Cached ${waveformPrefetchProgress.cachedCount}/${waveformPrefetchProgress.totalCount}"
+                    }
+                    SettingsToggleRow(
+                        icon = TempoIconRef.Res(R.drawable.ic_ui_graphic_eq),
+                        iconTint = palette.primary,
+                        title = "Pre-cache waveforms",
+                        subtitle = wfStatus,
+                        checked = prefs.waveformPrefetchEnabled,
+                        onCheckedChange = onSetWaveformPrefetchEnabled,
+                        testTag = "settings_waveform_prefetch_switch"
+                    )
                 }
             }
 

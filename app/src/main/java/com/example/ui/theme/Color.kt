@@ -203,11 +203,11 @@ val LiquidGlassTempoPalette = TempoPalette(
     background = Color(0xFF605EA0),
     surface = Color(0x36FFFFFF),
     surfaceRaised = Color(0xEC16171C),
-    sheetSurface = Color(0xF214151A),
+    sheetSurface = Color(0xFF14151C),
     surfaceHigh = Color(0x4DFFFFFF),
     border = Color(0x88FFFFFF),
     borderSubtle = Color(0x38FFFFFF),
-    glassBar = Color(0xEB15161B),
+    glassBar = Color(0xFF20222E),
     primary = Color(0xFFFFFFFF),
     primaryHighlight = Color(0xFFF3E8FF),
     primaryContainer = Color(0x47FFFFFF),
@@ -217,12 +217,12 @@ val LiquidGlassTempoPalette = TempoPalette(
     onSecondary = Color(0xFF1F2B47),
     inkPrimary = Color(0xFFFFFFFF),
     inkSecondary = Color(0xFFEBEBF5),
-    inkMuted = Color(0xFFC8CAD6),
+    inkMuted = Color(0xFFCBCEDB),
     error = Color(0xFFFFB4B4),
     errorContainer = Color(0x40F87171),
     isLight = false,
     isLiquidGlass = true,
-    darkSurface = Color(0xE614151C),
+    darkSurface = Color(0xFF101118),
     onDarkSurface = Color(0xFFFFFFFF)
 )
 
@@ -322,23 +322,23 @@ fun paletteFor(
                 val artPri = artworkPalette?.primary ?: darkPrimary
                 val artSec = artworkPalette?.secondary ?: darkHighlight
                 val raisedBase = lerp(baseDark, Color(0xFF20222A), 0.25f)
-                val barBase = lerp(Color(0xFF101116), artBot, 0.14f)
+                val barBase = lerp(Color(0xFF1F212D), artBot, 0.14f)
                 LiquidGlassTempoPalette.copy(
                     accent = accent,
                     background = artTop,
-                    surface = Color(0x28FFFFFF),
-                    surfaceRaised = raisedBase.copy(alpha = 0.92f),
-                    sheetSurface = Color(0xF214151A),
-                    surfaceHigh = Color(0x3DFFFFFF),
-                    glassBar = barBase.copy(alpha = 0.91f),
+                    surface = Color(0x2EFFFFFF),
+                    surfaceRaised = raisedBase.copy(alpha = 0.98f),
+                    sheetSurface = Color(0xFF14151C),
+                    surfaceHigh = Color(0x42FFFFFF),
+                    glassBar = barBase.copy(alpha = 1f),
                     primary = artPri,
                     primaryHighlight = artSec,
                     primaryContainer = artPri.copy(alpha = 0.28f),
                     onPrimary = contrastingInk(artPri),
                     inkSecondary = Color(0xFFF0F1F5),
-                    inkMuted = Color(0xFFC2C6D2),
+                    inkMuted = Color(0xFFCBD0DC),
                     usePureNeutralGlass = true,
-                    darkSurface = lerp(Color(0xFF12131A), artBot, 0.16f).copy(alpha = 0.92f),
+                    darkSurface = lerp(Color(0xFF101118), artBot, 0.16f).copy(alpha = 1f),
                     onDarkSurface = Color.White
                 )
             } else {
