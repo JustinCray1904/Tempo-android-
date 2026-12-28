@@ -665,12 +665,6 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                 val track = snap.currentTrack
                 if (track != null) {
                     if (track.uri != lastTrackedUri) {
-                        val mood = TrackMetadataIntelligence.classifyMood(track)
-                        val newHint = AudioContextIntelligence.inspectAudioContext(context, mood)
-                        if (newHint.suggestedPresetId != _audioContextHint.value.suggestedPresetId) {
-                            _dismissedContextPresetId.value = null
-                        }
-                        _audioContextHint.value = newHint
                         if (recentArtistsPlayed.lastOrNull() != track.artist) {
                             recentArtistsPlayed.addLast(track.artist)
                             while (recentArtistsPlayed.size > 6) recentArtistsPlayed.removeFirst()
@@ -678,8 +672,16 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                         lastTrackedUri = track.uri
                         _currentWaveformPeaks.value = null
                         val trackHash = hashForTrack(track)
-                        // Strictly local/encrypted cache only on track change (zero automatic network fetches)
+                        // Strictly local/encrypted cache + off-main mood/context work on track change
                         viewModelScope.launch(Dispatchers.IO) {
+                            val mood = TrackMetadataIntelligence.classifyMood(track)
+                            val newHint = AudioContextIntelligence.inspectAudioContext(context, mood)
+                            if (playback.value.currentTrack?.uri == track.uri) {
+                                if (newHint.suggestedPresetId != _audioContextHint.value.suggestedPresetId) {
+                                    _dismissedContextPresetId.value = null
+                                }
+                                _audioContextHint.value = newHint
+                            }
                             val cachedLyrics = lyricsRepository.getLyrics(
                                 track = track,
                                 contentHash = trackHash,
@@ -704,7 +706,9 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                     _currentLyrics.value = null
                     _currentCoverBytes.value = null
                     _currentWaveformPeaks.value = null
-                    _audioContextHint.value = AudioContextIntelligence.inspectAudioContext(context, null)
+                    viewModelScope.launch(Dispatchers.IO) {
+                        _audioContextHint.value = AudioContextIntelligence.inspectAudioContext(context, null)
+                    }
                 }
             }
         }

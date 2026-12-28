@@ -87,6 +87,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -112,6 +113,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -138,12 +140,8 @@ import com.example.ui.components.TempoAppBackdrop
 import com.example.ui.components.TempoArtwork
 import com.example.ui.motion.CoverBounds
 import com.example.ui.motion.LocalMotionConfig
-import com.example.ui.motion.adjustedFlyingCornerRadiusPx
 import com.example.ui.motion.dragDeltaToExpandProgress
-import com.example.ui.motion.lerpCoverBounds
-import com.example.ui.motion.miniPlayerContentAlpha
 import com.example.ui.motion.resolveExpandRelease
-import com.example.ui.motion.shouldShowFlyingCover
 import com.example.ui.screens.AddToPlaylistSheet
 import com.example.ui.screens.AudioModSheet
 import com.example.ui.screens.MiniPlayerBar
@@ -160,8 +158,12 @@ import com.example.ui.screens.VideoPlayerScreen
 import com.example.ui.screens.VideosScreen
 import com.example.ui.theme.ArtworkColorExtractor
 import com.example.ui.theme.ArtworkPalette
+import com.example.ui.theme.CoverPalette
 import com.example.ui.theme.LocalTempoPalette
 import com.example.ui.theme.TempoTheme
+import com.example.ui.theme.ThemeRevealOverlay
+import com.example.ui.theme.ThemeRevealState
+import com.example.ui.theme.captureThemeSnapshot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -549,14 +551,13 @@ private fun TempoApp(
         prefs.themeMode == TempoThemeMode.CLEAN_LIGHT ||
         (prefs.themeMode == TempoThemeMode.SYSTEM && !systemDark)
 
-    val themeReveal = remember { Animatable(1f) }
-    var previousThemeMode by remember { mutableStateOf(prefs.themeMode) }
-    LaunchedEffect(prefs.themeMode, effectiveIsLight) {
-        if (prefs.themeMode != previousThemeMode) {
-            previousThemeMode = prefs.themeMode
-            themeReveal.snapTo(0f)
-            themeReveal.animateTo(1f, tween(durationMillis = 480, easing = FastOutSlowInEasing))
-        }
+    val rootView = LocalView.current
+    val themeRevealAnim = remember { Animatable(1f) }
+    var themeRevealState by remember { mutableStateOf<ThemeRevealState?>(null) }
+    val appScope = rememberCoroutineScope()
+    var themeRevealJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+
+    LaunchedEffect(effectiveIsLight) {
         val activity = context as? ComponentActivity ?: return@LaunchedEffect
         if (effectiveIsLight) {
             activity.enableEdgeToEdge(
@@ -568,6 +569,41 @@ private fun TempoApp(
                 statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
                 navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
             )
+        }
+    }
+
+    val handleThemeSwitch: (TempoThemeMode, Offset?) -> Unit = { newMode, origin ->
+        if (newMode != prefs.themeMode) {
+            val useCrossfade = motionConfig.performanceModeEnabled
+            val shouldAnimate = !motionConfig.systemReduced && (useCrossfade || motionConfig.enableSpringPhysics)
+            if (!shouldAnimate) {
+                themeRevealJob?.cancel()
+                themeRevealState = null
+                viewModel.setThemeMode(newMode)
+            } else {
+                val snapshot = captureThemeSnapshot(rootView)
+                if (snapshot == null) {
+                    viewModel.setThemeMode(newMode)
+                } else {
+                    themeRevealJob?.cancel()
+                    val revealOrigin = origin ?: Offset(rootView.width * 0.5f, rootView.height * 0.35f)
+                    themeRevealState = ThemeRevealState(
+                        bitmap = snapshot,
+                        origin = revealOrigin,
+                        useCrossfade = useCrossfade
+                    )
+                    viewModel.setThemeMode(newMode)
+                    themeRevealJob = appScope.launch {
+                        themeRevealAnim.snapTo(0f)
+                        val dur = if (useCrossfade) 150 else 350
+                        themeRevealAnim.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(durationMillis = dur, easing = FastOutSlowInEasing)
+                        )
+                        themeRevealState = null
+                    }
+                }
+            }
         }
     }
 
@@ -660,9 +696,7 @@ private fun TempoApp(
 
         val expandAnim = remember { Animatable(if (nowPlayingExpanded) 1f else 0f) }
         var isDraggingNowPlaying by remember { mutableStateOf(false) }
-        var miniCoverBounds by remember { mutableStateOf<CoverBounds?>(null) }
-        var fullCoverBounds by remember { mutableStateOf<CoverBounds?>(null) }
-        var rootOffsetInWindow by remember { mutableStateOf(Offset.Zero) }
+        var miniPlayerBounds by remember { mutableStateOf<CoverBounds?>(null) }
         val coroutineScope = rememberCoroutineScope()
         val density = LocalDensity.current
 
@@ -670,17 +704,13 @@ private fun TempoApp(
         LaunchedEffect(nowPlayingExpanded, nowPlayingAvailable, motion.systemReduced, motion.performanceModeEnabled, motion.enableSpringPhysics) {
             if (isDraggingNowPlaying) return@LaunchedEffect
             val target = if (nowPlayingExpanded && nowPlayingAvailable) 1f else 0f
-            if (target == 1f && fullCoverBounds == null && motion.enableSpringPhysics) {
-                // Allow one layout pass so the resting cover position is measured before animating
-                withFrameNanos { }
-            }
             if (motion.systemReduced) {
                 expandAnim.snapTo(target)
             } else {
                 val durationMs = if (motion.performanceModeEnabled || !motion.enableSpringPhysics) {
                     motion.tabTransitionDurationMs.coerceIn(120, 240)
                 } else {
-                    300
+                    320
                 }
                 expandAnim.animateTo(
                     targetValue = target,
@@ -688,23 +718,19 @@ private fun TempoApp(
                 )
             }
         }
-        val expandProgress = expandAnim.value
-        val showFlyingCover = nowPlayingAvailable && shouldShowFlyingCover(
-            progress = expandProgress,
-            miniBounds = miniCoverBounds,
-            fullBounds = fullCoverBounds,
-            animationsEnabled = motion.enableSpringPhysics
-        )
-        val nowPlayingOverlayVisible = nowPlayingAvailable && (nowPlayingExpanded || expandProgress > 0.005f)
+        val isExpandedOrAnimating by remember {
+            derivedStateOf { expandAnim.value > 0.005f }
+        }
+        val isFullyExpanded by remember {
+            derivedStateOf { expandAnim.value >= 0.99f }
+        }
+        val nowPlayingOverlayVisible = nowPlayingAvailable && (nowPlayingExpanded || isExpandedOrAnimating)
         val videoOverlayVisible = activeVideo != null && (videoExpanded || inPipMode)
-        val isMainUiOccluded = (nowPlayingOverlayVisible && expandProgress >= 0.99f) || videoOverlayVisible
+        val isMainUiOccluded = (nowPlayingOverlayVisible && isFullyExpanded) || videoOverlayVisible
 
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .onGloballyPositioned { coords ->
-                    rootOffsetInWindow = coords.positionInRoot()
-                }
                 .then(drawerBlurModifier)
         ) {
             val dragTravelPx = remember(maxHeight, density) {
@@ -929,7 +955,8 @@ private fun TempoApp(
                                     visualizerStrength = prefs.visualizerStrength,
                                     savedAudioFolders = savedAudioFolders,
                                     savedVideoFolders = savedVideoFolders,
-                                    onSetThemeMode = viewModel::setThemeMode,
+                                    onSetThemeMode = { mode -> handleThemeSwitch(mode, null) },
+                                    onSetThemeModeWithOrigin = handleThemeSwitch,
                                     onSetAccentColor = viewModel::setAccentColor,
                                     onSetPerformanceMode = viewModel::setPerformanceMode,
                                     onSetAnimationIntensity = viewModel::setAnimationIntensity,
@@ -1040,11 +1067,10 @@ private fun TempoApp(
                                         audioModName = activeModLabel,
                                         coverArtBytes = currentCoverBytes,
                                         artworkRevision = currentArtworkRevision,
-                                        hideCoverArt = showFlyingCover,
-                                        contentAlpha = miniPlayerContentAlpha(expandProgress),
-                                        onCoverBoundsChanged = { bounds ->
-                                            if (expandProgress <= 0.02f || miniCoverBounds == null) {
-                                                miniCoverBounds = bounds
+                                        expandProgressProvider = { expandAnim.value },
+                                        onMiniBoundsChanged = { bounds ->
+                                            if (expandAnim.value <= 0.02f || miniPlayerBounds == null) {
+                                                miniPlayerBounds = bounds
                                             }
                                         },
                                         onExpand = { viewModel.setNowPlayingExpanded(true) },
@@ -1089,11 +1115,9 @@ private fun TempoApp(
             }
             }
 
-            // Full-Screen Now Playing Overlay (Music) with shared circular cover transition
+            // Full-Screen Now Playing Overlay (Music) with GPU container-expand transition
             if (nowPlayingOverlayVisible) {
                 playback.currentTrack?.let { track ->
-                    val effectiveMiniBounds = miniCoverBounds
-                    val effectiveFullBounds = fullCoverBounds
                     Box(modifier = Modifier.fillMaxSize()) {
                         NowPlayingScreen(
                             track = track,
@@ -1156,13 +1180,9 @@ private fun TempoApp(
                             onOpenEqualizer = { viewModel.setShowEqualizerSheet(true) },
                             onOpenQueue = { viewModel.setShowQueueSheet(true) },
                             onOpenSleepTimer = { viewModel.setShowSleepTimerSheet(true) },
-                            expandProgress = expandProgress,
-                            hideCoverArt = showFlyingCover,
-                            onCoverBoundsChanged = { bounds ->
-                                if (fullCoverBounds == null || (!isDraggingNowPlaying && expandProgress >= 0.99f)) {
-                                    fullCoverBounds = bounds
-                                }
-                            },
+                            expandProgressProvider = { expandAnim.value },
+                            miniCardBounds = miniPlayerBounds,
+                            sharedArtPalette = if (prefs.customBackgroundUri == null) globalArtPalette else null,
                             onDragProgressStart = {
                                 isDraggingNowPlaying = true
                             },
@@ -1190,7 +1210,7 @@ private fun TempoApp(
                                         val durationMs = if (motion.performanceModeEnabled || !motion.enableSpringPhysics) {
                                             motion.tabTransitionDurationMs.coerceIn(120, 240)
                                         } else {
-                                            300
+                                            320
                                         }
                                         expandAnim.animateTo(
                                             targetValue = target,
@@ -1200,49 +1220,6 @@ private fun TempoApp(
                                 }
                             }
                         )
-
-                        if (showFlyingCover && effectiveMiniBounds != null && effectiveFullBounds != null) {
-                            val currentBounds = lerpCoverBounds(effectiveMiniBounds, effectiveFullBounds, expandProgress)
-                            val baseSizePx = effectiveFullBounds.width.coerceAtLeast(1f)
-                            val baseSizeDp = with(density) { baseSizePx.toDp() }
-                            val scale = (currentBounds.width / baseSizePx).coerceAtLeast(0.05f)
-                            val tx = currentBounds.left - rootOffsetInWindow.x
-                            val ty = currentBounds.top - rootOffsetInWindow.y
-                            val miniRadiusPx = with(density) { 10.dp.toPx() }
-                            val morphedCornerPx = adjustedFlyingCornerRadiusPx(
-                                miniRadiusPx = miniRadiusPx,
-                                fullWidthPx = baseSizePx,
-                                progress = expandProgress,
-                                scale = scale
-                            )
-                            val morphedCornerDp = with(density) { morphedCornerPx.toDp() }
-                            val morphedShape = RoundedCornerShape(morphedCornerDp)
-                            val effectiveArtUri = if (skippedEmbeddedHashes.contains(viewModel.hashForTrack(track))) {
-                                null
-                            } else {
-                                track.albumArtUri
-                            }
-                            TempoArtwork(
-                                artUri = effectiveArtUri,
-                                contentDescription = "",
-                                cornerRadius = morphedCornerDp,
-                                artBytes = currentCoverBytes,
-                                revision = currentArtworkRevision,
-                                modifier = Modifier
-                                    .size(baseSizeDp)
-                                    .graphicsLayer {
-                                        transformOrigin = TransformOrigin(0f, 0f)
-                                        translationX = tx
-                                        translationY = ty
-                                        scaleX = scale
-                                        scaleY = scale
-                                    }
-                                    .shadow(
-                                        elevation = (6f + 14f * expandProgress).dp,
-                                        shape = morphedShape
-                                    )
-                            )
-                        }
                     }
                 }
             }
@@ -1531,27 +1508,12 @@ private fun TempoApp(
                 })
             }
 
-            // Smooth Sun/Moon circular glow wipe on theme switch
-            if (themeReveal.value < 0.999f && motion.enableSpringPhysics) {
-                val p = themeReveal.value
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val maxR = kotlin.math.hypot(size.width, size.height) * 1.1f
-                    val center = Offset(size.width * 0.85f, size.height * 0.08f)
-                    val ringAlpha = (1f - p) * 0.42f
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                palette.primary.copy(alpha = ringAlpha * 0.35f),
-                                palette.primary.copy(alpha = ringAlpha),
-                                ComposeColor.Transparent
-                            ),
-                            center = center,
-                            radius = (maxR * p).coerceAtLeast(1f)
-                        ),
-                        center = center,
-                        radius = (maxR * p).coerceAtLeast(1f)
-                    )
-                }
+            // True circular screenshot reveal from the tapped theme button (no glowing ring)
+            themeRevealState?.let { reveal ->
+                ThemeRevealOverlay(
+                    state = reveal,
+                    progressProvider = { themeRevealAnim.value }
+                )
             }
         }
     }
@@ -1760,11 +1722,25 @@ private fun TempoBottomNavigationBar(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val effectiveNavBg = if (palette.isLiquidGlass) {
+                    CoverPalette.compositeOver(navBg, palette.background)
+                } else {
+                    navBg
+                }
+                val activeTintBase = CoverPalette.ensureContrast(
+                    if (palette.isCleanLight) palette.inkPrimary else palette.primary,
+                    effectiveNavBg,
+                    4.5
+                )
+                val inactiveTintBase = CoverPalette.ensureContrast(
+                    if (palette.isLight) palette.inkSecondary else ComposeColor(0xFFA7AEC0),
+                    effectiveNavBg,
+                    4.5
+                )
                 MainTab.entries.forEach { tab ->
                     val selected = tab == selectedTab
-                    val activeTint = if (palette.isCleanLight) palette.inkPrimary else palette.primary
                     val tint by animateColorAsState(
-                        targetValue = if (selected) activeTint else palette.inkMuted,
+                        targetValue = if (selected) activeTintBase else inactiveTintBase,
                         label = "nav_tint_${tab.name}"
                     )
 
@@ -1821,6 +1797,16 @@ private fun TempoNavigationRail(
                 .windowInsetsPadding(WindowInsets.navigationBars)
         ) {
             Spacer(Modifier.height(16.dp))
+            val railActive = CoverPalette.ensureContrast(
+                if (palette.isCleanLight) palette.inkPrimary else palette.primary,
+                railBg,
+                4.5
+            )
+            val railInactive = CoverPalette.ensureContrast(
+                if (palette.isLight) palette.inkSecondary else ComposeColor(0xFFA7AEC0),
+                railBg,
+                4.5
+            )
             MainTab.entries.forEach { tab ->
                 val selected = tab == selectedTab
                 NavigationRailItem(
@@ -1829,11 +1815,11 @@ private fun TempoNavigationRail(
                     icon = { Icon(painterResource(tab.iconRes(selected)), contentDescription = tab.label) },
                     label = { Text(tab.label, style = MaterialTheme.typography.labelSmall) },
                     colors = NavigationRailItemDefaults.colors(
-                        selectedIconColor = palette.primary,
-                        selectedTextColor = palette.primary,
+                        selectedIconColor = railActive,
+                        selectedTextColor = railActive,
                         indicatorColor = palette.primaryContainer,
-                        unselectedIconColor = palette.inkMuted,
-                        unselectedTextColor = palette.inkMuted
+                        unselectedIconColor = railInactive,
+                        unselectedTextColor = railInactive
                     )
                 )
             }

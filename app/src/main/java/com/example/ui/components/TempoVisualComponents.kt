@@ -671,7 +671,7 @@ fun TempoRadialArtworkVisualizer(
                 val cx = size.width / 2f
                 val cy = size.height / 2f
                 val minSide = size.minDimension
-                val discRadius = minSide * 0.34f
+                val discRadius = minSide * 0.305f
                 val baseBarStart = discRadius + barGapPx
                 val maxBarLen = ((minSide / 2f) - baseBarStart - outerPadPx).coerceAtLeast(minBarLenPx + 6f)
                 val growSpan = (maxBarLen - minBarLenPx).coerceAtLeast(0f)
@@ -722,7 +722,7 @@ fun TempoRadialArtworkVisualizer(
 
         Canvas(
             modifier = Modifier
-                .fillMaxSize(0.84f)
+                .fillMaxSize(0.76f)
                 .graphicsLayer {
                     val s = if (vizEnabled) {
                         val tick = frameTick
@@ -750,7 +750,7 @@ fun TempoRadialArtworkVisualizer(
 
         Box(
             modifier = Modifier
-                .fillMaxSize(0.68f)
+                .fillMaxSize(0.61f)
                 .then(
                     if (onCoverBoundsChanged != null) {
                         Modifier.onGloballyPositioned { coords ->

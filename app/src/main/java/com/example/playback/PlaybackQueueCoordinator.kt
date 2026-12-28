@@ -26,6 +26,11 @@ class PlaybackQueueCoordinator(
 ) {
     private var originalQueue: MutableList<Track> = mutableListOf()
     private val _activeQueue: MutableList<Track> = mutableListOf()
+    private var _activeQueueSnapshot: List<Track> = emptyList()
+
+    private fun refreshActiveQueueSnapshot() {
+        _activeQueueSnapshot = if (_activeQueue.isEmpty()) emptyList() else _activeQueue.toList()
+    }
 
     var currentIndex: Int = -1
         private set
@@ -36,7 +41,7 @@ class PlaybackQueueCoordinator(
     var repeatMode: RepeatMode = RepeatMode.OFF
         private set
 
-    val activeQueue: List<Track> get() = _activeQueue.toList()
+    val activeQueue: List<Track> get() = _activeQueueSnapshot
     val size: Int get() = _activeQueue.size
     val currentTrack: Track? get() = _activeQueue.getOrNull(currentIndex)
     val isEmpty: Boolean get() = _activeQueue.isEmpty()
@@ -53,6 +58,7 @@ class PlaybackQueueCoordinator(
         _activeQueue.clear()
         if (tracks.isEmpty()) {
             currentIndex = -1
+            refreshActiveQueueSnapshot()
             return
         }
         val clampedStart = startIndex.coerceIn(0, tracks.lastIndex)
@@ -77,6 +83,7 @@ class PlaybackQueueCoordinator(
             _activeQueue.addAll(tracks)
             currentIndex = clampedStart
         }
+        refreshActiveQueueSnapshot()
     }
 
     fun setPreShuffledQueue(
@@ -90,6 +97,7 @@ class PlaybackQueueCoordinator(
         _activeQueue.clear()
         _activeQueue.addAll(shuffledTracks)
         currentIndex = if (shuffledTracks.isEmpty()) -1 else 0
+        refreshActiveQueueSnapshot()
     }
 
     fun getOriginalQueueSnapshot(): List<Track> = originalQueue.toList()
@@ -107,6 +115,7 @@ class PlaybackQueueCoordinator(
         this.shuffleEnabled = shuffle
         this.repeatMode = repeat
         this.currentIndex = if (activeQueue.isEmpty()) -1 else index.coerceIn(0, activeQueue.lastIndex)
+        refreshActiveQueueSnapshot()
     }
 
     fun setShuffleEnabled(enabled: Boolean) {
@@ -146,6 +155,7 @@ class PlaybackQueueCoordinator(
                 0
             }
         }
+        refreshActiveQueueSnapshot()
     }
 
     fun setRepeatMode(mode: RepeatMode) {
@@ -170,6 +180,7 @@ class PlaybackQueueCoordinator(
         } else {
             originalQueue.addAll(tracks)
         }
+        refreshActiveQueueSnapshot()
     }
 
     fun moveItem(from: Int, to: Int): Boolean {
@@ -186,6 +197,7 @@ class PlaybackQueueCoordinator(
             from > currentIndex && to <= currentIndex -> currentIndex + 1
             else -> currentIndex
         }
+        refreshActiveQueueSnapshot()
         return true
     }
 
@@ -209,6 +221,7 @@ class PlaybackQueueCoordinator(
             index < currentIndex -> currentIndex--
             wasCurrent -> currentIndex = currentIndex.coerceAtMost(_activeQueue.lastIndex)
         }
+        refreshActiveQueueSnapshot()
         return RemoveResult(
             removedCurrent = wasCurrent,
             queueNowEmpty = _activeQueue.isEmpty(),
@@ -226,6 +239,7 @@ class PlaybackQueueCoordinator(
         originalQueue.clear()
         _activeQueue.clear()
         currentIndex = -1
+        refreshActiveQueueSnapshot()
     }
 
     /**

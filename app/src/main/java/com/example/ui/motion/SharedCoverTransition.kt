@@ -95,12 +95,41 @@ fun miniPlayerContentAlpha(progress: Float): Float {
 }
 
 /**
+ * Round 3 container-expand: fades mini-player content out completely inside the first 30%.
+ */
+fun miniPlayerExpandAlpha(progress: Float): Float {
+    val p = progress.coerceIn(0f, 1f)
+    return (1f - (p / 0.30f)).coerceIn(0f, 1f)
+}
+
+/**
  * Fades Now Playing header, title, seek bar, and controls in late (starts at 52%,
  * full at 94%) so the sliding opaque backdrop and morphing cover lead cleanly.
  */
 fun nowPlayingControlsAlpha(progress: Float): Float {
     val p = progress.coerceIn(0f, 1f)
     return ((p - 0.52f) / 0.42f).coerceIn(0f, 1f)
+}
+
+/**
+ * Round 3 container-expand: keeps Now Playing content completely hidden until 30%
+ * (zero overlap with mini player), then fades it smoothly in to 1f by 85%.
+ */
+fun nowPlayingExpandContentAlpha(progress: Float): Float {
+    val p = progress.coerceIn(0f, 1f)
+    return ((p - 0.30f) / 0.55f).coerceIn(0f, 1f)
+}
+
+/**
+ * Round 3 container-expand: rises Now Playing content softly by [maxRisePx] to 0f
+ * as progress advances from 30% to 100%.
+ */
+fun nowPlayingExpandContentOffsetYPx(progress: Float, maxRisePx: Float): Float {
+    val p = progress.coerceIn(0f, 1f)
+    if (p <= 0.30f) return maxRisePx
+    val t = ((p - 0.30f) / 0.70f).coerceIn(0f, 1f)
+    val eased = 1f - (1f - t) * (1f - t)
+    return maxRisePx * (1f - eased)
 }
 
 /**

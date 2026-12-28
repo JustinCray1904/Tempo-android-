@@ -1534,18 +1534,23 @@ fun TrackRowCard(
 
     val rowBg = when {
         !isCurrent -> Color.Transparent
-        palette.isCleanLight -> palette.surfaceRaised
-        palette.isLight -> palette.surfaceHigh.copy(alpha = 0.72f)
-        else -> palette.primaryContainer.copy(alpha = if (palette.isLiquidGlass) 0.42f else 0.56f)
+        palette.isCleanLight -> palette.primary.copy(alpha = 0.08f)
+        palette.isLight -> palette.primary.copy(alpha = 0.12f)
+        else -> palette.primary.copy(alpha = 0.15f)
     }
     val effectiveBaseBg = if (palette.isLiquidGlass) Color(0xFF20222E) else palette.background
     val effectiveRowBg = if (isCurrent) com.example.ui.theme.CoverPalette.compositeOver(rowBg, effectiveBaseBg) else effectiveBaseBg
     val activeTitleColor = com.example.ui.theme.CoverPalette.ensureContrast(
-        if (isCurrent && !palette.isCleanLight) palette.primaryHighlight else palette.inkPrimary,
+        palette.inkPrimary,
         effectiveRowBg,
         4.5
     )
     val subColor = com.example.ui.theme.CoverPalette.ensureContrast(palette.inkSecondary, effectiveRowBg, 4.5)
+    val markerAccent = com.example.ui.theme.CoverPalette.ensureContrast(
+        if (palette.isCleanLight) palette.inkPrimary else palette.primaryHighlight,
+        effectiveRowBg,
+        3.0
+    )
 
     Row(
         modifier = modifier
@@ -1553,10 +1558,20 @@ fun TrackRowCard(
             .clip(RoundedCornerShape(14.dp))
             .background(rowBg)
             .clickable(onClick = onClick)
-            .padding(start = 8.dp, end = 2.dp, top = 8.dp, bottom = 8.dp)
+            .padding(start = if (isCurrent) 4.dp else 8.dp, end = 2.dp, top = 8.dp, bottom = 8.dp)
             .testTag("track_row_${track.id}"),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        if (isCurrent) {
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(markerAccent)
+            )
+            Spacer(Modifier.width(5.dp))
+        }
         Box(contentAlignment = Alignment.Center) {
             TempoArtwork(
                 artUri = track.albumArtUri,
@@ -1571,7 +1586,7 @@ fun TrackRowCard(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color.Black.copy(alpha = 0.48f)),
+                        .background(Color.Black.copy(alpha = 0.50f)),
                     contentAlignment = Alignment.Center
                 ) {
                     AnimatedEqualizerBars(

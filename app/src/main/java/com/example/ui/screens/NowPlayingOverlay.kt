@@ -115,7 +115,18 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.runtime.mutableIntStateOf
+import com.example.ui.motion.miniPlayerExpandAlpha
 import com.example.ui.motion.nowPlayingControlsAlpha
+import com.example.ui.motion.nowPlayingExpandContentAlpha
+import com.example.ui.motion.nowPlayingExpandContentOffsetYPx
+import com.example.ui.theme.ArtworkPalette
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import kotlin.math.roundToInt
 
 /**
@@ -136,10 +147,12 @@ fun MiniPlayerBar(
     joinedToBottomBar: Boolean = true,
     isLandscapeDocked: Boolean = false,
     contentAlpha: Float = 1f,
+    expandProgressProvider: (() -> Float)? = null,
     coverArtBytes: ByteArray? = null,
     artworkRevision: Int = 0,
     hideCoverArt: Boolean = false,
     onCoverBoundsChanged: ((CoverBounds) -> Unit)? = null,
+    onMiniBoundsChanged: ((CoverBounds) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalTempoPalette.current
@@ -183,6 +196,7 @@ fun MiniPlayerBar(
         color = darkBg,
         border = when {
             isLandscapeDocked -> BorderStroke(0.5.dp, Color.White.copy(alpha = 0.14f))
+            palette.isLiquidGlass && !joinedToBottomBar -> BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
             !palette.isCleanLight && !joinedToBottomBar -> BorderStroke(1.dp, Color.White.copy(alpha = 0.10f))
             else -> null
         },
@@ -191,6 +205,20 @@ fun MiniPlayerBar(
             .fillMaxWidth()
             .then(
                 if (joinedToBottomBar || isLandscapeDocked) Modifier else Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+            )
+            .then(
+                if (onMiniBoundsChanged != null) {
+                    Modifier.onGloballyPositioned { coords ->
+                        val pos = coords.positionInRoot()
+                        val bounds = CoverBounds(
+                            left = pos.x,
+                            top = pos.y,
+                            width = coords.size.width.toFloat(),
+                            height = coords.size.height.toFloat()
+                        )
+                        if (bounds.isValid) onMiniBoundsChanged(bounds)
+                    }
+                } else Modifier
             )
             .clip(containerShape)
             .pointerInput(track.uri, swipeThresholdPx) {
@@ -228,13 +256,20 @@ fun MiniPlayerBar(
             }
             .testTag("mini_player_bar")
     ) {
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(if (isLandscapeDocked) Modifier.navigationBarsPadding() else Modifier)
                 .padding(bottom = if (joinedToBottomBar && !isLandscapeDocked) 6.dp else 0.dp)
-                .graphicsLayer { alpha = contentAlpha }
+                .graphicsLayer {
+                    val p = expandProgressProvider?.invoke()
+                    alpha = if (p != null) miniPlayerExpandAlpha(p) else contentAlpha
+                }
         ) {
+            val isNarrow = maxWidth < 360.dp
+            val coverSize = if (isNarrow) 42.dp else 44.dp
+            val hGap = if (isNarrow) 8.dp else 12.dp
+            Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -242,10 +277,10 @@ fun MiniPlayerBar(
                         translationX = animatedOffset * 0.42f
                     }
                     .padding(
-                        start = 14.dp,
-                        end = 12.dp,
-                        top = if (isLandscapeDocked) 8.dp else 12.dp,
-                        bottom = if (isLandscapeDocked) 6.dp else 10.dp
+                        start = if (isNarrow) 10.dp else 14.dp,
+                        end = if (isNarrow) 2.dp else 6.dp,
+                        top = if (isLandscapeDocked) 7.dp else 10.dp,
+                        bottom = if (isLandscapeDocked) 5.dp else 8.dp
                     ),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -256,7 +291,7 @@ fun MiniPlayerBar(
                     artBytes = coverArtBytes,
                     revision = artworkRevision,
                     modifier = Modifier
-                        .size(46.dp)
+                        .size(coverSize)
                         .then(
                             if (onCoverBoundsChanged != null) {
                                 Modifier.onGloballyPositioned { coords ->
@@ -278,7 +313,7 @@ fun MiniPlayerBar(
                         }
                 )
 
-                Spacer(Modifier.width(12.dp))
+                Spacer(Modifier.width(hGap))
 
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -309,45 +344,60 @@ fun MiniPlayerBar(
                     }
                 }
 
-                AnimatedFavoriteHeartButton(
-                    isFavorite = track.isFavorite,
-                    onToggle = onToggleFavorite,
-                    activeTint = if (palette.isCleanLight) Color.White else palette.primaryHighlight,
-                    inactiveTint = onDark.copy(alpha = 0.85f),
-                    iconSize = 21.dp,
-                    modifier = Modifier.testTag("mini_favorite_button")
-                )
+                Spacer(Modifier.width(if (isNarrow) 2.dp else 4.dp))
 
-                Spacer(Modifier.width(2.dp))
-
-                Box(
+                IconButton(
+                    onClick = {
+                        motion.tick(haptics)
+                        onSkipPrevious()
+                    },
                     modifier = Modifier
                         .size(48.dp)
-                        .clickable {
-                            motion.tick(haptics)
-                            onTogglePlayPause()
-                        }
-                        .testTag("mini_play_pause_button"),
-                    contentAlignment = Alignment.Center
+                        .testTag("mini_prev_button")
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = onDark,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .tempoPressScale(targetScale = 0.92f)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                painter = painterResource(
-                                    if (playback.isPlaying) R.drawable.ic_ui_pause else R.drawable.ic_ui_play_arrow
-                                ),
-                                contentDescription = if (playback.isPlaying) "Pause" else "Play",
-                                tint = darkBg,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    }
+                    Icon(
+                        painter = painterResource(R.drawable.ic_np_skip_previous),
+                        contentDescription = "Previous track",
+                        tint = onDark.copy(alpha = 0.90f),
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = {
+                        motion.tick(haptics)
+                        onTogglePlayPause()
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .tempoPressScale(targetScale = 0.90f)
+                        .testTag("mini_play_pause_button")
+                ) {
+                    Icon(
+                        painter = painterResource(
+                            if (playback.isPlaying) R.drawable.ic_np_pause else R.drawable.ic_np_play_arrow
+                        ),
+                        contentDescription = if (playback.isPlaying) "Pause" else "Play",
+                        tint = onDark,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = {
+                        motion.tick(haptics)
+                        onSkipNext()
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("mini_next_button")
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_np_skip_next),
+                        contentDescription = "Next track",
+                        tint = onDark.copy(alpha = 0.90f),
+                        modifier = Modifier.size(22.dp)
+                    )
                 }
             }
 
@@ -368,6 +418,7 @@ fun MiniPlayerBar(
                         .clip(RoundedCornerShape(999.dp))
                         .background(if (playback.isCrossfading) palette.secondary else onDark)
                 )
+            }
             }
         }
     }
@@ -410,7 +461,7 @@ fun MiniVideoPlayerBar(
         color = darkBg,
         border = when {
             isLandscapeDocked -> BorderStroke(0.5.dp, Color.White.copy(alpha = 0.14f))
-            palette.isLiquidGlass -> BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
+            palette.isLiquidGlass && !joinedToBottomBar -> BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
             else -> null
         },
         shadowElevation = if (palette.isCleanLight || isLandscapeDocked) 0.dp else 10.dp,
@@ -505,49 +556,38 @@ fun MiniVideoPlayerBar(
 
                 Spacer(Modifier.width(4.dp))
 
-                Box(
+                IconButton(
+                    onClick = {
+                        motion.tick(haptics)
+                        onTogglePlayPause()
+                    },
                     modifier = Modifier
-                        .height(48.dp)
-                        .width(42.dp)
-                        .clickable {
-                            motion.tick(haptics)
-                            onTogglePlayPause()
-                        }
-                        .testTag("mini_video_play_pause_button"),
-                    contentAlignment = Alignment.Center
+                        .size(48.dp)
+                        .tempoPressScale(targetScale = 0.90f)
+                        .testTag("mini_video_play_pause_button")
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(11.dp),
-                        color = onDark,
-                        modifier = Modifier.size(34.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                painter = painterResource(if (videoSnapshot.isPlaying) R.drawable.ic_np_pause else R.drawable.ic_np_play_arrow),
-                                contentDescription = if (videoSnapshot.isPlaying) "Pause video" else "Play video",
-                                tint = darkBg,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                    }
+                    Icon(
+                        painter = painterResource(if (videoSnapshot.isPlaying) R.drawable.ic_np_pause else R.drawable.ic_np_play_arrow),
+                        contentDescription = if (videoSnapshot.isPlaying) "Pause video" else "Play video",
+                        tint = onDark,
+                        modifier = Modifier.size(24.dp)
+                    )
                 }
 
-                Box(
+                IconButton(
+                    onClick = {
+                        motion.tick(haptics)
+                        onClose()
+                    },
                     modifier = Modifier
-                        .height(48.dp)
-                        .width(40.dp)
-                        .clickable {
-                            motion.tick(haptics)
-                            onClose()
-                        }
-                        .testTag("mini_video_close_button"),
-                    contentAlignment = Alignment.Center
+                        .size(48.dp)
+                        .testTag("mini_video_close_button")
                 ) {
                     Icon(
                         painter = painterResource(R.drawable.ic_ui_close),
                         contentDescription = "Close video",
-                        tint = onDark.copy(alpha = 0.78f),
-                        modifier = Modifier.size(19.dp)
+                        tint = onDark.copy(alpha = 0.80f),
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
@@ -633,6 +673,9 @@ fun NowPlayingScreen(
     onOpenQueue: () -> Unit,
     onOpenSleepTimer: () -> Unit,
     expandProgress: Float = 1f,
+    expandProgressProvider: (() -> Float)? = null,
+    miniCardBounds: CoverBounds? = null,
+    sharedArtPalette: ArtworkPalette? = null,
     hideCoverArt: Boolean = false,
     onCoverBoundsChanged: ((CoverBounds) -> Unit)? = null,
     onDragProgressStart: (() -> Unit)? = null,
@@ -643,18 +686,29 @@ fun NowPlayingScreen(
     val palette = LocalTempoPalette.current
     val motion = LocalMotionConfig.current
     val haptics = LocalHapticFeedback.current
+    val density = LocalDensity.current
     val positionMs by positionMsFlow.collectAsStateWithLifecycle()
     val crossfadeProgress by crossfadeProgressFlow.collectAsStateWithLifecycle()
     var overflowMenuOpen by remember { mutableStateOf(false) }
 
-    var artPalette by androidx.compose.runtime.remember(track.id) {
-        androidx.compose.runtime.mutableStateOf(
-            com.example.ui.theme.ArtworkColorExtractor.fallback(palette.primary, palette.secondary)
-        )
+    val fallbackArtPalette = remember(palette.primary, palette.secondary) {
+        com.example.ui.theme.ArtworkColorExtractor.fallback(palette.primary, palette.secondary)
+    }
+    var extractedArtPalette by androidx.compose.runtime.remember(track.id) {
+        androidx.compose.runtime.mutableStateOf<ArtworkPalette?>(null)
     }
     val effectiveEmbeddedArtUri = if (skipEmbeddedArt) null else track.albumArtUri
-    androidx.compose.runtime.LaunchedEffect(effectiveEmbeddedArtUri, coverArtBytes, artworkRevision, palette.primary, palette.secondary) {
-        artPalette = if (coverArtBytes != null && coverArtBytes.isNotEmpty()) {
+    val canUseSharedPalette = sharedArtPalette != null && !skipEmbeddedArt
+    androidx.compose.runtime.LaunchedEffect(
+        canUseSharedPalette,
+        effectiveEmbeddedArtUri,
+        coverArtBytes,
+        artworkRevision,
+        palette.primary,
+        palette.secondary
+    ) {
+        if (canUseSharedPalette) return@LaunchedEffect
+        extractedArtPalette = if (coverArtBytes != null && coverArtBytes.isNotEmpty()) {
             com.example.ui.theme.ArtworkColorExtractor.extractFromBytes(
                 cacheKey = "tempo_cover_${track.id}_r$artworkRevision",
                 bytes = coverArtBytes,
@@ -669,9 +723,10 @@ fun NowPlayingScreen(
                 fallbackSecondary = palette.secondary
             )
         } else {
-            com.example.ui.theme.ArtworkColorExtractor.fallback(palette.primary, palette.secondary)
+            fallbackArtPalette
         }
     }
+    val artPalette = if (canUseSharedPalette) sharedArtPalette!! else (extractedArtPalette ?: fallbackArtPalette)
     val lightWash = if (palette.isLight) {
         com.example.ui.theme.ArtworkColorExtractor.lightModeTintedWash(artPalette, palette.background)
     } else null
@@ -724,9 +779,52 @@ fun NowPlayingScreen(
         label = "art_swipe_x"
     )
     val interactiveDragEnabled = onDragProgressDelta != null
-    val clampedExpand = expandProgress.coerceIn(0f, 1f)
-    var sheetHeightPx by remember { mutableIntStateOf(0) }
-    val npChromeAlpha = if (interactiveDragEnabled) nowPlayingControlsAlpha(clampedExpand) else 1f
+    val readProgress: () -> Float = {
+        (expandProgressProvider?.invoke() ?: expandProgress).coerceIn(0f, 1f)
+    }
+    val maxRisePx = remember(density) { with(density) { 22.dp.toPx() } }
+    val miniRadiusPx = remember(density) { with(density) { 24.dp.toPx() } }
+    val rootTopLeft = remember { androidx.compose.runtime.mutableStateOf(Offset.Zero) }
+    val latestMiniBounds = androidx.compose.runtime.rememberUpdatedState(miniCardBounds)
+    val latestProgressProvider = androidx.compose.runtime.rememberUpdatedState(readProgress)
+
+    val expandContainerShape = remember {
+        object : Shape {
+            override fun createOutline(
+                size: Size,
+                layoutDirection: LayoutDirection,
+                density: Density
+            ): Outline {
+                val p = latestProgressProvider.value()
+                val mb = latestMiniBounds.value
+                if (p >= 0.999f || mb == null || !mb.isValid) {
+                    return Outline.Rectangle(androidx.compose.ui.geometry.Rect(0f, 0f, size.width, size.height))
+                }
+                val origin = rootTopLeft.value
+                val fromLeft = mb.left - origin.x
+                val fromTop = mb.top - origin.y
+                val fromRight = fromLeft + mb.width
+                val fromBottom = fromTop + mb.height
+                val left = fromLeft + (0f - fromLeft) * p
+                val top = fromTop + (0f - fromTop) * p
+                val right = fromRight + (size.width - fromRight) * p
+                val bottom = fromBottom + (size.height - fromBottom) * p
+                val r = (miniRadiusPx * (1f - p)).coerceAtLeast(0f)
+                return Outline.Rounded(
+                    RoundRect(
+                        left = left,
+                        top = top,
+                        right = right,
+                        bottom = bottom,
+                        topLeftCornerRadius = CornerRadius(r, r),
+                        topRightCornerRadius = CornerRadius(r, r),
+                        bottomRightCornerRadius = CornerRadius(0f, 0f),
+                        bottomLeftCornerRadius = CornerRadius(0f, 0f)
+                    )
+                )
+            }
+        }
+    }
 
     // Phase 4.1: Compute effective composited backdrop colors and WCAG-compliant inks
     val effectiveTopBackdrop = if (palette.isLight) {
@@ -750,15 +848,18 @@ fun NowPlayingScreen(
     val npControlIconColor = CoverPalette.ensureContrast(if (preferBrightInk) Color.White else palette.inkPrimary, effectiveBottomBackdrop, 3.0)
     val npControlActiveColor = CoverPalette.ensureContrast(smoothArtPrimary, effectiveBottomBackdrop, 3.0)
     val npSeekAccent = CoverPalette.ensureContrast(smoothArtPrimary, effectiveBottomBackdrop, 3.0)
-    val npDockContainer = if (palette.isLight) {
-        Color.White.copy(alpha = 0.68f)
-    } else {
-        Color(0xFF1A1C26).copy(alpha = 0.62f)
+    val npDockContainer = when {
+        palette.isLiquidGlass && palette.isLight -> Color.White.copy(alpha = 0.68f)
+        palette.isLiquidGlass -> Color(0xFF1A1C26).copy(alpha = 0.62f)
+        palette.isCleanLight -> palette.surfaceRaised
+        palette.isLight -> palette.surface.copy(alpha = 0.94f)
+        else -> Color(0xFF1A1C26)
     }
-    val npDockBorderColor = if (palette.isLight) {
-        palette.inkPrimary.copy(alpha = 0.16f)
-    } else {
-        Color.White.copy(alpha = 0.24f)
+    val npDockBorderColor = when {
+        palette.isLiquidGlass && palette.isLight -> palette.inkPrimary.copy(alpha = 0.16f)
+        palette.isLiquidGlass -> Color.White.copy(alpha = 0.24f)
+        palette.isLight -> palette.border
+        else -> palette.borderSubtle
     }
     val npDockEffectiveBg = CoverPalette.compositeOver(npDockContainer, effectiveBottomBackdrop)
 
@@ -767,7 +868,9 @@ fun NowPlayingScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .onSizeChanged { if (it.height > 0) sheetHeightPx = it.height }
+            .onGloballyPositioned { coords ->
+                rootTopLeft.value = coords.positionInRoot()
+            }
             .then(
                 if (interactiveDragEnabled) {
                     Modifier
@@ -776,11 +879,11 @@ fun NowPlayingScreen(
                 }
             )
             .graphicsLayer {
-                // Phase 7.1: Slide the entire opaque Now Playing screen up from mini player (no fade-through!)
-                if (interactiveDragEnabled && sheetHeightPx > 0) {
-                    translationY = (1f - clampedExpand) * sheetHeightPx.toFloat()
+                if (interactiveDragEnabled) {
+                    val p = readProgress()
+                    clip = p < 0.999f
+                    shape = expandContainerShape
                 }
-                alpha = 1f
             }
             .pointerInput(interactiveDragEnabled) {
                 if (interactiveDragEnabled) {
@@ -934,7 +1037,11 @@ fun NowPlayingScreen(
             // Grabber handle
             Box(
                 modifier = Modifier
-                    .graphicsLayer { alpha = npChromeAlpha }
+                    .graphicsLayer {
+                        val p = if (interactiveDragEnabled) readProgress() else 1f
+                        alpha = if (interactiveDragEnabled) nowPlayingExpandContentAlpha(p) else 1f
+                        translationY = if (interactiveDragEnabled) nowPlayingExpandContentOffsetYPx(p, maxRisePx * 0.6f) else 0f
+                    }
                     .width(42.dp)
                     .height(5.dp)
                     .clip(CircleShape)
@@ -945,7 +1052,11 @@ fun NowPlayingScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .graphicsLayer { alpha = npChromeAlpha }
+                    .graphicsLayer {
+                        val p = if (interactiveDragEnabled) readProgress() else 1f
+                        alpha = if (interactiveDragEnabled) nowPlayingExpandContentAlpha(p) else 1f
+                        translationY = if (interactiveDragEnabled) nowPlayingExpandContentOffsetYPx(p, maxRisePx * 0.7f) else 0f
+                    }
                     .padding(top = 6.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -1224,7 +1335,8 @@ fun NowPlayingScreen(
                                     .aspectRatio(1f)
                             } else {
                                 Modifier
-                                    .fillMaxWidth()
+                                    .widthIn(max = 360.dp)
+                                    .fillMaxWidth(0.92f)
                                     .aspectRatio(1f)
                             }
                         )
@@ -1250,9 +1362,13 @@ fun NowPlayingScreen(
                             )
                         }
                         .graphicsLayer {
+                            val p = if (interactiveDragEnabled) readProgress() else 1f
+                            val expandAlpha = if (interactiveDragEnabled) nowPlayingExpandContentAlpha(p) else 1f
+                            val rise = if (interactiveDragEnabled) nowPlayingExpandContentOffsetYPx(p, maxRisePx) else 0f
                             translationX = animatedArtSwipeX * 0.45f
+                            translationY = rise
                             rotationZ = if (motion.enableSpringPhysics) animatedArtSwipeX * 0.02f else 0f
-                            alpha = 1f - (kotlin.math.abs(animatedArtSwipeX) / 520f).coerceIn(0f, 0.35f)
+                            alpha = expandAlpha * (1f - (kotlin.math.abs(animatedArtSwipeX) / 520f).coerceIn(0f, 0.35f))
                         },
                     contentAlignment = Alignment.Center
                 ) {
@@ -1286,7 +1402,11 @@ fun NowPlayingScreen(
 
             val controlsPane: @Composable (Modifier) -> Unit = { paneModifier ->
                 Column(
-                    modifier = paneModifier.graphicsLayer { alpha = npChromeAlpha },
+                    modifier = paneModifier.graphicsLayer {
+                        val p = if (interactiveDragEnabled) readProgress() else 1f
+                        alpha = if (interactiveDragEnabled) nowPlayingExpandContentAlpha(p) else 1f
+                        translationY = if (interactiveDragEnabled) nowPlayingExpandContentOffsetYPx(p, maxRisePx) else 0f
+                    },
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
@@ -1418,13 +1538,13 @@ fun NowPlayingScreen(
                     onSeek = onSeek,
                     activeColor = npSeekAccent,
                     secondaryColor = CoverPalette.ensureContrast(smoothArtSecondary, effectiveBottomBackdrop, 3.0),
-                    showGlassThumb = true,
+                    showGlassThumb = palette.isLiquidGlass,
                     elapsedColor = npTimeColor,
                     remainingColor = npTimeColor
                 )
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(22.dp))
 
             // Primary Transport Controls (Phase 3: restored previous playback icons + circular glass play button)
             Row(
@@ -1464,70 +1584,98 @@ fun NowPlayingScreen(
                     )
                 }
 
-                val glassPlayFill = if (palette.isLight) {
-                    Color.White.copy(alpha = 0.65f)
-                } else {
-                    Color.White.copy(alpha = 0.14f)
-                }
-                val glassPlayEffectiveBg = CoverPalette.compositeOver(glassPlayFill, effectiveBottomBackdrop)
-                val glassPlayIconTint = CoverPalette.ensureContrast(
-                    if (palette.isLight) Color(0xFF101218) else Color.White,
-                    glassPlayEffectiveBg,
-                    3.0
-                )
-                Surface(
-                    shape = CircleShape,
-                    color = glassPlayFill,
-                    border = BorderStroke(
-                        width = 1.5.dp,
-                        brush = Brush.linearGradient(
-                            colors = if (palette.isLight) {
-                                listOf(
-                                    Color.White,
-                                    palette.inkPrimary.copy(alpha = 0.22f),
-                                    Color.White.copy(alpha = 0.85f)
-                                )
-                            } else {
-                                listOf(
-                                    Color.White.copy(alpha = 0.78f),
-                                    Color.White.copy(alpha = 0.16f),
-                                    Color.Transparent,
-                                    Color.White.copy(alpha = 0.52f)
-                                )
-                            }
-                        )
-                    ),
-                    shadowElevation = 0.dp, // Never bring back the octagon shadow
-                    modifier = Modifier
-                        .size(72.dp)
-                        .tempoPressScale(targetScale = 0.92f)
-                        .clip(CircleShape)
-                        .clickable {
-                            motion.confirm(haptics)
-                            onTogglePlayPause()
-                        }
-                        .testTag("np_play_pause_button")
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(
-                                        Color.White.copy(alpha = if (palette.isLight) 0.35f else 0.22f),
-                                        Color.White.copy(alpha = 0.04f),
-                                        Color.White.copy(alpha = 0.10f)
+                if (palette.isLiquidGlass) {
+                    val glassPlayFill = if (palette.isLight) {
+                        Color.White.copy(alpha = 0.65f)
+                    } else {
+                        Color.White.copy(alpha = 0.14f)
+                    }
+                    val glassPlayEffectiveBg = CoverPalette.compositeOver(glassPlayFill, effectiveBottomBackdrop)
+                    val glassPlayIconTint = CoverPalette.ensureContrast(
+                        if (palette.isLight) Color(0xFF101218) else Color.White,
+                        glassPlayEffectiveBg,
+                        3.0
+                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = glassPlayFill,
+                        border = BorderStroke(
+                            width = 1.5.dp,
+                            brush = Brush.linearGradient(
+                                colors = if (palette.isLight) {
+                                    listOf(
+                                        Color.White,
+                                        palette.inkPrimary.copy(alpha = 0.22f),
+                                        Color.White.copy(alpha = 0.85f)
                                     )
-                                )
-                            ),
-                        contentAlignment = Alignment.Center
+                                } else {
+                                    listOf(
+                                        Color.White.copy(alpha = 0.78f),
+                                        Color.White.copy(alpha = 0.16f),
+                                        Color.Transparent,
+                                        Color.White.copy(alpha = 0.52f)
+                                    )
+                                }
+                            )
+                        ),
+                        shadowElevation = 0.dp,
+                        modifier = Modifier
+                            .size(72.dp)
+                            .tempoPressScale(targetScale = 0.92f)
+                            .clip(CircleShape)
+                            .clickable {
+                                motion.confirm(haptics)
+                                onTogglePlayPause()
+                            }
+                            .testTag("np_play_pause_button")
                     ) {
-                        Icon(
-                            painter = painterResource(if (playback.isPlaying) R.drawable.ic_np_pause else R.drawable.ic_np_play_arrow),
-                            contentDescription = if (playback.isPlaying) "Pause" else "Play",
-                            tint = glassPlayIconTint,
-                            modifier = Modifier.size(38.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(
+                                            Color.White.copy(alpha = if (palette.isLight) 0.35f else 0.22f),
+                                            Color.White.copy(alpha = 0.04f),
+                                            Color.White.copy(alpha = 0.10f)
+                                        )
+                                    )
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                painter = painterResource(if (playback.isPlaying) R.drawable.ic_np_pause else R.drawable.ic_np_play_arrow),
+                                contentDescription = if (playback.isPlaying) "Pause" else "Play",
+                                tint = glassPlayIconTint,
+                                modifier = Modifier.size(38.dp)
+                            )
+                        }
+                    }
+                } else {
+                    val solidPlayFill = if (palette.isLight) palette.darkSurface else npControlActiveColor
+                    val solidPlayIconTint = contrastingInk(solidPlayFill)
+                    Surface(
+                        shape = CircleShape,
+                        color = solidPlayFill,
+                        shadowElevation = 0.dp,
+                        modifier = Modifier
+                            .size(72.dp)
+                            .tempoPressScale(targetScale = 0.92f)
+                            .clip(CircleShape)
+                            .clickable {
+                                motion.confirm(haptics)
+                                onTogglePlayPause()
+                            }
+                            .testTag("np_play_pause_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                painter = painterResource(if (playback.isPlaying) R.drawable.ic_np_pause else R.drawable.ic_np_play_arrow),
+                                contentDescription = if (playback.isPlaying) "Pause" else "Play",
+                                tint = solidPlayIconTint,
+                                modifier = Modifier.size(38.dp)
+                            )
+                        }
                     }
                 }
 
@@ -1569,16 +1717,23 @@ fun NowPlayingScreen(
                 }
             }
 
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(26.dp))
 
-            // Bottom Studio Action Bar (Phase 3: bordered glass dock matching 11-nowplaying-BEFORE-GOOD)
+            // Bottom Studio Action Bar (glass sheen border only on Liquid Glass; solid clean dock otherwise)
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 color = npDockContainer,
-                border = BorderStroke(
-                    1.dp,
-                    if (audioModEnabled || equalizerEnabled) npControlActiveColor.copy(alpha = 0.65f) else npDockBorderColor
-                ),
+                border = if (palette.isLiquidGlass) {
+                    BorderStroke(
+                        1.dp,
+                        if (audioModEnabled || equalizerEnabled) npControlActiveColor.copy(alpha = 0.65f) else npDockBorderColor
+                    )
+                } else {
+                    BorderStroke(
+                        1.dp,
+                        if (audioModEnabled || equalizerEnabled) npControlActiveColor.copy(alpha = 0.45f) else npDockBorderColor
+                    )
+                },
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -1644,7 +1799,7 @@ fun NowPlayingScreen(
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(14.dp))
                 }
             }
 

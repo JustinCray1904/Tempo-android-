@@ -774,6 +774,64 @@ object AudioContextIntelligence {
             val info = MediaCodec.BufferInfo()
             var anySamples = false
             var reportedBucket = 0
+            var shortScratch = ShortArray(8192)
+            var floatScratch = FloatArray(8192)
+            val allowMultiFramePack = mime.equals("audio/mpeg", ignoreCase = true)
+
+            fun feedInputBuffers(stopAtEnd: () -> Unit, isDone: Boolean): Boolean {
+                var inputDone = isDone
+                var fedAny = false
+                while (!inputDone) {
+                    val inIdx = codec.dequeueInputBuffer(0L)
+                    if (inIdx < 0) break
+                    val inBuf = codec.getInputBuffer(inIdx) ?: break
+                    inBuf.clear()
+                    var totalBytes = 0
+                    var firstPtsUs = 0L
+                    var packed = 0
+                    val maxPack = if (allowMultiFramePack) 4 else 1
+                    var hitEos = false
+                    while (packed < maxPack) {
+                        val nextSize = extractor.sampleSize
+                        if (nextSize < 0) {
+                            hitEos = true
+                            break
+                        }
+                        if (packed > 0 && nextSize > inBuf.remaining()) break
+                        val sz = extractor.readSampleData(inBuf, totalBytes)
+                        if (sz < 0) {
+                            hitEos = true
+                            break
+                        }
+                        if (packed == 0) {
+                            firstPtsUs = extractor.sampleTime.coerceAtLeast(0L)
+                        }
+                        totalBytes += sz
+                        inBuf.position(totalBytes)
+                        extractor.advance()
+                        packed++
+                        if (totalBytes >= 16_384) break
+                    }
+                    if (totalBytes > 0) {
+                        codec.queueInputBuffer(inIdx, 0, totalBytes, firstPtsUs, 0)
+                        fedAny = true
+                        if (hitEos) {
+                            val eosIdx = codec.dequeueInputBuffer(0L)
+                            if (eosIdx >= 0) {
+                                codec.queueInputBuffer(eosIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                inputDone = true
+                                stopAtEnd()
+                            }
+                        }
+                    } else {
+                        codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        inputDone = true
+                        fedAny = true
+                        stopAtEnd()
+                    }
+                }
+                return fedAny
+            }
 
             if (useSeekSampling) {
                 val windowSamplesPerChannel = maxOf(512, sampleRate / 30)
@@ -785,74 +843,136 @@ object AudioContextIntelligence {
                     var bucketMax = 0f
                     var framesRead = 0
                     var inputDone = false
-                    var loops = 0
-                    while (framesRead < windowSamplesPerChannel && loops < 24) {
+                    var idleWaits = 0
+                    while (framesRead < windowSamplesPerChannel && idleWaits < 24) {
                         if (isCancelled()) return null
-                        loops++
-                        if (!inputDone) {
-                            val inIdx = codec.dequeueInputBuffer(3_000L)
-                            if (inIdx >= 0) {
-                                val inBuf = codec.getInputBuffer(inIdx)
-                                if (inBuf != null) {
-                                    val sz = extractor.readSampleData(inBuf, 0)
-                                    if (sz < 0) {
-                                        codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                                        inputDone = true
+                        val fed = feedInputBuffers({ inputDone = true }, inputDone)
+                        var drained = false
+                        var hitEos = false
+                        var outTimeoutUs = 0L
+                        while (true) {
+                            val outIdx = codec.dequeueOutputBuffer(info, outTimeoutUs)
+                            outTimeoutUs = 0L
+                            if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                                val outFmt = codec.outputFormat
+                                channelCount = if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                                    outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 8)
+                                } else channelCount
+                                sampleRate = if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                                    outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
+                                } else sampleRate
+                                isFloatPcm = outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
+                                    outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING) == android.media.AudioFormat.ENCODING_PCM_FLOAT
+                                drained = true
+                            } else if (outIdx >= 0) {
+                                drained = true
+                                val outBuf = codec.getOutputBuffer(outIdx)
+                                if (outBuf != null && info.size > 0) {
+                                    outBuf.position(info.offset)
+                                    outBuf.limit(info.offset + info.size)
+                                    outBuf.order(ByteOrder.LITTLE_ENDIAN)
+                                    val ch = channelCount.coerceAtLeast(1)
+                                    if (isFloatPcm) {
+                                        val fb = outBuf.asFloatBuffer()
+                                        val count = fb.remaining()
+                                        if (count > 0) anySamples = true
+                                        if (floatScratch.size < count) floatScratch = FloatArray(count)
+                                        fb.get(floatScratch, 0, count)
+                                        var k = 0
+                                        while (k < count) {
+                                            val v = kotlin.math.abs(floatScratch[k])
+                                            if (v > bucketMax) bucketMax = v
+                                            k++
+                                        }
+                                        framesRead += count / ch
                                     } else {
-                                        codec.queueInputBuffer(inIdx, 0, sz, extractor.sampleTime.coerceAtLeast(0L), 0)
-                                        extractor.advance()
+                                        val sb = outBuf.asShortBuffer()
+                                        val count = sb.remaining()
+                                        if (count > 0) anySamples = true
+                                        if (shortScratch.size < count) shortScratch = ShortArray(count)
+                                        sb.get(shortScratch, 0, count)
+                                        var maxShort = 0
+                                        var k = 0
+                                        while (k < count) {
+                                            val s = shortScratch[k].toInt()
+                                            val a = if (s < 0) -s else s
+                                            if (a > maxShort) maxShort = a
+                                            k++
+                                        }
+                                        val v = maxShort / 32768f
+                                        if (v > bucketMax) bucketMax = v
+                                        framesRead += count / ch
                                     }
                                 }
+                                codec.releaseOutputBuffer(outIdx, false)
+                                if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                                    hitEos = true
+                                    break
+                                }
+                                if (framesRead >= windowSamplesPerChannel) break
+                            } else {
+                                break
                             }
                         }
-                        val outIdx = codec.dequeueOutputBuffer(info, 3_000L)
-                        if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                            val outFmt = codec.outputFormat
-                            channelCount = if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-                                outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 8)
-                            } else channelCount
-                            sampleRate = if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-                                outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
-                            } else sampleRate
-                            isFloatPcm = outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
-                                outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING) == android.media.AudioFormat.ENCODING_PCM_FLOAT
-                        } else if (outIdx >= 0) {
-                            val outBuf = codec.getOutputBuffer(outIdx)
-                            if (outBuf != null && info.size > 0) {
-                                outBuf.position(info.offset)
-                                outBuf.limit(info.offset + info.size)
-                                outBuf.order(ByteOrder.LITTLE_ENDIAN)
-                                val ch = channelCount.coerceAtLeast(1)
-                                if (isFloatPcm) {
-                                    val fb = outBuf.asFloatBuffer()
-                                    val count = fb.remaining()
-                                    if (count > 0) anySamples = true
-                                    var k = 0
-                                    while (k < count) {
-                                        val v = kotlin.math.abs(fb.get(k))
+                        if (hitEos) break
+                        if (!fed && !drained) {
+                            idleWaits++
+                            val waitIdx = codec.dequeueOutputBuffer(info, 1_000L)
+                            if (waitIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                                val outFmt = codec.outputFormat
+                                channelCount = if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                                    outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 8)
+                                } else channelCount
+                                sampleRate = if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                                    outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
+                                } else sampleRate
+                                isFloatPcm = outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
+                                    outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING) == android.media.AudioFormat.ENCODING_PCM_FLOAT
+                            } else if (waitIdx >= 0) {
+                                idleWaits = 0
+                                val outBuf = codec.getOutputBuffer(waitIdx)
+                                if (outBuf != null && info.size > 0) {
+                                    outBuf.position(info.offset)
+                                    outBuf.limit(info.offset + info.size)
+                                    outBuf.order(ByteOrder.LITTLE_ENDIAN)
+                                    val ch = channelCount.coerceAtLeast(1)
+                                    if (isFloatPcm) {
+                                        val fb = outBuf.asFloatBuffer()
+                                        val count = fb.remaining()
+                                        if (count > 0) anySamples = true
+                                        if (floatScratch.size < count) floatScratch = FloatArray(count)
+                                        fb.get(floatScratch, 0, count)
+                                        var k = 0
+                                        while (k < count) {
+                                            val v = kotlin.math.abs(floatScratch[k])
+                                            if (v > bucketMax) bucketMax = v
+                                            k++
+                                        }
+                                        framesRead += count / ch
+                                    } else {
+                                        val sb = outBuf.asShortBuffer()
+                                        val count = sb.remaining()
+                                        if (count > 0) anySamples = true
+                                        if (shortScratch.size < count) shortScratch = ShortArray(count)
+                                        sb.get(shortScratch, 0, count)
+                                        var maxShort = 0
+                                        var k = 0
+                                        while (k < count) {
+                                            val s = shortScratch[k].toInt()
+                                            val a = if (s < 0) -s else s
+                                            if (a > maxShort) maxShort = a
+                                            k++
+                                        }
+                                        val v = maxShort / 32768f
                                         if (v > bucketMax) bucketMax = v
-                                        k++
+                                        framesRead += count / ch
                                     }
-                                    framesRead += count / ch
-                                } else {
-                                    val sb = outBuf.asShortBuffer()
-                                    val count = sb.remaining()
-                                    if (count > 0) anySamples = true
-                                    var maxShort = 0
-                                    var k = 0
-                                    while (k < count) {
-                                        val s = sb.get(k).toInt()
-                                        val a = if (s < 0) -s else s
-                                        if (a > maxShort) maxShort = a
-                                        k++
-                                    }
-                                    val v = maxShort / 32768f
-                                    if (v > bucketMax) bucketMax = v
-                                    framesRead += count / ch
                                 }
+                                codec.releaseOutputBuffer(waitIdx, false)
+                                if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
                             }
-                            codec.releaseOutputBuffer(outIdx, false)
-                            if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
+                        } else {
+                            idleWaits = 0
                         }
                     }
                     peaks[b] = bucketMax
@@ -877,136 +997,173 @@ object AudioContextIntelligence {
                 var inputDone = false
                 var outputDone = false
                 var tryAgainLoops = 0
+                val inv = 1f / 32768f
+
+                fun processOutputBuffer(outBuf: java.nio.ByteBuffer) {
+                    outBuf.position(info.offset)
+                    outBuf.limit(info.offset + info.size)
+                    outBuf.order(ByteOrder.LITTLE_ENDIAN)
+                    if (fallbackBuilder != null) {
+                        val ch = channelCount.coerceAtLeast(1)
+                        if (isFloatPcm) {
+                            val fb = outBuf.asFloatBuffer()
+                            val count = fb.remaining()
+                            if (count > 0) anySamples = true
+                            if (floatScratch.size < count) floatScratch = FloatArray(count)
+                            fb.get(floatScratch, 0, count)
+                            var k = 0
+                            while (k < count) {
+                                fallbackBuilder.pushMono(floatScratch[k])
+                                k += ch
+                            }
+                        } else {
+                            val sb = outBuf.asShortBuffer()
+                            val count = sb.remaining()
+                            if (count > 0) anySamples = true
+                            if (shortScratch.size < count) shortScratch = ShortArray(count)
+                            sb.get(shortScratch, 0, count)
+                            var k = 0
+                            while (k < count) {
+                                fallbackBuilder.pushMono(shortScratch[k] * inv)
+                                k += ch
+                            }
+                        }
+                    } else if (isFloatPcm) {
+                        val fb = outBuf.asFloatBuffer()
+                        val count = fb.remaining()
+                        if (count > 0) anySamples = true
+                        if (floatScratch.size < count) floatScratch = FloatArray(count)
+                        fb.get(floatScratch, 0, count)
+                        var maxInChunk = peaks[currentBucket]
+                        var k = 0
+                        while (k < count) {
+                            if (sampleIndex >= nextBoundary && currentBucket < buckets - 1) {
+                                peaks[currentBucket] = maxInChunk
+                                currentBucket++
+                                nextBoundary += perBucket
+                                maxInChunk = peaks[currentBucket]
+                            }
+                            val v = kotlin.math.abs(floatScratch[k])
+                            if (v > maxInChunk) maxInChunk = v
+                            sampleIndex++
+                            k++
+                        }
+                        peaks[currentBucket] = maxInChunk
+                    } else {
+                        val sb = outBuf.asShortBuffer()
+                        val count = sb.remaining()
+                        if (count > 0) anySamples = true
+                        if (shortScratch.size < count) shortScratch = ShortArray(count)
+                        sb.get(shortScratch, 0, count)
+                        var maxInChunk = (peaks[currentBucket] * 32768f).toInt()
+                        var k = 0
+                        while (k < count) {
+                            if (sampleIndex >= nextBoundary && currentBucket < buckets - 1) {
+                                peaks[currentBucket] = (maxInChunk * inv).coerceAtMost(1.5f)
+                                currentBucket++
+                                nextBoundary += perBucket
+                                maxInChunk = (peaks[currentBucket] * 32768f).toInt()
+                            }
+                            val s = shortScratch[k].toInt()
+                            val a = if (s < 0) -s else s
+                            if (a > maxInChunk) maxInChunk = a
+                            sampleIndex++
+                            k++
+                        }
+                        peaks[currentBucket] = (maxInChunk * inv).coerceAtMost(1.5f)
+                    }
+                }
+
+                fun handleFormatChanged() {
+                    val outFmt = codec.outputFormat
+                    val newSr = if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                        outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
+                    } else sampleRate
+                    val newCh = if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                        outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 8)
+                    } else channelCount
+                    isFloatPcm = outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
+                        outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING) == android.media.AudioFormat.ENCODING_PCM_FLOAT
+                    if (!anySamples && (newSr != sampleRate || newCh != channelCount)) {
+                        sampleRate = newSr
+                        channelCount = newCh
+                        if (durationUs > 0L) {
+                            val newTotal = maxOf(buckets.toLong(), (durationUs * sampleRate / 1_000_000L) * channelCount)
+                            perBucket = maxOf(1L, newTotal / buckets)
+                            nextBoundary = perBucket
+                        }
+                    }
+                }
 
                 while (!outputDone) {
                     if (isCancelled()) return null
-                    if (!inputDone) {
-                        val inIdx = codec.dequeueInputBuffer(3_000L)
-                        if (inIdx >= 0) {
-                            val inBuf = codec.getInputBuffer(inIdx)
-                            if (inBuf != null) {
-                                val sz = extractor.readSampleData(inBuf, 0)
-                                if (sz < 0) {
-                                    codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                                    inputDone = true
-                                } else {
-                                    codec.queueInputBuffer(inIdx, 0, sz, extractor.sampleTime.coerceAtLeast(0L), 0)
-                                    extractor.advance()
+                    val fed = feedInputBuffers({ inputDone = true }, inputDone)
+                    var drained = false
+                    while (!outputDone) {
+                        val outIdx = codec.dequeueOutputBuffer(info, 0L)
+                        when {
+                            outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                                drained = true
+                                handleFormatChanged()
+                            }
+                            outIdx >= 0 -> {
+                                drained = true
+                                tryAgainLoops = 0
+                                val outBuf = codec.getOutputBuffer(outIdx)
+                                if (outBuf != null && info.size > 0) {
+                                    processOutputBuffer(outBuf)
+                                }
+                                codec.releaseOutputBuffer(outIdx, false)
+                                if (onPartial != null && fallbackBuilder == null && currentBucket - reportedBucket >= reportInterval) {
+                                    reportedBucket = currentBucket
+                                    WaveformPartialHelper.buildPartialSnapshot(peaks, reportedBucket)?.let { snap ->
+                                        if (firstBarMs < 0L) firstBarMs = System.currentTimeMillis() - startMs
+                                        onPartial(snap)
+                                    }
+                                }
+                                if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                                    outputDone = true
                                 }
                             }
+                            else -> break
                         }
                     }
-                    val outIdx = codec.dequeueOutputBuffer(info, 3_000L)
-                    when {
-                        outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                            val outFmt = codec.outputFormat
-                            val newSr = if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-                                outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
-                            } else sampleRate
-                            val newCh = if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-                                outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 8)
-                            } else channelCount
-                            isFloatPcm = outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
-                                outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING) == android.media.AudioFormat.ENCODING_PCM_FLOAT
-                            if (!anySamples && (newSr != sampleRate || newCh != channelCount)) {
-                                sampleRate = newSr
-                                channelCount = newCh
-                                if (durationUs > 0L) {
-                                    val newTotal = maxOf(buckets.toLong(), (durationUs * sampleRate / 1_000_000L) * channelCount)
-                                    perBucket = maxOf(1L, newTotal / buckets)
-                                    nextBoundary = perBucket
+                    if (!outputDone && !fed && !drained) {
+                        val waitIdx = codec.dequeueOutputBuffer(info, 1_000L)
+                        when {
+                            waitIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> handleFormatChanged()
+                            waitIdx >= 0 -> {
+                                tryAgainLoops = 0
+                                val outBuf = codec.getOutputBuffer(waitIdx)
+                                if (outBuf != null && info.size > 0) {
+                                    processOutputBuffer(outBuf)
+                                }
+                                codec.releaseOutputBuffer(waitIdx, false)
+                                if (onPartial != null && fallbackBuilder == null && currentBucket - reportedBucket >= reportInterval) {
+                                    reportedBucket = currentBucket
+                                    WaveformPartialHelper.buildPartialSnapshot(peaks, reportedBucket)?.let { snap ->
+                                        if (firstBarMs < 0L) firstBarMs = System.currentTimeMillis() - startMs
+                                        onPartial(snap)
+                                    }
+                                }
+                                if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                                    outputDone = true
                                 }
                             }
-                        }
-                        outIdx >= 0 -> {
-                            tryAgainLoops = 0
-                            val outBuf = codec.getOutputBuffer(outIdx)
-                            if (outBuf != null && info.size > 0) {
-                                outBuf.position(info.offset)
-                                outBuf.limit(info.offset + info.size)
-                                outBuf.order(ByteOrder.LITTLE_ENDIAN)
-                                if (fallbackBuilder != null) {
-                                    val ch = channelCount.coerceAtLeast(1)
-                                    if (isFloatPcm) {
-                                        val fb = outBuf.asFloatBuffer()
-                                        val count = fb.remaining()
-                                        if (count > 0) anySamples = true
-                                        var k = 0
-                                        while (k < count) {
-                                            fallbackBuilder.pushMono(fb.get(k))
-                                            k += ch
-                                        }
-                                    } else {
-                                        val sb = outBuf.asShortBuffer()
-                                        val count = sb.remaining()
-                                        if (count > 0) anySamples = true
-                                        val inv = 1f / 32768f
-                                        var k = 0
-                                        while (k < count) {
-                                            fallbackBuilder.pushMono(sb.get(k) * inv)
-                                            k += ch
-                                        }
-                                    }
-                                } else if (isFloatPcm) {
-                                    val fb = outBuf.asFloatBuffer()
-                                    val count = fb.remaining()
-                                    if (count > 0) anySamples = true
-                                    var k = 0
-                                    while (k < count) {
-                                        while (sampleIndex >= nextBoundary && currentBucket < buckets - 1) {
-                                            currentBucket++
-                                            nextBoundary += perBucket
-                                        }
-                                        val v = kotlin.math.abs(fb.get(k))
-                                        if (v > peaks[currentBucket]) peaks[currentBucket] = v
-                                        sampleIndex++
-                                        k++
-                                    }
-                                } else {
-                                    val sb = outBuf.asShortBuffer()
-                                    val count = sb.remaining()
-                                    if (count > 0) anySamples = true
-                                    val inv = 1f / 32768f
-                                    var maxInChunk = (peaks[currentBucket] * 32768f).toInt()
-                                    var k = 0
-                                    while (k < count) {
-                                        if (sampleIndex >= nextBoundary && currentBucket < buckets - 1) {
-                                            peaks[currentBucket] = (maxInChunk * inv).coerceAtMost(1.5f)
-                                            currentBucket++
-                                            nextBoundary += perBucket
-                                            maxInChunk = (peaks[currentBucket] * 32768f).toInt()
-                                        }
-                                        val s = sb.get(k).toInt()
-                                        val a = if (s < 0) -s else s
-                                        if (a > maxInChunk) maxInChunk = a
-                                        sampleIndex++
-                                        k++
-                                    }
-                                    peaks[currentBucket] = (maxInChunk * inv).coerceAtMost(1.5f)
-                                }
+                            inputDone -> {
+                                tryAgainLoops++
+                                if (tryAgainLoops > 60) outputDone = true
                             }
-                            codec.releaseOutputBuffer(outIdx, false)
-                            if (onPartial != null && fallbackBuilder == null && currentBucket - reportedBucket >= reportInterval) {
-                                reportedBucket = currentBucket
-                                WaveformPartialHelper.buildPartialSnapshot(peaks, reportedBucket)?.let { snap ->
-                                    if (firstBarMs < 0L) firstBarMs = System.currentTimeMillis() - startMs
-                                    onPartial(snap)
-                                }
-                            }
-                            if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                                outputDone = true
-                            }
-                        }
-                        outIdx == MediaCodec.INFO_TRY_AGAIN_LATER && inputDone -> {
-                            tryAgainLoops++
-                            if (tryAgainLoops > 40) outputDone = true
                         }
                     }
                 }
                 if (fallbackBuilder != null) {
                     val built = fallbackBuilder.build()
                     val fullMs = System.currentTimeMillis() - startMs
-                    TempoDiag.d("waveform firstBarMs=${if (firstBarMs < 0) fullMs else firstBarMs} fullMs=$fullMs mode=fallback lowPrio=$lowPriority track=$trackTitle ok=${built != null}")
+                    TempoDiag.d(
+                        "waveform firstBarMs=${if (firstBarMs < 0) fullMs else firstBarMs} fullMs=$fullMs " +
+                            "mode=fallback mime=$mime lowPrio=$lowPriority track=$trackTitle ok=${built != null}"
+                    )
                     return built
                 }
             }
@@ -1016,7 +1173,7 @@ object AudioContextIntelligence {
             val fullMs = System.currentTimeMillis() - startMs
             TempoDiag.d(
                 "waveform firstBarMs=${if (firstBarMs < 0) fullMs else firstBarMs} fullMs=$fullMs " +
-                    "mode=${if (useSeekSampling) "seek" else "seq"} lowPrio=$lowPriority track=$trackTitle ok=${normalized != null}"
+                    "mode=${if (useSeekSampling) "seek" else "seq"} mime=$mime lowPrio=$lowPriority track=$trackTitle ok=${normalized != null}"
             )
             return normalized
         } catch (_: Exception) {

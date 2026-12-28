@@ -631,13 +631,13 @@ private fun NumberedTrackRow(
 
     val rowBg = when {
         !isCurrent -> Color.Transparent
-        palette.isCleanLight -> palette.surfaceRaised
-        palette.isLight -> palette.surfaceHigh.copy(alpha = 0.72f)
-        else -> palette.primaryContainer.copy(alpha = if (palette.isLiquidGlass) 0.42f else 0.56f)
+        palette.isCleanLight -> palette.primary.copy(alpha = 0.08f)
+        palette.isLight -> palette.primary.copy(alpha = 0.12f)
+        else -> palette.primary.copy(alpha = 0.15f)
     }
     val effectiveBg = if (isCurrent) CoverPalette.compositeOver(rowBg, pageBg) else pageBg
     val activeTitleColor = CoverPalette.ensureContrast(
-        if (isCurrent && !palette.isCleanLight) palette.primaryHighlight else palette.inkPrimary,
+        palette.inkPrimary,
         effectiveBg,
         4.5
     )
@@ -654,10 +654,20 @@ private fun NumberedTrackRow(
             .clip(RoundedCornerShape(14.dp))
             .background(rowBg)
             .clickable(onClick = onClick)
-            .padding(start = 10.dp, end = 2.dp, top = 10.dp, bottom = 10.dp)
+            .padding(start = if (isCurrent) 4.dp else 10.dp, end = 2.dp, top = 10.dp, bottom = 10.dp)
             .testTag("detail_track_row_${track.id}"),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        if (isCurrent) {
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .height(28.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(eqColor)
+            )
+            Spacer(Modifier.width(5.dp))
+        }
         Box(
             modifier = Modifier.width(30.dp),
             contentAlignment = Alignment.Center
@@ -672,7 +682,7 @@ private fun NumberedTrackRow(
                 Text(
                     text = formatTrackNumber(index),
                     style = MonoTimeStyle.copy(fontWeight = FontWeight.Medium),
-                    color = activeTitleColor
+                    color = rowSubColor
                 )
             }
         }

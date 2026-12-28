@@ -732,9 +732,9 @@ fun TempoLiquidScrubber(
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(if (showGlassThumb) 28.dp else trackHeight)
+                    .height(if (showGlassThumb) 28.dp else 20.dp)
             ) {
-                val trackH = if (showGlassThumb) trackHeight.toPx() else size.height
+                val trackH = trackHeight.toPx()
                 val topY = (size.height - trackH) / 2f
                 val midY = size.height / 2f
                 val r = trackH / 2f
@@ -748,9 +748,11 @@ fun TempoLiquidScrubber(
                 val fillW = size.width * displayFraction
                 if (fillW > 0f) {
                     drawRoundRect(
-                        brush = Brush.horizontalGradient(
-                            colors = listOf(activeColor, secondaryColor)
-                        ),
+                        brush = if (showGlassThumb) {
+                            Brush.horizontalGradient(colors = listOf(activeColor, secondaryColor))
+                        } else {
+                            Brush.horizontalGradient(colors = listOf(activeColor, activeColor))
+                        },
                         topLeft = Offset(0f, topY),
                         size = Size(fillW, trackH),
                         cornerRadius = CornerRadius(r, r)
@@ -801,11 +803,13 @@ fun TempoLiquidScrubber(
                         center = center,
                         style = Stroke(width = 1.3.dp.toPx())
                     )
-                } else if (thumbScale > 0.02f) {
+                } else {
+                    val solidR = (if (isDragging) 9.dp else 6.dp).toPx()
+                    val cx = fillW.coerceIn(solidR, (size.width - solidR).coerceAtLeast(solidR))
                     drawCircle(
                         color = activeColor,
-                        radius = (size.height * 0.72f) * thumbScale,
-                        center = Offset(fillW.coerceIn(r, size.width - r), size.height / 2f)
+                        radius = solidR,
+                        center = Offset(cx, midY)
                     )
                 }
             }

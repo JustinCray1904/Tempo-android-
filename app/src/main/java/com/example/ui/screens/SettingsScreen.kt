@@ -42,8 +42,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -93,6 +96,7 @@ fun SettingsScreen(
     savedAudioFolders: List<Pair<String, String>> = emptyList(),
     savedVideoFolders: List<Pair<String, String>> = emptyList(),
     onSetThemeMode: (TempoThemeMode) -> Unit,
+    onSetThemeModeWithOrigin: ((TempoThemeMode, Offset?) -> Unit)? = null,
     onSetAccentColor: (TempoAccentColor) -> Unit,
     onSetPerformanceMode: (Boolean) -> Unit,
     onSetAnimationIntensity: (AnimationIntensity) -> Unit,
@@ -206,9 +210,13 @@ fun SettingsScreen(
                                         ThemePreviewTile(
                                             mode = mode,
                                             selected = selected,
-                                            onClick = {
+                                            onClickWithOrigin = { origin ->
                                                 motion.confirm(haptics)
-                                                onSetThemeMode(mode)
+                                                if (onSetThemeModeWithOrigin != null) {
+                                                    onSetThemeModeWithOrigin(mode, origin)
+                                                } else {
+                                                    onSetThemeMode(mode)
+                                                }
                                             },
                                             modifier = Modifier.weight(1f)
                                         )
@@ -1164,10 +1172,11 @@ private fun SettingsToggleRow(
 private fun ThemePreviewTile(
     mode: TempoThemeMode,
     selected: Boolean,
-    onClick: () -> Unit,
+    onClickWithOrigin: (Offset?) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalTempoPalette.current
+    var tileCenterInRoot by remember { mutableStateOf<Offset?>(null) }
 
     val previewBrush = when (mode) {
         TempoThemeMode.DARK -> Brush.linearGradient(listOf(Color(0xFF0A0A0F), Color(0xFF1E2235)))
@@ -1192,6 +1201,13 @@ private fun ThemePreviewTile(
 
     Column(
         modifier = modifier
+            .onGloballyPositioned { coords ->
+                val pos = coords.positionInRoot()
+                tileCenterInRoot = Offset(
+                    pos.x + coords.size.width * 0.5f,
+                    pos.y + coords.size.height * 0.5f
+                )
+            }
             .tempoPressScale(targetScale = 0.95f)
             .clip(RoundedCornerShape(16.dp))
             .background(if (selected) palette.primaryContainer else palette.surfaceHigh.copy(alpha = 0.35f))
@@ -1200,7 +1216,7 @@ private fun ThemePreviewTile(
                 color = if (selected) palette.primary else palette.border,
                 shape = RoundedCornerShape(16.dp)
             )
-            .clickable(onClick = onClick)
+            .clickable { onClickWithOrigin(tileCenterInRoot) }
             .padding(10.dp)
             .testTag("theme_option_${mode.name.lowercase()}"),
         horizontalAlignment = Alignment.CenterHorizontally
