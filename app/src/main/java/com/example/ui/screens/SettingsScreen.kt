@@ -684,8 +684,8 @@ fun SettingsScreen(
                     SettingsToggleRow(
                         icon = TempoIconRef.Res(if (prefs.liveVisualizerEnabled && !prefs.performanceModeEnabled) R.drawable.ic_ui_graphic_eq_filled else R.drawable.ic_ui_graphic_eq),
                         iconTint = palette.primary,
-                        title = "Live visualizer",
-                        subtitle = "Beat-reactive halo around cover",
+                        title = "Now Playing visualizer",
+                        subtitle = "Turn off to stop live audio analysis & bars",
                         checked = prefs.liveVisualizerEnabled && !prefs.performanceModeEnabled,
                         enabled = !prefs.performanceModeEnabled,
                         onCheckedChange = onSetLiveVisualizer

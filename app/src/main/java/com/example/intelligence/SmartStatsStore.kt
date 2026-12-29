@@ -22,6 +22,7 @@ data class TrackListenStats(
     val outroSkips: Int = 0,
     val totalScore: Float = 0f,
     val lastPlayedMs: Long = 0L,
+    val lastHeardMs: Long = 0L,
     val firstSeenMs: Long = System.currentTimeMillis()
 ) {
     val completionPercent: Int
@@ -169,6 +170,7 @@ object SmartStatsEngine {
                     outroSkips = existing.outroSkips + fbStats.outroSkips,
                     totalScore = existing.totalScore + fbStats.totalScore,
                     lastPlayedMs = maxOf(existing.lastPlayedMs, fbStats.lastPlayedMs),
+                    lastHeardMs = maxOf(existing.lastHeardMs, fbStats.lastHeardMs),
                     firstSeenMs = minOf(existing.firstSeenMs, fbStats.firstSeenMs)
                 )
             }
@@ -255,13 +257,15 @@ object SmartStatsEngine {
                 playCount = prev.playCount + 1,
                 outroSkips = prev.outroSkips + 1,
                 totalScore = prev.totalScore + 0.5f,
-                lastPlayedMs = nowMs
+                lastPlayedMs = nowMs,
+                lastHeardMs = maxOf(prev.lastHeardMs, nowMs)
             )
             clamped >= 0.75f -> prev.copy(
                 playCount = prev.playCount + 1,
                 completions = prev.completions + 1,
                 totalScore = prev.totalScore + 2.0f,
-                lastPlayedMs = nowMs
+                lastPlayedMs = nowMs,
+                lastHeardMs = maxOf(prev.lastHeardMs, nowMs)
             )
             clamped < 0.15f -> prev.copy(
                 earlySkips = prev.earlySkips + 1,
@@ -271,11 +275,13 @@ object SmartStatsEngine {
             clamped >= 0.45f -> prev.copy(
                 playCount = prev.playCount + 1,
                 totalScore = prev.totalScore + 0.6f,
-                lastPlayedMs = nowMs
+                lastPlayedMs = nowMs,
+                lastHeardMs = maxOf(prev.lastHeardMs, nowMs)
             )
             else -> prev.copy(
                 totalScore = prev.totalScore + 0.15f,
-                lastPlayedMs = nowMs
+                lastPlayedMs = nowMs,
+                lastHeardMs = maxOf(prev.lastHeardMs, nowMs)
             )
         }
 
@@ -323,6 +329,69 @@ object SmartStatsEngine {
                     .thenByDescending { it.second.lastPlayedMs }
             )
             .firstOrNull()
+    }
+
+    /**
+     * Most Played list: tracks with at least [minPlayCount] plays (inclusive, default 5;
+     * a play requires listening to >= 45%), sorted highest count first, deduplicated by hash.
+     */
+    fun mostPlayedList(
+        tracks: List<Track>,
+        snapshot: SmartStatsSnapshot,
+        hashFor: (Track) -> String,
+        minPlayCount: Int = 5,
+        limit: Int = 50
+    ): List<Pair<Track, TrackListenStats>> {
+        val seenHashes = HashSet<String>()
+        return tracks
+            .asSequence()
+            .mapNotNull { track ->
+                val hash = hashFor(track)
+                val stats = snapshot.statsByHash[hash] ?: return@mapNotNull null
+                if (stats.playCount < minPlayCount) return@mapNotNull null
+                Triple(hash, track, stats)
+            }
+            .sortedWith(
+                compareByDescending<Triple<String, Track, TrackListenStats>> { it.third.playCount }
+                    .thenByDescending { it.third.totalScore }
+                    .thenByDescending { it.third.lastHeardMs }
+                    .thenByDescending { it.third.lastPlayedMs }
+            )
+            .filter { seenHashes.add(it.first) }
+            .take(limit)
+            .map { it.second to it.third }
+            .toList()
+    }
+
+    /**
+     * Recently Played list: tracks heard to >= 15%, newest first, no duplicates, capped at [limit].
+     * Preserves legacy pre-Round-4 played tracks if [TrackListenStats.lastHeardMs] is 0.
+     */
+    fun recentlyPlayedList(
+        tracks: List<Track>,
+        snapshot: SmartStatsSnapshot,
+        hashFor: (Track) -> String,
+        limit: Int = 100
+    ): List<Track> {
+        val seenHashes = HashSet<String>()
+        return tracks
+            .asSequence()
+            .mapNotNull { track ->
+                val hash = hashFor(track)
+                val stats = snapshot.statsByHash[hash] ?: return@mapNotNull null
+                val heardAt = when {
+                    stats.lastHeardMs > 0L -> stats.lastHeardMs
+                    stats.playCount > 0 || stats.completions > 0 || stats.outroSkips > 0 -> stats.lastPlayedMs
+                    else -> 0L
+                }
+                if (heardAt <= 0L) return@mapNotNull null
+                Triple(hash, track, heardAt)
+            }
+            .sortedByDescending { it.third }
+            .filter { seenHashes.add(it.first) }
+            .take(limit)
+            .map { it.second }
+            .toList()
     }
 
     /**

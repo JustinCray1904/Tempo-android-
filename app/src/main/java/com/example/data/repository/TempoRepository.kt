@@ -226,14 +226,32 @@ class TempoRepository(private val context: Context) {
         }
 
         val toUpsert = scanned.mapNotNull { track ->
-            val entity = scanner.trackToCachedEntity(track)
-            val prev = cachedById[entity.id]
+            val prev = cachedById[track.id]
+            val mergedTrack = if (track.albumArtUri == null && prev?.albumArtUri != null) {
+                track.copy(albumArtUri = prev.albumArtUri)
+            } else {
+                track
+            }
+            val entity = scanner.trackToCachedEntity(mergedTrack)
             if (prev == null || prev != entity) entity else null
         }
         if (toUpsert.isNotEmpty()) {
             dao.upsertCachedAudio(toUpsert)
         }
-        scanned
+        scanned.map { track ->
+            val prev = cachedById[track.id]
+            if (track.albumArtUri == null && prev?.albumArtUri != null) {
+                track.copy(albumArtUri = prev.albumArtUri)
+            } else {
+                track
+            }
+        }
+    }
+
+    suspend fun fillMissingArtworkInBackground(tracks: List<Track>) = withContext(Dispatchers.IO) {
+        scanner.fillMissingArtwork(tracks) { id, artUri ->
+            dao.updateCachedAudioArtworkUri(id, artUri)
+        }
     }
 
     suspend fun scanDeviceAudio(): List<Track> = reconcileDeviceAudioDelta()

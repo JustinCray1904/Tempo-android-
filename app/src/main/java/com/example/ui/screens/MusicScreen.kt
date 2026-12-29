@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -80,6 +81,7 @@ import com.example.data.model.Track
 import com.example.data.model.formatDuration
 import com.example.ui.components.AnimatedEqualizerBars
 import com.example.ui.components.CollectionDetailPage
+import com.example.ui.components.CollectionDrawerSheet
 import com.example.ui.components.SlidingUnderlineTabs
 import com.example.ui.components.TempoArtwork
 import com.example.ui.components.TempoBreathingEmptyEmblem
@@ -133,6 +135,8 @@ fun MusicScreen(
     selectedMood: SmartMoodCategory = SmartMoodCategory.ALL,
     sortOrder: AudioSortOrder = AudioSortOrder.TITLE_ASC,
     mostPlayed: Pair<Track, TrackListenStats>? = null,
+    mostPlayedTracks: List<Pair<Track, TrackListenStats>> = emptyList(),
+    recentlyPlayedTracks: List<Track> = emptyList(),
     forgottenGems: List<Track> = emptyList(),
     artworkRevisions: Map<String, Int> = emptyMap(),
     hashForTrack: (Track) -> String = { it.id },
@@ -179,6 +183,7 @@ fun MusicScreen(
     var versionsSheetStacked by remember { mutableStateOf<StackedTrack?>(null) }
     var showFilterSheet by remember { mutableStateOf(false) }
     var showSortSheet by remember { mutableStateOf(false) }
+    var statsDetailPage by remember { mutableStateOf<StatsDetailType?>(null) }
 
     Column(
         modifier = Modifier
@@ -410,7 +415,11 @@ fun MusicScreen(
                         selectedMood = selectedMood,
                         sortOrder = sortOrder,
                         mostPlayed = if (searchQuery.isEmpty()) mostPlayed else null,
+                        mostPlayedTracks = if (searchQuery.isEmpty()) mostPlayedTracks else emptyList(),
+                        recentlyPlayedTracks = if (searchQuery.isEmpty()) recentlyPlayedTracks else emptyList(),
                         forgottenGems = if (searchQuery.isEmpty()) forgottenGems else emptyList(),
+                        onOpenMostPlayed = { statsDetailPage = StatsDetailType.MOST_PLAYED },
+                        onOpenRecentlyPlayed = { statsDetailPage = StatsDetailType.RECENTLY_PLAYED },
                         currentTrackUri = currentTrackUri,
                         isPlaying = isPlaying,
                         bottomContentPadding = bottomContentPadding,
@@ -459,116 +468,188 @@ fun MusicScreen(
         }
     }
 
-    // Full-screen Album detail overlay matching Phase 3 layout
-    selectedAlbum?.let { album ->
-        val coverTrackHash = album.tracks.firstOrNull()?.let(hashForTrack)
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    if (palette.isLiquidGlass) {
-                        androidx.compose.ui.graphics.lerp(Color(0xFF12131A), palette.background.copy(alpha = 1f), 0.20f).copy(alpha = 1f)
-                    } else palette.background
+    // Full-page Most Played / Recently Played detail screens (matching playlist detail layout)
+    when (statsDetailPage) {
+        StatsDetailType.MOST_PLAYED -> {
+            val mpTracks = remember(mostPlayedTracks) { mostPlayedTracks.map { it.first } }
+            val playCountByUri = remember(mostPlayedTracks) {
+                mostPlayedTracks.associate { (t, s) -> t.uri to s.playCount }
+            }
+            val coverTrack = mpTracks.firstOrNull()
+            val coverTrackHash = coverTrack?.let(hashForTrack)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        if (palette.isLiquidGlass) {
+                            androidx.compose.ui.graphics.lerp(Color(0xFF12131A), palette.background.copy(alpha = 1f), 0.20f).copy(alpha = 1f)
+                        } else palette.background
+                    )
+            ) {
+                CollectionDetailPage(
+                    typeLabel = "Top Songs",
+                    metaSummary = "${mpTracks.size} ${if (mpTracks.size == 1) "song" else "songs"} • 5+ plays",
+                    title = "Most played",
+                    subtitle = "Your highest-play tracks",
+                    coverArtUri = coverTrack?.albumArtUri,
+                    coverTrackHash = coverTrackHash,
+                    coverRevision = coverTrackHash?.let { artworkRevisions[it] ?: 0 } ?: 0,
+                    tracks = mpTracks,
+                    currentTrackUri = currentTrackUri,
+                    isPlaying = isPlaying,
+                    bottomContentPadding = bottomContentPadding,
+                    backTestTag = "most_played_detail_back",
+                    searchTestTag = "most_played_detail_search",
+                    emptyTitle = "No top songs yet",
+                    emptyMessage = "Play a song at least 5 times to see it here.",
+                    onBack = { statsDetailPage = null },
+                    onPlayTrack = { list, idx -> onPlayTracks(list, idx) },
+                    onShufflePlay = { list -> if (list.isNotEmpty()) onTrueShuffle(list) },
+                    onToggleFavorite = onToggleFavorite,
+                    onAddToPlaylist = { track -> addToPlaylistTrack = track },
+                    onEnqueueNext = onEnqueueNext,
+                    onShareTrack = onShareTrack,
+                    onTrackDetails = { track -> detailsTrack = track },
+                    trackSubtitleOverride = { track ->
+                        val plays = playCountByUri[track.uri]
+                        if (plays != null) {
+                            val playLabel = if (plays == 1) "1 play" else "$plays plays"
+                            "${track.artist} • $playLabel • ${formatDuration(track.durationMs)}"
+                        } else null
+                    }
                 )
-        ) {
-            CollectionDetailPage(
-                typeLabel = "Album",
-                metaSummary = "${album.trackCount} ${if (album.trackCount == 1) "song" else "songs"}",
-                title = album.title,
-                subtitle = album.artist,
-                coverArtUri = album.albumArtUri,
-                coverTrackHash = coverTrackHash,
-                coverRevision = coverTrackHash?.let { artworkRevisions[it] ?: 0 } ?: 0,
-                tracks = album.tracks,
-                currentTrackUri = currentTrackUri,
-                isPlaying = isPlaying,
-                bottomContentPadding = bottomContentPadding,
-                backTestTag = "album_detail_back",
-                searchTestTag = "album_detail_search",
-                onBack = { selectedAlbum = null },
-                onPlayTrack = { list, idx -> onPlayTracks(list, idx) },
-                onShufflePlay = { list -> if (list.isNotEmpty()) onTrueShuffle(list) },
-                actionIcons = {
-                    IconButton(onClick = { album.tracks.firstOrNull()?.let { addToPlaylistTrack = it } }) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_ui_playlist_add),
-                            contentDescription = "Add album track to playlist",
-                            tint = palette.inkPrimary,
-                            modifier = Modifier.size(21.dp)
-                        )
-                    }
-                    IconButton(onClick = { album.tracks.firstOrNull()?.let(onStartRadio) }) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_ui_radio),
-                            contentDescription = "Start album radio",
-                            tint = palette.inkPrimary,
-                            modifier = Modifier.size(21.dp)
-                        )
-                    }
-                },
-                onToggleFavorite = onToggleFavorite,
-                onAddToPlaylist = { track -> addToPlaylistTrack = track },
-                onEnqueueNext = onEnqueueNext,
-                onShareTrack = onShareTrack,
-                onTrackDetails = { track -> detailsTrack = track }
-            )
+            }
         }
+        StatsDetailType.RECENTLY_PLAYED -> {
+            val coverTrack = recentlyPlayedTracks.firstOrNull()
+            val coverTrackHash = coverTrack?.let(hashForTrack)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        if (palette.isLiquidGlass) {
+                            androidx.compose.ui.graphics.lerp(Color(0xFF12131A), palette.background.copy(alpha = 1f), 0.20f).copy(alpha = 1f)
+                        } else palette.background
+                    )
+            ) {
+                CollectionDetailPage(
+                    typeLabel = "History",
+                    metaSummary = "${recentlyPlayedTracks.size} ${if (recentlyPlayedTracks.size == 1) "song" else "songs"}",
+                    title = "Recently played",
+                    subtitle = "Newest first",
+                    coverArtUri = coverTrack?.albumArtUri,
+                    coverTrackHash = coverTrackHash,
+                    coverRevision = coverTrackHash?.let { artworkRevisions[it] ?: 0 } ?: 0,
+                    tracks = recentlyPlayedTracks,
+                    currentTrackUri = currentTrackUri,
+                    isPlaying = isPlaying,
+                    bottomContentPadding = bottomContentPadding,
+                    backTestTag = "recently_played_detail_back",
+                    searchTestTag = "recently_played_detail_search",
+                    emptyTitle = "No recent listening yet",
+                    emptyMessage = "Listen to at least 15% of a song to see it here.",
+                    onBack = { statsDetailPage = null },
+                    onPlayTrack = { list, idx -> onPlayTracks(list, idx) },
+                    onShufflePlay = { list -> if (list.isNotEmpty()) onTrueShuffle(list) },
+                    onToggleFavorite = onToggleFavorite,
+                    onAddToPlaylist = { track -> addToPlaylistTrack = track },
+                    onEnqueueNext = onEnqueueNext,
+                    onShareTrack = onShareTrack,
+                    onTrackDetails = { track -> detailsTrack = track }
+                )
+            }
+        }
+        null -> Unit
     }
 
-    // Full-screen Artist detail overlay matching Phase 3 layout
+    // Expandable Album drawer over the library (60% -> full screen, solid background, Mini Player stays usable)
+    selectedAlbum?.let { album ->
+        val coverTrackHash = album.tracks.firstOrNull()?.let(hashForTrack)
+        CollectionDrawerSheet(
+            typeLabel = "Album",
+            metaSummary = "${album.trackCount} ${if (album.trackCount == 1) "song" else "songs"}",
+            title = album.title,
+            subtitle = album.artist,
+            coverArtUri = album.albumArtUri,
+            coverTrackHash = coverTrackHash,
+            coverRevision = coverTrackHash?.let { artworkRevisions[it] ?: 0 } ?: 0,
+            tracks = album.tracks,
+            currentTrackUri = currentTrackUri,
+            isPlaying = isPlaying,
+            bottomContentPadding = bottomContentPadding,
+            drawerTestTag = "album_drawer",
+            onDismiss = { selectedAlbum = null },
+            onPlayTrack = { list, idx -> onPlayTracks(list, idx) },
+            onShufflePlay = { list -> if (list.isNotEmpty()) onTrueShuffle(list) },
+            actionIcons = {
+                IconButton(onClick = { album.tracks.firstOrNull()?.let { addToPlaylistTrack = it } }) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_ui_playlist_add),
+                        contentDescription = "Add album track to playlist",
+                        tint = palette.inkPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                IconButton(onClick = { album.tracks.firstOrNull()?.let(onStartRadio) }) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_ui_radio),
+                        contentDescription = "Start album radio",
+                        tint = palette.inkPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            },
+            onToggleFavorite = onToggleFavorite,
+            onAddToPlaylist = { track -> addToPlaylistTrack = track },
+            onEnqueueNext = onEnqueueNext,
+            onShareTrack = onShareTrack,
+            onTrackDetails = { track -> detailsTrack = track }
+        )
+    }
+
+    // Expandable Artist drawer over the library (60% -> full screen, solid background, Mini Player stays usable)
     selectedArtist?.let { artist ->
         val coverTrackHash = artist.tracks.firstOrNull()?.let(hashForTrack)
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    if (palette.isLiquidGlass) {
-                        androidx.compose.ui.graphics.lerp(Color(0xFF12131A), palette.background.copy(alpha = 1f), 0.20f).copy(alpha = 1f)
-                    } else palette.background
-                )
-        ) {
-            CollectionDetailPage(
-                typeLabel = "Artist",
-                metaSummary = "${artist.albumCount} ${if (artist.albumCount == 1) "album" else "albums"} • ${artist.trackCount} ${if (artist.trackCount == 1) "song" else "songs"}",
-                title = artist.name,
-                subtitle = "",
-                coverArtUri = artist.albumArtUri,
-                coverTrackHash = coverTrackHash,
-                coverRevision = coverTrackHash?.let { artworkRevisions[it] ?: 0 } ?: 0,
-                tracks = artist.tracks,
-                currentTrackUri = currentTrackUri,
-                isPlaying = isPlaying,
-                bottomContentPadding = bottomContentPadding,
-                backTestTag = "artist_detail_back",
-                searchTestTag = "artist_detail_search",
-                onBack = { selectedArtist = null },
-                onPlayTrack = { list, idx -> onPlayTracks(list, idx) },
-                onShufflePlay = { list -> if (list.isNotEmpty()) onTrueShuffle(list) },
-                actionIcons = {
-                    IconButton(onClick = { artist.tracks.firstOrNull()?.let { addToPlaylistTrack = it } }) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_ui_playlist_add),
-                            contentDescription = "Add artist track to playlist",
-                            tint = palette.inkPrimary,
-                            modifier = Modifier.size(21.dp)
-                        )
-                    }
-                    IconButton(onClick = { artist.tracks.firstOrNull()?.let(onStartRadio) }) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_ui_radio),
-                            contentDescription = "Start artist radio",
-                            tint = palette.inkPrimary,
-                            modifier = Modifier.size(21.dp)
-                        )
-                    }
-                },
-                onToggleFavorite = onToggleFavorite,
-                onAddToPlaylist = { track -> addToPlaylistTrack = track },
-                onEnqueueNext = onEnqueueNext,
-                onShareTrack = onShareTrack,
-                onTrackDetails = { track -> detailsTrack = track }
-            )
-        }
+        CollectionDrawerSheet(
+            typeLabel = "Artist",
+            metaSummary = "${artist.albumCount} ${if (artist.albumCount == 1) "album" else "albums"} • ${artist.trackCount} ${if (artist.trackCount == 1) "song" else "songs"}",
+            title = artist.name,
+            subtitle = "",
+            coverArtUri = artist.albumArtUri,
+            coverTrackHash = coverTrackHash,
+            coverRevision = coverTrackHash?.let { artworkRevisions[it] ?: 0 } ?: 0,
+            tracks = artist.tracks,
+            currentTrackUri = currentTrackUri,
+            isPlaying = isPlaying,
+            bottomContentPadding = bottomContentPadding,
+            drawerTestTag = "artist_drawer",
+            onDismiss = { selectedArtist = null },
+            onPlayTrack = { list, idx -> onPlayTracks(list, idx) },
+            onShufflePlay = { list -> if (list.isNotEmpty()) onTrueShuffle(list) },
+            actionIcons = {
+                IconButton(onClick = { artist.tracks.firstOrNull()?.let { addToPlaylistTrack = it } }) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_ui_playlist_add),
+                        contentDescription = "Add artist track to playlist",
+                        tint = palette.inkPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                IconButton(onClick = { artist.tracks.firstOrNull()?.let(onStartRadio) }) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_ui_radio),
+                        contentDescription = "Start artist radio",
+                        tint = palette.inkPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            },
+            onToggleFavorite = onToggleFavorite,
+            onAddToPlaylist = { track -> addToPlaylistTrack = track },
+            onEnqueueNext = onEnqueueNext,
+            onShareTrack = onShareTrack,
+            onTrackDetails = { track -> detailsTrack = track }
+        )
     }
 
     // Add to playlist picker
@@ -1017,7 +1098,11 @@ private fun SongsList(
     selectedMood: SmartMoodCategory,
     sortOrder: AudioSortOrder,
     mostPlayed: Pair<Track, TrackListenStats>?,
+    mostPlayedTracks: List<Pair<Track, TrackListenStats>> = emptyList(),
+    recentlyPlayedTracks: List<Track> = emptyList(),
     forgottenGems: List<Track>,
+    onOpenMostPlayed: () -> Unit = {},
+    onOpenRecentlyPlayed: () -> Unit = {},
     currentTrackUri: String?,
     isPlaying: Boolean,
     bottomContentPadding: Dp,
@@ -1043,8 +1128,8 @@ private fun SongsList(
 ) {
     val palette = LocalTempoPalette.current
     val motion = LocalMotionConfig.current
-    val heroTrack = mostPlayed?.first
-    val heroStats = mostPlayed?.second
+    val topMostPlayed = mostPlayedTracks.firstOrNull()?.first
+    val topRecent = recentlyPlayedTracks.firstOrNull()
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = initialScrollIndex,
         initialFirstVisibleItemScrollOffset = initialScrollOffset
@@ -1075,25 +1160,48 @@ private fun SongsList(
         ),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Strict Most Played Song Hero Card — only appears once a track exceeds 15 plays
-        if (heroTrack != null && heroStats != null) {
-            item(key = "most_played_hero") {
-                val heroHash = hashForTrack(heroTrack)
-                MostPlayedHeroCard(
-                    track = heroTrack,
-                    stats = heroStats,
-                    trackHash = heroHash,
-                    artworkRevision = artworkRevisions[heroHash] ?: 0,
-                    onPlay = {
-                        val idx = tracks.indexOfFirst { it.uri == heroTrack.uri }.coerceAtLeast(0)
-                        onPlayTracks(tracks.ifEmpty { listOf(heroTrack) }, idx)
-                    },
-                    onStartRadio = { onStartRadio(heroTrack) }
-                )
+        // Slim side-by-side Most played / Recently played shortcut pills (scroll away with list, hide while searching)
+        if (searchQuery.isEmpty() && (topMostPlayed != null || topRecent != null)) {
+            item(key = "stats_shortcuts") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (topMostPlayed != null) {
+                        val mpHash = hashForTrack(topMostPlayed)
+                        CompactStatsShortcutButton(
+                            label = "Most played",
+                            songTitle = topMostPlayed.title,
+                            artUri = topMostPlayed.albumArtUri,
+                            trackHash = mpHash,
+                            artworkRevision = artworkRevisions[mpHash] ?: 0,
+                            onClick = onOpenMostPlayed,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("shortcut_most_played")
+                        )
+                    }
+                    if (topRecent != null) {
+                        val recHash = hashForTrack(topRecent)
+                        CompactStatsShortcutButton(
+                            label = "Recently played",
+                            songTitle = topRecent.title,
+                            artUri = topRecent.albumArtUri,
+                            trackHash = recHash,
+                            artworkRevision = artworkRevisions[recHash] ?: 0,
+                            onClick = onOpenRecentlyPlayed,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("shortcut_recently_played")
+                        )
+                    }
+                }
             }
         }
 
-        // Play (dark), Shuffle (light), and DJ buttons in one row
+        // Play (dark), Shuffle (light), and DJ buttons in one row (~10% slimmer than 48.dp, preserving >=44.dp touch target)
         if (tracks.isNotEmpty()) {
             val playContainer = if (palette.isLight) palette.darkSurface else palette.primary
             val playContent = if (palette.isLight) palette.onDarkSurface else palette.onPrimary
@@ -1102,7 +1210,7 @@ private fun SongsList(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 6.dp),
+                        .padding(top = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Button(
@@ -1112,14 +1220,15 @@ private fun SongsList(
                             containerColor = playContainer,
                             contentColor = playContent
                         ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp)
+                            .heightIn(min = 44.dp)
                             .tempoPressScale()
                             .testTag("play_all_button")
                     ) {
-                        Icon(painterResource(R.drawable.ic_ui_play_circle_outline), null, modifier = Modifier.size(19.dp))
+                        Icon(painterResource(R.drawable.ic_ui_play_circle_outline), null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(5.dp))
                         Text("Play", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold), maxLines = 1)
                     }
@@ -1129,18 +1238,21 @@ private fun SongsList(
                         border = if (palette.isLiquidGlass) BorderStroke(1.dp, palette.borderSubtle) else null,
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp)
+                            .heightIn(min = 44.dp)
                             .tempoPressScale()
                             .clip(RoundedCornerShape(14.dp))
                             .clickable { onTrueShuffle(tracks) }
                             .testTag("shuffle_all_button")
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 44.dp)
+                                .padding(horizontal = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center
                         ) {
-                            Icon(painterResource(R.drawable.ic_ui_shuffle), null, tint = palette.inkPrimary, modifier = Modifier.size(17.dp))
+                            Icon(painterResource(R.drawable.ic_ui_shuffle), null, tint = palette.inkPrimary, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(5.dp))
                             Text("Shuffle", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold), color = palette.inkPrimary, maxLines = 1)
                         }
@@ -1150,14 +1262,16 @@ private fun SongsList(
                         color = if (palette.isCleanLight) palette.surfaceRaised else palette.primaryContainer.copy(alpha = if (palette.isLight) 0.72f else 0.50f),
                         border = if (palette.isLiquidGlass) BorderStroke(1.dp, palette.primary.copy(alpha = 0.45f)) else null,
                         modifier = Modifier
-                            .height(48.dp)
+                            .heightIn(min = 44.dp)
                             .tempoPressScale()
                             .clip(RoundedCornerShape(14.dp))
                             .clickable { onDjFlow(tracks) }
                             .testTag("dj_flow_button")
                     ) {
                         Box(
-                            modifier = Modifier.padding(horizontal = 18.dp),
+                            modifier = Modifier
+                                .heightIn(min = 44.dp)
+                                .padding(horizontal = 16.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
@@ -1171,7 +1285,7 @@ private fun SongsList(
             }
         }
 
-        // Sort & Filter row below Play / Shuffle / DJ
+        // Sort & Filter row below Play / Shuffle / DJ (~10% slimmer than 48.dp, preserving >=44.dp touch target)
         item(key = "filter_sort_bar") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1183,7 +1297,7 @@ private fun SongsList(
                     color = if (palette.isCleanLight) palette.surfaceRaised else palette.surface,
                     border = if (palette.isCleanLight) null else BorderStroke(1.dp, palette.cardBorderBrush()),
                     modifier = Modifier
-                        .height(48.dp)
+                        .heightIn(min = 44.dp)
                         .weight(1f)
                         .clip(RoundedCornerShape(999.dp))
                         .clickable { onOpenSort() }
@@ -1191,7 +1305,8 @@ private fun SongsList(
                 ) {
                     Row(
                         modifier = Modifier
-                            .fillMaxSize()
+                            .fillMaxWidth()
+                            .heightIn(min = 44.dp)
                             .padding(horizontal = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center
@@ -1200,9 +1315,9 @@ private fun SongsList(
                             painter = painterResource(R.drawable.ic_ui_sort),
                             contentDescription = "Sort",
                             tint = palette.inkSecondary,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(17.dp)
                         )
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(7.dp))
                         Text(
                             text = sortOrder.label,
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
@@ -1227,7 +1342,7 @@ private fun SongsList(
                         palette.cardBorderBrush(if (filterActive) palette.primary else null)
                     ),
                     modifier = Modifier
-                        .height(48.dp)
+                        .heightIn(min = 44.dp)
                         .weight(1f)
                         .clip(RoundedCornerShape(999.dp))
                         .clickable { onOpenFilter() }
@@ -1235,7 +1350,8 @@ private fun SongsList(
                 ) {
                     Row(
                         modifier = Modifier
-                            .fillMaxSize()
+                            .fillMaxWidth()
+                            .heightIn(min = 44.dp)
                             .padding(horizontal = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center
@@ -1248,9 +1364,9 @@ private fun SongsList(
                                 filterActive -> palette.primary
                                 else -> palette.inkSecondary
                             },
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(17.dp)
                         )
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(7.dp))
                         Text(
                             text = if (filterActive) "Filter: ${selectedMood.label}" else "Filter",
                             style = MaterialTheme.typography.labelLarge.copy(
@@ -1407,100 +1523,63 @@ private fun SongsList(
     }
 }
 
+private enum class StatsDetailType {
+    MOST_PLAYED,
+    RECENTLY_PLAYED
+}
+
 @Composable
-private fun MostPlayedHeroCard(
-    track: Track,
-    stats: TrackListenStats,
+private fun CompactStatsShortcutButton(
+    label: String,
+    songTitle: String,
+    artUri: String?,
     trackHash: String? = null,
     artworkRevision: Int = 0,
-    onPlay: () -> Unit,
-    onStartRadio: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val palette = LocalTempoPalette.current
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(24.dp))
-            .background(palette.cardSurfaceBrush(accentTint = palette.primary))
-            .border(1.dp, palette.cardBorderBrush(if (palette.isLiquidGlass) null else palette.primary.copy(alpha = 0.45f)), RoundedCornerShape(24.dp))
-            .clickable(onClick = onPlay)
-            .padding(14.dp)
-            .testTag("most_played_hero_card")
+    val bgColor = if (palette.isCleanLight) palette.surfaceRaised else palette.surface
+    val borderStroke = if (palette.isCleanLight) null else BorderStroke(1.dp, palette.cardBorderBrush())
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = bgColor,
+        border = borderStroke,
+        modifier = modifier
+            .heightIn(min = 52.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             TempoArtwork(
-                artUri = track.albumArtUri,
+                artUri = artUri,
                 trackHash = trackHash,
                 revision = artworkRevision,
-                contentDescription = "${track.title} cover",
-                cornerRadius = 18.dp,
-                modifier = Modifier.size(84.dp)
+                contentDescription = "$label cover",
+                cornerRadius = 8.dp,
+                modifier = Modifier.size(38.dp)
             )
-            Spacer(Modifier.width(14.dp))
+            Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "MOST PLAYED",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = if (palette.isLiquidGlass) Color.White.copy(alpha = 0.88f) else palette.primary
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = track.title,
-                    style = MaterialTheme.typography.titleLarge,
+                    text = label,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = palette.inkPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${track.artist} • ${stats.playCount} plays • ${stats.completionPercent}%",
+                    text = songTitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.inkSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = palette.primary,
-                        modifier = Modifier
-                            .height(36.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable(onClick = onPlay)
-                            .testTag("hero_play_button")
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 14.dp)
-                        ) {
-                            Icon(painterResource(R.drawable.ic_ui_play_arrow), null, tint = palette.onPrimary, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Play", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = palette.onPrimary)
-                        }
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (palette.isLiquidGlass) Color.White.copy(alpha = 0.22f) else palette.surfaceHigh,
-                        border = BorderStroke(1.dp, palette.cardBorderBrush()),
-                        modifier = Modifier
-                            .height(36.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable(onClick = onStartRadio)
-                            .testTag("hero_radio_button")
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 12.dp)
-                        ) {
-                            Icon(painterResource(R.drawable.ic_ui_radio), null, tint = palette.inkPrimary, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Radio", style = MaterialTheme.typography.labelMedium, color = palette.inkPrimary)
-                        }
-                    }
-                }
             }
         }
     }

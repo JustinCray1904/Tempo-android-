@@ -484,16 +484,30 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
     }.flowOn(Dispatchers.Default)
 
     /**
-     * #1 Most Played track (> 15 plays strictly enforced in SmartStatsEngine).
+     * Most Played tracks (>= 5 plays, top 50) and Recently Played tracks (>= 15% heard, newest first, last 100).
      */
-    val mostPlayedEntry: StateFlow<Pair<Track, TrackListenStats>?> = combine(
+    val mostPlayedTracks: StateFlow<List<Pair<Track, TrackListenStats>>> = combine(
         stackedLibrary,
         smartStats
     ) { stacked, stats ->
         val tracks = stacked.map { it.primary }
-        SmartStatsEngine.mostPlayedTrack(tracks, stats, ::hashForTrack)
+        SmartStatsEngine.mostPlayedList(tracks, stats, ::hashForTrack, minPlayCount = 5, limit = 50)
     }
         .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val recentlyPlayedTracks: StateFlow<List<Track>> = combine(
+        stackedLibrary,
+        smartStats
+    ) { stacked, stats ->
+        val tracks = stacked.map { it.primary }
+        SmartStatsEngine.recentlyPlayedList(tracks, stats, ::hashForTrack, limit = 100)
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val mostPlayedEntry: StateFlow<Pair<Track, TrackListenStats>?> = mostPlayedTracks
+        .map { it.firstOrNull() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     val forgottenGems: StateFlow<List<Track>> = combine(
@@ -1158,7 +1172,12 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                 _isLibraryLoaded.first { it }
                 yield()
                 if (audioGranted) {
-                    runCatching { repository.reconcileDeviceAudioDelta() }
+                    val scanned = runCatching { repository.reconcileDeviceAudioDelta() }.getOrDefault(emptyList())
+                    if (scanned.any { it.albumArtUri.isNullOrBlank() }) {
+                        viewModelScope.launch(Dispatchers.IO) {
+                            runCatching { repository.fillMissingArtworkInBackground(scanned) }
+                        }
+                    }
                 }
                 if (repository.preferencesRepository.current().savedAudioTreeUris.isNotEmpty()) {
                     runCatching { repository.reconcileSavedAudioTreesDelta() }
@@ -1190,6 +1209,11 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
                 if (found.isEmpty()) "No local music files found yet."
                 else "Indexed ${found.size} local ${if (found.size == 1) "song" else "songs"}."
             )
+            if (found.any { it.albumArtUri.isNullOrBlank() }) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    runCatching { repository.fillMissingArtworkInBackground(found) }
+                }
+            }
         }
     }
 

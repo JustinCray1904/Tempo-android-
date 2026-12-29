@@ -617,16 +617,16 @@ fun TempoRadialArtworkVisualizer(
     val barCoreStrokePx = remember(density) { with(density) { 3.2.dp.toPx() } }
     val barGlowStrokePx = remember(density) { with(density) { 6.8.dp.toPx() } }
     val minBarLenPx = remember(density) { with(density) { 3.5.dp.toPx() } }
-    val barGapPx = remember(density) { with(density) { 9.dp.toPx() } }
-    val outerPadPx = remember(density) { with(density) { 4.dp.toPx() } }
-    val bassExpandPx = remember(density) { with(density) { 4.dp.toPx() } }
-    val ringOffsetPx = remember(density) { with(density) { 3.5.dp.toPx() } }
+    val barGapPx = remember(density) { with(density) { 6.dp.toPx() } }
+    val outerPadPx = remember(density) { with(density) { 2.dp.toPx() } }
+    val bassExpandPx = remember(density) { with(density) { 3.dp.toPx() } }
+    val ringOffsetPx = remember(density) { with(density) { 3.dp.toPx() } }
 
     Box(
         modifier = modifier.aspectRatio(1f),
         contentAlignment = Alignment.Center
     ) {
-        if (showVizCanvas) {
+        if (vizEnabled && showVizCanvas) {
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
@@ -671,7 +671,7 @@ fun TempoRadialArtworkVisualizer(
                 val cx = size.width / 2f
                 val cy = size.height / 2f
                 val minSide = size.minDimension
-                val discRadius = minSide * 0.305f
+                val discRadius = minSide * 0.3525f
                 val baseBarStart = discRadius + barGapPx
                 val maxBarLen = ((minSide / 2f) - baseBarStart - outerPadPx).coerceAtLeast(minBarLenPx + 6f)
                 val growSpan = (maxBarLen - minBarLenPx).coerceAtLeast(0f)
@@ -722,7 +722,7 @@ fun TempoRadialArtworkVisualizer(
 
         Canvas(
             modifier = Modifier
-                .fillMaxSize(0.76f)
+                .fillMaxSize(0.84f)
                 .graphicsLayer {
                     val s = if (vizEnabled) {
                         val tick = frameTick
@@ -750,7 +750,7 @@ fun TempoRadialArtworkVisualizer(
 
         Box(
             modifier = Modifier
-                .fillMaxSize(0.61f)
+                .fillMaxSize(0.705f)
                 .then(
                     if (onCoverBoundsChanged != null) {
                         Modifier.onGloballyPositioned { coords ->

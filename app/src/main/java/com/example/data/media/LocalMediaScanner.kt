@@ -88,6 +88,33 @@ class LocalMediaScanner(private val context: Context) {
     private val artworkDir: File
         get() = File(context.filesDir, "artwork").apply { if (!exists()) mkdirs() }
 
+    private val noArtworkIndexFile: File
+        get() = File(context.filesDir, "no_artwork_index.txt")
+
+    @Volatile
+    private var noArtworkKeysCache: MutableSet<String>? = null
+
+    private fun noArtworkKey(track: Track): String = "${track.uri}|${track.lastModifiedMs}"
+
+    private fun loadNoArtworkKeys(): MutableSet<String> {
+        noArtworkKeysCache?.let { return it }
+        val loaded = runCatching {
+            if (noArtworkIndexFile.exists()) {
+                noArtworkIndexFile.readLines().map { it.trim() }.filter { it.isNotEmpty() }.toMutableSet()
+            } else {
+                mutableSetOf()
+            }
+        }.getOrDefault(mutableSetOf())
+        noArtworkKeysCache = loaded
+        return loaded
+    }
+
+    private fun persistNoArtworkKeys(keys: Set<String>) {
+        runCatching {
+            noArtworkIndexFile.writeText(keys.joinToString("\n"))
+        }
+    }
+
     /**
      * Checks whether embedded artwork was previously stored for [trackUri].
      */
@@ -211,14 +238,9 @@ class LocalMediaScanner(private val context: Context) {
                     val contentUri = ContentUris.withAppendedId(collection, id)
                     val albumId = cursor.getLong(albumIdCol)
 
-                    // Prefer cached embedded picture, then verify MediaStore albumart is actually readable,
-                    // then fall back to extracting embedded APIC bytes directly.
+                    // Fast path: reuse only already-cached artwork URI so scan returns immediately.
+                    // Missing artwork is resolved asynchronously in fillMissingArtwork().
                     val artUri = cachedArtworkUri(contentUri.toString())
-                        ?: run {
-                            val candidate = if (albumId > 0L) ContentUris.withAppendedId(albumArtBase, albumId) else null
-                            if (candidate != null && isAlbumArtOpenable(candidate)) candidate.toString() else null
-                        }
-                        ?: extractEmbeddedArtworkUri(contentUri)
 
                     val rawArtist = cursor.getString(artistCol)?.trim().orEmpty()
                     val artist = if (rawArtist.isEmpty() || rawArtist == "<unknown>") "Unknown Artist" else rawArtist
@@ -262,6 +284,50 @@ class LocalMediaScanner(private val context: Context) {
             return@withContext emptyList()
         }
         tracks
+    }
+
+    /**
+     * Background artwork resolution for tracks without a cached artwork URI.
+     * Persists confirmed no-artwork entries keyed by (uri|lastModifiedMs) so they
+     * are never reopened on subsequent scans.
+     */
+    suspend fun fillMissingArtwork(
+        tracks: List<Track>,
+        onArtFound: suspend (id: String, artUri: String) -> Unit
+    ) = withContext(Dispatchers.IO) {
+        if (tracks.isEmpty()) return@withContext
+        val albumArtBase = Uri.parse("content://media/external/audio/albumart")
+        val noArtKeys = loadNoArtworkKeys()
+        var noArtDirty = false
+
+        for (track in tracks) {
+            if (!track.albumArtUri.isNullOrBlank()) continue
+            val key = noArtworkKey(track)
+            if (key in noArtKeys) continue
+
+            val cached = cachedArtworkUri(track.uri)
+            if (cached != null) {
+                onArtFound(track.id, cached)
+                continue
+            }
+
+            val contentUri = runCatching { Uri.parse(track.uri) }.getOrNull() ?: continue
+            val found = run {
+                val candidate = if (track.albumId > 0L) ContentUris.withAppendedId(albumArtBase, track.albumId) else null
+                if (candidate != null && isAlbumArtOpenable(candidate)) candidate.toString() else null
+            } ?: extractEmbeddedArtworkUri(contentUri)
+
+            if (found != null) {
+                onArtFound(track.id, found)
+            } else {
+                noArtKeys.add(key)
+                noArtDirty = true
+            }
+        }
+
+        if (noArtDirty) {
+            persistNoArtworkKeys(noArtKeys)
+        }
     }
 
     fun trackToCachedEntity(track: Track): CachedAudioEntity = CachedAudioEntity(

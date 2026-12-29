@@ -567,7 +567,7 @@ fun MiniVideoPlayerBar(
                         .testTag("mini_video_play_pause_button")
                 ) {
                     Icon(
-                        painter = painterResource(if (videoSnapshot.isPlaying) R.drawable.ic_np_pause else R.drawable.ic_np_play_arrow),
+                        painter = painterResource(if (videoSnapshot.isPlaying) R.drawable.ic_ui_pause else R.drawable.ic_ui_play_arrow),
                         contentDescription = if (videoSnapshot.isPlaying) "Pause video" else "Play video",
                         tint = onDark,
                         modifier = Modifier.size(24.dp)
@@ -827,15 +827,15 @@ fun NowPlayingScreen(
     }
 
     // Phase 4.1: Compute effective composited backdrop colors and WCAG-compliant inks
-    val effectiveTopBackdrop = if (palette.isLight) {
-        CoverPalette.compositeOver(Color.White.copy(alpha = 0.14f), smoothBgTop)
-    } else {
-        CoverPalette.compositeOver(Color.Black.copy(alpha = if (palette.isLiquidGlass) 0.20f else 0.28f), smoothBgTop)
+    val effectiveTopBackdrop = when {
+        palette.isCleanLight -> palette.background
+        palette.isLight -> CoverPalette.compositeOver(Color.White.copy(alpha = 0.24f), smoothBgTop)
+        else -> CoverPalette.compositeOver(Color.Black.copy(alpha = if (palette.isLiquidGlass) 0.16f else 0.14f), smoothBgTop)
     }
-    val effectiveBottomBackdrop = if (palette.isLight) {
-        CoverPalette.compositeOver(Color.White.copy(alpha = 0.48f), smoothBgBottom)
-    } else {
-        Color.Black
+    val effectiveBottomBackdrop = when {
+        palette.isCleanLight -> palette.background
+        palette.isLight -> CoverPalette.compositeOver(Color.White.copy(alpha = 0.42f), smoothBgBottom)
+        else -> CoverPalette.compositeOver(Color.Black.copy(alpha = if (palette.isLiquidGlass) 0.42f else 0.46f), smoothBgBottom)
     }
     val preferBrightInk = !palette.isLight
     val baseHeaderLabel = if (preferBrightInk) Color(0xFFEAEBF2) else palette.inkPrimary
@@ -883,6 +883,8 @@ fun NowPlayingScreen(
                     val p = readProgress()
                     clip = p < 0.999f
                     shape = expandContainerShape
+                    // Soft fade in the final 12% so container unmounts seamlessly into MiniPlayerBar with zero flash
+                    alpha = if (p >= 0.12f) 1f else (p / 0.12f).coerceIn(0f, 1f)
                 }
             }
             .pointerInput(interactiveDragEnabled) {
@@ -922,96 +924,92 @@ fun NowPlayingScreen(
                 }
             }
     ) {
-        // Full-bleed artwork-derived gradient base (replaces hardcoded glass lilac backdrop)
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colors = if (palette.isLight) {
-                            listOf(
-                                smoothBgTop,
-                                smoothBgMid,
-                                smoothBgBottom
-                            )
-                        } else {
-                            listOf(
-                                smoothBgTop,
-                                smoothBgBottom,
-                                Color.Black
-                            )
-                        }
-                    )
-                )
-        )
-
-        // Real blurred album artwork of the currently playing track (Android 9+ compatible)
-        artPalette.blurredBackdrop?.let { blurred ->
-            Image(
-                bitmap = blurred,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                alpha = if (palette.isLight) 0.42f else if (artPalette.isMonochrome) 0.25f else if (palette.isLiquidGlass) 0.72f else 0.56f,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-
-        // Readability veil tinted softly by the artwork palette so text stays crisp
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colors = if (palette.isLight) {
-                            listOf(
-                                Color.White.copy(alpha = 0.14f),
-                                Color.White.copy(alpha = 0.22f),
-                                Color.White.copy(alpha = 0.48f)
-                            )
-                        } else if (artPalette.isMonochrome) {
-                            listOf(
-                                Color.Black.copy(alpha = 0.55f),
-                                Color.Black.copy(alpha = 0.82f),
-                                Color.Black
-                            )
-                        } else if (palette.isLiquidGlass) {
-                            listOf(
-                                Color.Black.copy(alpha = 0.16f),
-                                Color.Black.copy(alpha = 0.28f),
-                                Color.Black.copy(alpha = 0.52f)
-                            )
-                        } else {
-                            listOf(
-                                Color.Black.copy(alpha = 0.26f),
-                                Color.Black.copy(alpha = 0.38f),
-                                Color.Black.copy(alpha = 0.68f)
-                            )
-                        }
-                    )
-                )
-        )
-
-        // Liquid Aurora backdrop on dark / Liquid Glass themes (light theme intentionally unchanged)
-        if (palette.isLight) {
-            AmbientMeshBackdrop(
-                isPlaying = playback.isPlaying,
-                primaryGlow = smoothArtPrimary,
-                secondaryGlow = if (playback.isCrossfading) palette.secondary else smoothArtSecondary,
-                modifier = Modifier.fillMaxSize()
+        if (palette.isCleanLight) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(palette.background)
             )
         } else {
-            val auroraColors = remember(artPalette.auroraColors, smoothArtPrimary, playback.isCrossfading, palette.secondary) {
+            // Full-bleed artwork-derived gradient base
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = if (palette.isLight) {
+                                listOf(smoothBgTop, smoothBgMid, smoothBgBottom)
+                            } else {
+                                listOf(smoothBgTop, smoothBgBottom, smoothBgBottom.copy(alpha = 0.96f))
+                            }
+                        )
+                    )
+            )
+
+            // Real blurred album artwork of the currently playing track (Android 9+ compatible)
+            artPalette.blurredBackdrop?.let { blurred ->
+                Image(
+                    bitmap = blurred,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    alpha = if (palette.isLight) 0.48f else if (artPalette.isMonochrome) 0.28f else if (palette.isLiquidGlass) 0.72f else 0.68f,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            // Readability veil tinted softly so cover colors and moving blobs stay vivid on Dark, Light, and Glass
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = if (palette.isLight) {
+                                listOf(
+                                    Color.White.copy(alpha = 0.20f),
+                                    Color.White.copy(alpha = 0.28f),
+                                    Color.White.copy(alpha = 0.48f)
+                                )
+                            } else if (artPalette.isMonochrome) {
+                                listOf(
+                                    Color.Black.copy(alpha = 0.45f),
+                                    Color.Black.copy(alpha = 0.68f),
+                                    Color.Black.copy(alpha = 0.88f)
+                                )
+                            } else if (palette.isLiquidGlass) {
+                                listOf(
+                                    Color.Black.copy(alpha = 0.14f),
+                                    Color.Black.copy(alpha = 0.24f),
+                                    Color.Black.copy(alpha = 0.44f)
+                                )
+                            } else {
+                                listOf(
+                                    Color.Black.copy(alpha = 0.12f),
+                                    Color.Black.copy(alpha = 0.22f),
+                                    Color.Black.copy(alpha = 0.48f)
+                                )
+                            }
+                        )
+                    )
+            )
+
+            // Moving Aurora blobs on Dark, Light, and Glass themes (never on Clean Light)
+            val auroraColors = remember(artPalette.auroraColors, smoothArtPrimary, smoothArtSecondary, playback.isCrossfading, palette.secondary) {
                 when {
                     playback.isCrossfading -> CoverPalette.around(palette.secondary)
                     artPalette.auroraColors.isNotEmpty() -> artPalette.auroraColors
-                    else -> CoverPalette.around(smoothArtPrimary)
+                    else -> listOf(smoothArtPrimary, smoothArtSecondary) + CoverPalette.around(smoothArtPrimary)
                 }
             }
             AuroraBackground(
                 colors = auroraColors,
                 motionEnabled = motion.enableAmbientMesh,
-                alpha = if (artPalette.isMonochrome) 0.42f else if (palette.isLiquidGlass) 0.80f else 0.68f,
-                veilStrength = 1f,
+                alpha = when {
+                    palette.isLight -> 0.46f
+                    artPalette.isMonochrome -> 0.42f
+                    palette.isLiquidGlass -> 0.82f
+                    else -> 0.88f
+                },
+                veilStrength = if (palette.isLight) 0.10f else 0.45f,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -1025,6 +1023,13 @@ fun NowPlayingScreen(
             val isLandscapeTwoPane = maxWidth >= 600.dp && maxWidth > maxHeight * 1.15f
             val isShortPortrait = !isLandscapeTwoPane && maxHeight < 580.dp
             val contentMaxWidth = if (isLandscapeTwoPane) 1120.dp else 560.dp
+            // Portrait phone: visualizer box spans ~78% of screen width (so inner circular cover is ~55%);
+            // scale down smoothly only when height requires it.
+            val portraitHeroBoxSize = minOf(
+                maxWidth * 0.78f,
+                (maxWidth - 48.dp).coerceAtLeast(180.dp),
+                (maxHeight * 0.46f).coerceAtLeast(180.dp)
+            )
 
             Column(
                 modifier = Modifier
@@ -1328,16 +1333,8 @@ fun NowPlayingScreen(
                                 Modifier
                                     .fillMaxHeight(0.92f)
                                     .aspectRatio(1f, matchHeightConstraintsFirst = true)
-                            } else if (isShortPortrait) {
-                                Modifier
-                                    .widthIn(max = 220.dp)
-                                    .fillMaxWidth(0.70f)
-                                    .aspectRatio(1f)
                             } else {
-                                Modifier
-                                    .widthIn(max = 360.dp)
-                                    .fillMaxWidth(0.92f)
-                                    .aspectRatio(1f)
+                                Modifier.size(portraitHeroBoxSize)
                             }
                         )
                         .pointerInput(track.id) {
@@ -1717,7 +1714,7 @@ fun NowPlayingScreen(
                 }
             }
 
-            Spacer(Modifier.height(26.dp))
+            Spacer(Modifier.height(28.dp))
 
             // Bottom Studio Action Bar (glass sheen border only on Liquid Glass; solid clean dock otherwise)
             Surface(

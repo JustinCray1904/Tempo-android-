@@ -225,15 +225,37 @@ class TempoPlaybackService : MediaSessionService() {
         }
     }
 
+    private fun reportListenOutcomeSnapshot(
+        outgoing: Track?,
+        posMs: Long,
+        durMs: Long,
+        token: Long,
+        isManualSkip: Boolean,
+        forceFullDuration: Boolean = false
+    ) {
+        if (currentVideo != null || outgoing == null) return
+        if (lastOutcomeReportedToken == token) return
+        val safeDur = durMs.coerceAtLeast(outgoing.durationMs).coerceAtLeast(0L)
+        if (safeDur <= 0L) return
+        val safePos = if (forceFullDuration) safeDur else posMs.coerceAtLeast(0L)
+        lastOutcomeReportedToken = token
+        PlaybackEngineBridge.onTrackListenOutcome?.invoke(outgoing.uri, safePos, safeDur, isManualSkip)
+    }
+
     private fun reportListenOutcomeOnce(isManualSkip: Boolean, forceFullDuration: Boolean = false) {
         if (currentVideo != null) return
         if (lastOutcomeReportedToken == playInstanceToken) return
         val outgoing = queueCoordinator.currentTrack ?: return
         val dur = activePlayer.duration.coerceAtLeast(outgoing.durationMs).coerceAtLeast(0L)
-        if (dur <= 0L) return
         val pos = if (forceFullDuration) dur else activePlayer.currentPosition.coerceAtLeast(0L)
-        lastOutcomeReportedToken = playInstanceToken
-        PlaybackEngineBridge.onTrackListenOutcome?.invoke(outgoing.uri, pos, dur, isManualSkip)
+        reportListenOutcomeSnapshot(
+            outgoing = outgoing,
+            posMs = pos,
+            durMs = dur,
+            token = playInstanceToken,
+            isManualSkip = isManualSkip,
+            forceFullDuration = forceFullDuration
+        )
     }
 
     private fun reportTransition(fromTrack: Track?, toTrack: Track?) {
@@ -432,8 +454,10 @@ class TempoPlaybackService : MediaSessionService() {
         PlaybackEngineBridge.onTrackArtworkBytesUpdated = { uri, bytes ->
             if (bytes != null && bytes.isNotEmpty()) {
                 fetchedArtworkBytesByUri[uri] = bytes
+                persistFetchedArtworkUriAsync(uri, bytes)
             } else {
                 fetchedArtworkBytesByUri.remove(uri)
+                fetchedArtworkUriByUri.remove(uri)
             }
             if (currentVideo == null && queueCoordinator.currentTrack?.uri == uri) {
                 serviceScope.launch(Dispatchers.Main.immediate) {
@@ -758,6 +782,10 @@ class TempoPlaybackService : MediaSessionService() {
 
         intelligenceStore.indexTracks(tracks)
         val prevTrack = queueCoordinator.currentTrack
+        val outgoingToken = playInstanceToken
+        val outgoingPosMs = runCatching { activePlayer.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
+        val outgoingDurMs = runCatching { activePlayer.duration.coerceAtLeast(0L) }.getOrDefault(0L)
+        val shouldReportOutgoing = currentVideo == null && prevTrack != null
         cancelCrossfade()
         pausedAtEndBySleepTimer = false
         currentVideo = null
@@ -792,6 +820,15 @@ class TempoPlaybackService : MediaSessionService() {
                     Triple(computedOrder, items, idx)
                 }
                 if (generation != queueBuildGeneration) return@launch
+                if (shouldReportOutgoing) {
+                    reportListenOutcomeSnapshot(
+                        outgoing = prevTrack,
+                        posMs = outgoingPosMs,
+                        durMs = outgoingDurMs,
+                        token = outgoingToken,
+                        isManualSkip = true
+                    )
+                }
                 if (effectiveShuffle && tracks.size > 1) {
                     queueCoordinator.setPreShuffledQueue(tracks, ordered, repeat)
                 } else {
@@ -813,6 +850,15 @@ class TempoPlaybackService : MediaSessionService() {
             return
         }
 
+        if (shouldReportOutgoing) {
+            reportListenOutcomeSnapshot(
+                outgoing = prevTrack,
+                posMs = outgoingPosMs,
+                durMs = outgoingDurMs,
+                token = outgoingToken,
+                isManualSkip = true
+            )
+        }
         queueCoordinator.setQueue(
             tracks = tracks,
             startIndex = startIndex,
@@ -836,6 +882,10 @@ class TempoPlaybackService : MediaSessionService() {
 
         intelligenceStore.indexTracks(tracks)
         val prevTrack = queueCoordinator.currentTrack
+        val outgoingToken = playInstanceToken
+        val outgoingPosMs = runCatching { activePlayer.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
+        val outgoingDurMs = runCatching { activePlayer.duration.coerceAtLeast(0L) }.getOrDefault(0L)
+        val shouldReportOutgoing = currentVideo == null && prevTrack != null
         cancelCrossfade()
         pausedAtEndBySleepTimer = false
         currentVideo = null
@@ -866,6 +916,15 @@ class TempoPlaybackService : MediaSessionService() {
                     shuffled to items
                 }
                 if (generation != queueBuildGeneration) return@launch
+                if (shouldReportOutgoing) {
+                    reportListenOutcomeSnapshot(
+                        outgoing = prevTrack,
+                        posMs = outgoingPosMs,
+                        durMs = outgoingDurMs,
+                        token = outgoingToken,
+                        isManualSkip = true
+                    )
+                }
                 queueCoordinator.setPreShuffledQueue(tracks, ordered, repeat)
                 commitPreparedQueueToPlayer(
                     prevTrack = prevTrack,
@@ -890,6 +949,15 @@ class TempoPlaybackService : MediaSessionService() {
             } else {
                 tracks.shuffled()
             }
+        }
+        if (shouldReportOutgoing) {
+            reportListenOutcomeSnapshot(
+                outgoing = prevTrack,
+                posMs = outgoingPosMs,
+                durMs = outgoingDurMs,
+                token = outgoingToken,
+                isManualSkip = true
+            )
         }
         queueCoordinator.setPreShuffledQueue(tracks, shuffled, repeat)
         val items = if (crossfadeSeconds == 0) queueCoordinator.activeQueue.map { it.toMediaItem() } else emptyList()
@@ -2093,6 +2161,41 @@ class TempoPlaybackService : MediaSessionService() {
 
     private val fetchedArtworkBytesByUri = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
 
+    private val fetchedArtworkUriByUri = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    private val artworkCacheDir: java.io.File
+        get() = java.io.File(cacheDir, "artwork").apply { if (!exists()) mkdirs() }
+
+    private fun artworkFileProviderUri(file: java.io.File): Uri? = runCatching {
+        androidx.core.content.FileProvider.getUriForFile(this, "${packageName}.fileprovider", file)
+    }.getOrNull()
+
+    private val defaultArtworkUri: Uri? by lazy {
+        runCatching {
+            val dest = java.io.File(artworkCacheDir, "default_artwork.png")
+            if (!dest.exists() || dest.length() == 0L) {
+                dest.writeBytes(defaultArtworkBytes)
+            }
+            artworkFileProviderUri(dest)
+        }.getOrNull()
+    }
+
+    private fun persistFetchedArtworkUriAsync(trackUri: String, bytes: ByteArray) {
+        serviceScope.launch(Dispatchers.IO) {
+            runCatching {
+                val digest = java.security.MessageDigest.getInstance("SHA-1")
+                    .digest(trackUri.toByteArray(Charsets.UTF_8))
+                val key = digest.take(10).joinToString("") { "%02x".format(it) }
+                val dest = java.io.File(artworkCacheDir, "fetched_$key.img")
+                dest.writeBytes(bytes)
+                val uri = artworkFileProviderUri(dest)?.toString()
+                if (uri != null) {
+                    fetchedArtworkUriByUri[trackUri] = uri
+                }
+            }
+        }
+    }
+
     private val defaultArtworkBytes: ByteArray by lazy {
         val size = 512
         val bmp = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
@@ -2132,27 +2235,42 @@ class TempoPlaybackService : MediaSessionService() {
             if (durMs > 0L && (base.durationMs == null || base.durationMs == androidx.media3.common.C.TIME_UNSET || base.durationMs!! <= 0L)) {
                 builder.setDurationMs(durMs)
             }
-            val fetched = fetchedArtworkBytesByUri[track.uri]
+            val fetchedBytes = fetchedArtworkBytesByUri[track.uri]
+            val fetchedUri = fetchedArtworkUriByUri[track.uri]
             when {
-                fetched != null && fetched.isNotEmpty() -> {
-                    builder.setArtworkData(fetched, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
-                    builder.setArtworkUri(null)
-                }
-                base.artworkData == null && base.artworkUri == null && track.albumArtUri.isNullOrBlank() -> {
-                    builder.setArtworkData(defaultArtworkBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                fetchedBytes != null && fetchedBytes.isNotEmpty() -> {
+                    builder.setArtworkData(fetchedBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                    builder.setArtworkUri(fetchedUri?.let(Uri::parse))
                 }
                 base.artworkData == null && base.artworkUri == null && !track.albumArtUri.isNullOrBlank() -> {
                     builder.setArtworkUri(Uri.parse(track.albumArtUri))
                 }
+                base.artworkData == null && base.artworkUri == null -> {
+                    val defUri = defaultArtworkUri
+                    if (defUri != null) {
+                        builder.setArtworkUri(defUri)
+                    } else {
+                        builder.setArtworkData(defaultArtworkBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                    }
+                }
             }
         } else if (base.artworkData == null && base.artworkUri == null) {
-            builder.setArtworkData(defaultArtworkBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+            val defUri = defaultArtworkUri
+            if (defUri != null) {
+                builder.setArtworkUri(defUri)
+            } else {
+                builder.setArtworkData(defaultArtworkBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+            }
         }
         return builder.build()
     }
 
     private fun Track.toMediaItem(): MediaItem {
-        val fetched = fetchedArtworkBytesByUri[uri]
+        val artworkUriStr = resolveQueueArtworkUri(
+            fetchedArtworkUri = fetchedArtworkUriByUri[uri],
+            albumArtUri = albumArtUri,
+            defaultArtworkUri = defaultArtworkUri?.toString()
+        )
         val metaBuilder = MediaMetadata.Builder()
             .setTitle(title)
             .setArtist(artist)
@@ -2160,13 +2278,8 @@ class TempoPlaybackService : MediaSessionService() {
         if (durationMs > 0L) {
             metaBuilder.setDurationMs(durationMs)
         }
-        when {
-            fetched != null && fetched.isNotEmpty() ->
-                metaBuilder.setArtworkData(fetched, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
-            !albumArtUri.isNullOrBlank() ->
-                metaBuilder.setArtworkUri(Uri.parse(albumArtUri))
-            else ->
-                metaBuilder.setArtworkData(defaultArtworkBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+        if (!artworkUriStr.isNullOrBlank()) {
+            metaBuilder.setArtworkUri(Uri.parse(artworkUriStr))
         }
         return MediaItem.Builder()
             .setMediaId(id)
@@ -2211,6 +2324,17 @@ class TempoPlaybackService : MediaSessionService() {
         private const val CHANNEL_ID = "tempo_playback"
         internal const val PERIODIC_SAVE_INTERVAL_MS = 5_000L
         internal const val ASYNC_QUEUE_THRESHOLD = 128
+
+        internal fun resolveQueueArtworkUri(
+            fetchedArtworkUri: String?,
+            albumArtUri: String?,
+            defaultArtworkUri: String?
+        ): String? = when {
+            !fetchedArtworkUri.isNullOrBlank() -> fetchedArtworkUri
+            !albumArtUri.isNullOrBlank() -> albumArtUri
+            !defaultArtworkUri.isNullOrBlank() -> defaultArtworkUri
+            else -> null
+        }
 
         internal fun shouldSavePeriodicPlayback(
             lastSavedAtMs: Long,

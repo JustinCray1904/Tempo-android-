@@ -247,6 +247,8 @@ private fun TempoApp(
     val stackedTracks by viewModel.filteredStackedTracks.collectAsStateWithLifecycle()
     val selectedMood by viewModel.selectedMoodFilter.collectAsStateWithLifecycle()
     val mostPlayed by viewModel.mostPlayedEntry.collectAsStateWithLifecycle()
+    val mostPlayedTracks by viewModel.mostPlayedTracks.collectAsStateWithLifecycle()
+    val recentlyPlayedTracks by viewModel.recentlyPlayedTracks.collectAsStateWithLifecycle()
     val forgottenGems by viewModel.forgottenGems.collectAsStateWithLifecycle()
     val scannerStatusText by viewModel.scannerStatusText.collectAsStateWithLifecycle()
     val audioContextHint by viewModel.audioContextHint.collectAsStateWithLifecycle()
@@ -696,12 +698,13 @@ private fun TempoApp(
 
         val expandAnim = remember { Animatable(if (nowPlayingExpanded) 1f else 0f) }
         var isDraggingNowPlaying by remember { mutableStateOf(false) }
+        var expandSnapNonce by remember { mutableIntStateOf(0) }
         var miniPlayerBounds by remember { mutableStateOf<CoverBounds?>(null) }
         val coroutineScope = rememberCoroutineScope()
         val density = LocalDensity.current
 
         val nowPlayingAvailable = playback.currentTrack != null && activeVideo == null && !inPipMode
-        LaunchedEffect(nowPlayingExpanded, nowPlayingAvailable, motion.systemReduced, motion.performanceModeEnabled, motion.enableSpringPhysics) {
+        LaunchedEffect(nowPlayingExpanded, nowPlayingAvailable, expandSnapNonce, motion.systemReduced, motion.performanceModeEnabled, motion.enableSpringPhysics) {
             if (isDraggingNowPlaying) return@LaunchedEffect
             val target = if (nowPlayingExpanded && nowPlayingAvailable) 1f else 0f
             if (motion.systemReduced) {
@@ -814,6 +817,8 @@ private fun TempoApp(
                                     selectedMood = selectedMood,
                                     sortOrder = audioSortOrder,
                                     mostPlayed = mostPlayed,
+                                    mostPlayedTracks = mostPlayedTracks,
+                                    recentlyPlayedTracks = recentlyPlayedTracks,
                                     forgottenGems = forgottenGems,
                                     artworkRevisions = artworkRevisions,
                                     hashForTrack = viewModel::hashForTrack,
@@ -1202,22 +1207,7 @@ private fun TempoApp(
                                 )
                                 isDraggingNowPlaying = false
                                 viewModel.setNowPlayingExpanded(shouldStayExpanded)
-                                coroutineScope.launch {
-                                    val target = if (shouldStayExpanded) 1f else 0f
-                                    if (motion.systemReduced) {
-                                        expandAnim.snapTo(target)
-                                    } else {
-                                        val durationMs = if (motion.performanceModeEnabled || !motion.enableSpringPhysics) {
-                                            motion.tabTransitionDurationMs.coerceIn(120, 240)
-                                        } else {
-                                            320
-                                        }
-                                        expandAnim.animateTo(
-                                            targetValue = target,
-                                            animationSpec = tween(durationMillis = durationMs, easing = FastOutSlowInEasing)
-                                        )
-                                    }
-                                }
+                                expandSnapNonce++
                             }
                         )
                     }

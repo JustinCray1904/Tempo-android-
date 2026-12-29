@@ -112,7 +112,8 @@ fun CollectionDetailPage(
     onAddToPlaylist: ((Track) -> Unit)? = null,
     onEnqueueNext: ((Track) -> Unit)? = null,
     onShareTrack: ((Track) -> Unit)? = null,
-    onTrackDetails: ((Track) -> Unit)? = null
+    onTrackDetails: ((Track) -> Unit)? = null,
+    trackSubtitleOverride: ((Track) -> String?)? = null
 ) {
     val palette = LocalTempoPalette.current
     val motion = LocalMotionConfig.current
@@ -500,6 +501,7 @@ fun CollectionDetailPage(
                                     onDetails = onTrackDetails?.let { cb -> { cb(track) } },
                                     onRemove = onRemoveTrack?.let { cb -> { cb(track) } },
                                     removeLabel = removeLabel,
+                                    subtitleOverride = trackSubtitleOverride?.invoke(track),
                                     modifier = rowAnimModifier
                                 )
                             }
@@ -594,6 +596,7 @@ fun CollectionDetailPage(
                                 onDetails = onTrackDetails?.let { cb -> { cb(track) } },
                                 onRemove = onRemoveTrack?.let { cb -> { cb(track) } },
                                 removeLabel = removeLabel,
+                                subtitleOverride = trackSubtitleOverride?.invoke(track),
                                 modifier = rowAnimModifier
                             )
                         }
@@ -624,6 +627,7 @@ private fun NumberedTrackRow(
     onDetails: (() -> Unit)?,
     onRemove: (() -> Unit)?,
     removeLabel: String,
+    subtitleOverride: String? = null,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalTempoPalette.current
@@ -701,7 +705,7 @@ private fun NumberedTrackRow(
             )
             Spacer(Modifier.height(1.dp))
             Text(
-                text = "${track.artist} • ${formatDuration(track.durationMs)}",
+                text = subtitleOverride ?: "${track.artist} • ${formatDuration(track.durationMs)}",
                 style = MaterialTheme.typography.bodySmall,
                 color = rowSubColor,
                 maxLines = 1,

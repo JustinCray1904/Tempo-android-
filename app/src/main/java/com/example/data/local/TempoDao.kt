@@ -151,6 +151,9 @@ interface TempoDao {
     @Query("DELETE FROM cached_audio WHERE id IN (:ids)")
     suspend fun deleteCachedAudioByIds(ids: List<String>)
 
+    @Query("UPDATE cached_audio SET albumArtUri = :albumArtUri WHERE id = :id")
+    suspend fun updateCachedAudioArtworkUri(id: String, albumArtUri: String?)
+
     // Favorites
     @Query("SELECT * FROM favorite_tracks")
     fun observeFavorites(): Flow<List<FavoriteTrackEntity>>
