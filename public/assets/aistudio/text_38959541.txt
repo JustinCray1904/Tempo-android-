@@ -1,0 +1,24 @@
+Task: Tempo fixes, round 5 
+
+screenshots/ is for reference only; don't ship it. Don't change things not listed here.
+
+Rules Show a short plan, then one phase at a time: commit, list changed files, stop for testing. Check the cause in the code before fixing. Don't say something works unless you ran it. Keep everything responsive on small and large phones, tablets, landscape and large fonts. Phase 1: Video controls (01) 
+
+The video player still shows new icons. Use the old play, pause, previous and next icons there and in the video mini player. Keep the other icons.
+
+Phase 2: Now Playing spacing (02) 
+
+There is still too little room between the playback buttons and the bottom dock. Make the visible gap, from the bottom of the play button to the top of the dock, at least 40dp on a normal phone. Take the room from the empty space above the song title, not from the cover. It may shrink on very short screens, never below 16dp.
+
+Phase 3: Mini player progress (03) Remove the straight progress line under the song. Show progress along the mini player's top edge only, following both rounded corners, as in the mockup. Nothing on the sides below the corners or along the bottom. It starts at the lower end of the left corner and finishes at the lower end of the right corner. Faint track, accent colour for the played part, about 3dp, no dot. Display only: no seeking on the mini player. Draw it in the draw phase so progress updates don't recompose the mini player. Same for the video mini player. Phase 4: Album and artist drawers (04) 
+
+The drawer sits behind the mini player. It must cover everything, including the mini player and tab bar, with a dimmed scrim behind it. Back, drag down and tapping the scrim close it.
+
+Phase 5: Themes and colour Remove the Clean theme. Anyone using it moves to Light, without losing other settings. In Light, take the accent from the current cover as in Dark and Glass: play button, pause, progress, selected states (05 shows a black play button). On white, selected and accent text must stay readable (06: "Daycore" is almost invisible, as are the Audio Mod icon and toggle). If the cover colour is pale or grey, darken it until text is at least 4.5:1 and icons at least 3:1. Mark selection with a tint and border too, not colour alone. Check every drawer with black-and-white, white and yellow covers. Phase 6: Waveform speed 
+
+It is better but still slow. Log time to first bar and full waveform for a 3-minute MP3 and M4A, find where the time goes, and fix the largest cost. Current and next song come first; the next should be ready before it starts. Target: first bars under 0.3 s, full under 2 s. Report real numbers.
+
+Final report 
+
+Each item: done or not, evidence, and how I test it.
+

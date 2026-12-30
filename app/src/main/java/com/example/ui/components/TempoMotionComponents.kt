@@ -136,13 +136,7 @@ fun TempoAppBackdrop(
         return
     }
 
-    // 2. Clean Light theme: strictly flat #FFFFFF with zero glass, blur, or ambient glow
-    if (palette.isCleanLight) {
-        Box(modifier = modifier.background(palette.background))
-        return
-    }
-
-    // 3. Non-Liquid-Glass themes: keep Dark mode true OLED pitch black (#000000)
+    // 2. Non-Liquid-Glass themes: keep Dark mode true OLED pitch black (#000000)
     if (!palette.isLiquidGlass) {
         if (artworkPalette == null || artworkPalette.isMonochrome) {
             Box(modifier = modifier.background(palette.background))
@@ -365,6 +359,7 @@ fun SlidingCapsuleControl(
             animatedOffset
         }
 
+        val safeCapsuleAccent = com.example.ui.theme.CoverPalette.ensureContrast(accentColor, activePillColor, 3.0)
         // Sliding capsule pill
         Box(
             modifier = Modifier
@@ -373,7 +368,7 @@ fun SlidingCapsuleControl(
                 .fillMaxHeight()
                 .clip(RoundedCornerShape(10.dp))
                 .background(activePillColor)
-                .border(1.dp, accentColor.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                .border(1.25.dp, safeCapsuleAccent.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
         )
 
         Row(modifier = Modifier.fillMaxSize()) {

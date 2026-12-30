@@ -310,9 +310,25 @@ class WaveformCache(
  */
 object WaveformPartialHelper {
     const val TARGET_UPDATES = 15
+    const val FIRST_PARTIAL_BUCKET = 2
 
     fun reportInterval(buckets: Int = WaveformPeaks.BUCKETS): Int =
         max(1, buckets / TARGET_UPDATES)
+
+    /**
+     * Returns true when decoding should publish a partial waveform snapshot.
+     * Fires early at [FIRST_PARTIAL_BUCKET] so the user sees bars immediately (~0.6% of track),
+     * then roughly every [reportInterval] buckets for ~15 total updates.
+     */
+    fun shouldReportPartial(
+        completedBucket: Int,
+        reportedBucket: Int,
+        buckets: Int = WaveformPeaks.BUCKETS
+    ): Boolean {
+        if (completedBucket <= reportedBucket) return false
+        if (reportedBucket == 0 && completedBucket >= FIRST_PARTIAL_BUCKET) return true
+        return completedBucket - reportedBucket >= reportInterval(buckets)
+    }
 
     /**
      * Produces a snapshot of [rawPeaks] up to [completedBucket] (exclusive), normalized

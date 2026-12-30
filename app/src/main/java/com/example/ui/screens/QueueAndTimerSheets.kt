@@ -54,6 +54,8 @@ import com.example.ui.components.SelectableMediaRow
 import com.example.ui.components.TempoArtwork
 import com.example.ui.components.TempoModalBottomSheet
 import com.example.ui.motion.LocalMotionConfig
+import androidx.compose.foundation.border
+import com.example.ui.theme.CoverPalette
 import com.example.ui.theme.LocalTempoPalette
 import com.example.ui.theme.MonoTimeStyle
 
@@ -74,8 +76,15 @@ fun QueueSheet(
     onSaveAsPlaylist: (String) -> Unit
 ) {
     val palette = LocalTempoPalette.current
-    val accent = accentOverride ?: palette.primary
-    val accentContainer = if (accentOverride != null) accent.copy(alpha = 0.20f) else palette.primaryContainer
+    val rawAccent = accentOverride ?: palette.primary
+    val accent = CoverPalette.ensureContrast(rawAccent, palette.sheetSurface, 4.5)
+    val accentIcon = CoverPalette.ensureContrast(rawAccent, palette.sheetSurface, 3.0)
+    val accentContainer = accentIcon.copy(alpha = if (palette.isLight) 0.14f else 0.20f)
+    val accentOnContainer = CoverPalette.ensureContrast(
+        accent,
+        CoverPalette.compositeOver(accentContainer, palette.sheetSurface),
+        4.5
+    )
     var saveDialogOpen by remember { mutableStateOf(false) }
     var showAddTracksPicker by remember { mutableStateOf(false) }
 
@@ -102,12 +111,12 @@ fun QueueSheet(
                         onClick = { showAddTracksPicker = true },
                         modifier = Modifier.testTag("queue_add_songs_button")
                     ) {
-                        Icon(painterResource(R.drawable.ic_ui_add), "Add songs to queue", tint = accent)
+                        Icon(painterResource(R.drawable.ic_ui_add), "Add songs to queue", tint = accentIcon)
                     }
                 }
                 if (queue.isNotEmpty()) {
                     IconButton(onClick = { saveDialogOpen = true }) {
-                        Icon(painterResource(R.drawable.ic_ui_playlist_add), "Save queue as playlist", tint = accent)
+                        Icon(painterResource(R.drawable.ic_ui_playlist_add), "Save queue as playlist", tint = accentIcon)
                     }
                     IconButton(onClick = onClearQueue) {
                         Icon(painterResource(R.drawable.ic_ui_delete_sweep), "Clear queue", tint = palette.error.copy(alpha = 0.85f))
@@ -175,6 +184,10 @@ fun QueueSheet(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(if (active) accentContainer else palette.surface)
+                                .then(
+                                    if (active) Modifier.border(1.25.dp, accentIcon.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
+                                    else Modifier
+                                )
                                 .clickable { onJumpToIndex(idx) }
                                 .padding(start = 10.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -190,7 +203,7 @@ fun QueueSheet(
                                 Text(
                                     text = track.title,
                                     style = MaterialTheme.typography.titleSmall,
-                                    color = if (active) accent else palette.inkPrimary,
+                                    color = if (active) accentOnContainer else palette.inkPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -202,7 +215,7 @@ fun QueueSheet(
                                 )
                             }
                             if (active) {
-                                AnimatedEqualizerBars(isPlaying = isPlaying, color = accent)
+                                AnimatedEqualizerBars(isPlaying = isPlaying, color = accentIcon)
                                 Spacer(Modifier.width(4.dp))
                             }
                             if (idx > 0) {
@@ -294,8 +307,15 @@ fun SleepTimerSheet(
     onCancel: () -> Unit
 ) {
     val palette = LocalTempoPalette.current
-    val accent = accentOverride ?: palette.primary
-    val accentContainer = if (accentOverride != null) accent.copy(alpha = 0.20f) else palette.primaryContainer
+    val rawAccent = accentOverride ?: palette.primary
+    val accent = CoverPalette.ensureContrast(rawAccent, palette.sheetSurface, 4.5)
+    val accentIcon = CoverPalette.ensureContrast(rawAccent, palette.sheetSurface, 3.0)
+    val accentContainer = accentIcon.copy(alpha = if (palette.isLight) 0.14f else 0.20f)
+    val accentOnContainer = CoverPalette.ensureContrast(
+        accent,
+        CoverPalette.compositeOver(accentContainer, palette.sheetSurface),
+        4.5
+    )
     val options = listOf(10, 15, 30, 45, 60, 90)
     TempoModalBottomSheet(
         onDismissRequest = onDismiss
@@ -307,7 +327,7 @@ fun SleepTimerSheet(
                 .padding(bottom = 28.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(painterResource(if (remainingMs != null || endOfTrack) R.drawable.ic_ui_bedtime_filled else R.drawable.ic_ui_bedtime), null, tint = accent, modifier = Modifier.size(22.dp))
+                Icon(painterResource(if (remainingMs != null || endOfTrack) R.drawable.ic_ui_bedtime_filled else R.drawable.ic_ui_bedtime), null, tint = accentIcon, modifier = Modifier.size(22.dp))
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Sleep Timer", style = MaterialTheme.typography.headlineSmall, color = palette.inkPrimary)
@@ -360,7 +380,7 @@ fun SleepTimerSheet(
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = if (endOfTrack) accentContainer else palette.surface,
-                border = BorderStroke(1.dp, if (endOfTrack) accent else palette.border),
+                border = BorderStroke(if (endOfTrack) 1.5.dp else 1.dp, if (endOfTrack) accentIcon else palette.border),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
@@ -377,7 +397,7 @@ fun SleepTimerSheet(
                     Text(
                         "End of current track",
                         style = MaterialTheme.typography.labelLarge,
-                        color = if (endOfTrack) accent else palette.inkPrimary
+                        color = if (endOfTrack) accentOnContainer else palette.inkPrimary
                     )
                 }
             }

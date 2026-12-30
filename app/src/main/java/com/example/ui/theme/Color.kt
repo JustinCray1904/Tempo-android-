@@ -63,15 +63,11 @@ data class TempoPalette(
     val isLight: Boolean,
     val isLiquidGlass: Boolean,
     val usePureNeutralGlass: Boolean = false,
-    val isCleanLight: Boolean = false,
     val darkSurface: Color = surfaceRaised,
     val onDarkSurface: Color = inkPrimary,
     val decoration: Color = inkMuted
 ) {
     fun cardBorderBrush(accentOverride: Color? = null): Brush = when {
-        isCleanLight -> Brush.verticalGradient(
-            colors = listOf(border, border)
-        )
         accentOverride != null -> Brush.linearGradient(
             colors = listOf(
                 if (isLiquidGlass) Color.White.copy(alpha = 0.78f) else accentOverride.copy(alpha = 0.65f),
@@ -97,10 +93,8 @@ data class TempoPalette(
      * - When artwork or custom background is active (`usePureNeutralGlass`), uses 100% pure
      *   neutral/artwork glass translucency with ZERO lavender or purple stops!
      * - Otherwise falls back to airy translucent glass.
-     * In Clean Light mode: flat solid white surface with zero glass/blur gradients.
      */
     fun cardSurfaceBrush(accentTint: Color? = null): Brush = when {
-        isCleanLight -> Brush.verticalGradient(colors = listOf(surface, surface))
         isLiquidGlass && usePureNeutralGlass && accentTint != null -> Brush.linearGradient(
             colors = listOf(
                 Color.White.copy(alpha = 0.22f),
@@ -223,45 +217,19 @@ val LiquidGlassTempoPalette = TempoPalette(
     isLight = false,
     isLiquidGlass = true,
     darkSurface = Color(0xFF101118),
-    onDarkSurface = Color(0xFFFFFFFF)
+    onDarkSurface = Color.White
 )
 
-val CleanLightInk = Color(0xFF171C26)
-val CleanLightSecondary = Color(0xFF6C7689)
-val CleanLightDecoration = Color(0xFFA4AAB7)
-val CleanLightBackground = Color(0xFFFFFFFF)
-
-val CleanLightTempoPalette = TempoPalette(
-    mode = TempoThemeMode.CLEAN_LIGHT,
-    accent = TempoAccentColor.AMBER,
-    background = CleanLightBackground,
-    surface = CleanLightBackground,
-    surfaceRaised = Color(0xFFF6F7F9),
-    sheetSurface = CleanLightBackground,
-    surfaceHigh = Color(0xFFEDF0F4),
-    border = Color(0xFFE4E7ED),
-    borderSubtle = Color(0xFFF0F2F5),
-    glassBar = CleanLightBackground,
-    primary = CleanLightInk,
-    primaryHighlight = Color(0xFF283040),
-    primaryContainer = Color(0xFFF1F3F6),
-    onPrimary = CleanLightBackground,
-    secondary = CleanLightSecondary,
-    secondaryContainer = Color(0xFFEDF0F4),
-    onSecondary = CleanLightBackground,
-    inkPrimary = CleanLightInk,
-    inkSecondary = CleanLightSecondary,
-    // Keep readable muted text at #6C7689; #A4AAB7 is reserved strictly for decoration.
-    inkMuted = CleanLightSecondary,
-    error = Color(0xFFDC2626),
-    errorContainer = Color(0xFFFEE2E2),
-    isLight = true,
-    isLiquidGlass = false,
-    isCleanLight = true,
-    darkSurface = CleanLightInk,
-    onDarkSurface = CleanLightBackground,
-    decoration = CleanLightDecoration
-)
+/**
+ * Computes a contrast-safe accent for Light/white surfaces.
+ * Pale, grey, white, or bright yellow cover colours are darkened until they hit at least
+ * [minContrast] against [surfaceBg] (default 4.5:1 so small text and icons both stay readable).
+ */
+fun lightModeCoverAccent(
+    rawColor: Color,
+    surfaceBg: Color = Color.White,
+    minContrast: Double = 4.5
+): Color = CoverPalette.ensureContrast(rawColor, surfaceBg, minContrast)
 
 fun paletteFor(
     mode: TempoThemeMode,
@@ -305,14 +273,32 @@ fun paletteFor(
                 )
             }
         }
-        TempoThemeMode.LIGHT -> LightTempoPalette.copy(
-            accent = accent,
-            primary = lightPrimary,
-            primaryHighlight = darkPrimary,
-            primaryContainer = lightPrimary.copy(alpha = 0.13f),
-            onPrimary = Color.White
-        )
-        TempoThemeMode.CLEAN_LIGHT -> CleanLightTempoPalette.copy(accent = accent)
+        TempoThemeMode.LIGHT -> {
+            val useCoverAccent = !hasCustomBackground && artworkPalette != null && !artworkPalette.isMonochrome
+            val safePrimary = if (useCoverAccent) {
+                lightModeCoverAccent(artworkPalette.primary, LightTempoPalette.surface, 4.5)
+            } else {
+                lightModeCoverAccent(lightPrimary, LightTempoPalette.surface, 4.5)
+            }
+            val safeHighlight = if (useCoverAccent) {
+                lightModeCoverAccent(artworkPalette.secondary, LightTempoPalette.surface, 3.0)
+            } else {
+                lightModeCoverAccent(darkPrimary, LightTempoPalette.surface, 3.0)
+            }
+            val lightContainer = safePrimary.copy(alpha = 0.14f)
+            val safePrimaryOnContainer = lightModeCoverAccent(
+                safePrimary,
+                CoverPalette.compositeOver(lightContainer, LightTempoPalette.surface),
+                4.5
+            )
+            LightTempoPalette.copy(
+                accent = accent,
+                primary = safePrimaryOnContainer,
+                primaryHighlight = safeHighlight,
+                primaryContainer = lightContainer,
+                onPrimary = contrastingInk(safePrimaryOnContainer)
+            )
+        }
         TempoThemeMode.LIQUID_GLASS -> {
             val usePureArtworkOrBg = artworkPalette != null || hasCustomBackground
             if (usePureArtworkOrBg) {

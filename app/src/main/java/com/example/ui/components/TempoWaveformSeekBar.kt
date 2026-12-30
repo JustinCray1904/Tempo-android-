@@ -112,13 +112,8 @@ fun TempoWaveformSeekBar(
     val displayFraction = if (isDragging) dragFraction else rawFraction
     val displayMs = if (isDragging) (dragFraction * durationMs).toLong() else positionMs
 
-    // Clean Light uses dark crisp ink for played bars; other themes use the active cover accent.
-    val playedColor = if (palette.isCleanLight) palette.inkPrimary else activeColor
-    val unplayedColor = if (palette.isCleanLight) {
-        palette.inkPrimary.copy(alpha = 0.22f)
-    } else {
-        palette.inkPrimary.copy(alpha = if (palette.isLight) 0.20f else 0.26f)
-    }
+    val playedColor = activeColor
+    val unplayedColor = palette.inkPrimary.copy(alpha = if (palette.isLight) 0.20f else 0.26f)
 
     val safeDuration = durationMs.coerceAtLeast(0L)
     val accessibleTimeLabel = if (safeDuration > 0L) {

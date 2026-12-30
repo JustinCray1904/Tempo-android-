@@ -22,8 +22,7 @@ enum class TempoThemeMode(val label: String, val description: String) {
     DARK("Moon", "Obsidian studio dark"),
     LIGHT("Sun", "Clean crisp daylight"),
     SYSTEM("System", "Follows device theme"),
-    LIQUID_GLASS("Glass", "Frosted Apple glass"),
-    CLEAN_LIGHT("Clean", "Flat white with Inter font");
+    LIQUID_GLASS("Glass", "Frosted Apple glass");
 }
 
 enum class TempoAccentColor(

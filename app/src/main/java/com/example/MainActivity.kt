@@ -72,6 +72,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
@@ -128,6 +129,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.local.AppPreferences
+import com.example.data.model.Album
+import com.example.data.model.Artist
 import com.example.data.model.MainTab
 import com.example.data.model.TempoThemeMode
 import com.example.data.model.Track
@@ -135,6 +138,7 @@ import com.example.playback.AudioRouteMonitor
 import com.example.playback.PlaybackEngineBridge
 import com.example.ui.TempoViewModel
 import com.example.ui.components.AudioRouteOverlay
+import com.example.ui.components.CollectionDrawerSheet
 import com.example.ui.components.EqualizerSheet
 import com.example.ui.components.TempoAppBackdrop
 import com.example.ui.components.TempoArtwork
@@ -550,7 +554,6 @@ private fun TempoApp(
 
     val systemDark = isSystemInDarkTheme()
     val effectiveIsLight = prefs.themeMode == TempoThemeMode.LIGHT ||
-        prefs.themeMode == TempoThemeMode.CLEAN_LIGHT ||
         (prefs.themeMode == TempoThemeMode.SYSTEM && !systemDark)
 
     val rootView = LocalView.current
@@ -679,12 +682,16 @@ private fun TempoApp(
         }
 
         var nowPlayingPlaylistTrack by remember { mutableStateOf<Track?>(null) }
+        var selectedAlbumDrawer by remember { mutableStateOf<Album?>(null) }
+        var selectedArtistDrawer by remember { mutableStateOf<Artist?>(null) }
         val glassDrawerOpen = palette.isLiquidGlass && (
             showAudioModSheet ||
                 showEqualizerSheet ||
                 showQueueSheet ||
                 showSleepTimerSheet ||
-                nowPlayingPlaylistTrack != null
+                nowPlayingPlaylistTrack != null ||
+                selectedAlbumDrawer != null ||
+                selectedArtistDrawer != null
             )
         val drawerBlurModifier = if (glassDrawerOpen && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             Modifier.graphicsLayer {
@@ -741,8 +748,8 @@ private fun TempoApp(
             }
             TempoAppBackdrop(
                 modifier = Modifier.fillMaxSize(),
-                artworkPalette = if (prefs.customBackgroundUri == null && !palette.isCleanLight) globalArtPalette else null,
-                customBgBitmap = if (palette.isCleanLight) null else customBgBitmap,
+                artworkPalette = if (prefs.customBackgroundUri == null) globalArtPalette else null,
+                customBgBitmap = customBgBitmap,
                 isActive = !isMainUiOccluded
             )
 
@@ -870,7 +877,9 @@ private fun TempoApp(
                                         }
                                     },
                                     onLoadTrackDetails = viewModel::loadTrackDetails,
-                                    onOpenAudioMod = { viewModel.setShowAudioModSheet(true) }
+                                    onOpenAudioMod = { viewModel.setShowAudioModSheet(true) },
+                                    onOpenAlbumDrawer = { album -> selectedAlbumDrawer = album },
+                                    onOpenArtistDrawer = { artist -> selectedArtistDrawer = artist }
                                 )
 
                                 MainTab.VIDEOS -> VideosScreen(
@@ -1013,8 +1022,8 @@ private fun TempoApp(
                         }
                     }
 
-                    // Bottom gradient fade scrim (skipped in flat Clean Light theme)
-                    if (!useRail && !inPipMode && !palette.isCleanLight) {
+                    // Bottom gradient fade scrim
+                    if (!useRail && !inPipMode) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
@@ -1118,6 +1127,131 @@ private fun TempoApp(
                     }
                 }
             }
+            }
+
+            // Hoisted Album & Artist drawers sit above Mini Player, bottom tab bar, and snackbars
+            selectedAlbumDrawer?.let { album ->
+                val coverTrackHash = album.tracks.firstOrNull()?.let(viewModel::hashForTrack)
+                CollectionDrawerSheet(
+                    typeLabel = "Album",
+                    metaSummary = "${album.trackCount} ${if (album.trackCount == 1) "song" else "songs"}",
+                    title = album.title,
+                    subtitle = album.artist,
+                    coverArtUri = album.albumArtUri,
+                    coverTrackHash = coverTrackHash,
+                    coverRevision = coverTrackHash?.let { artworkRevisions[it] ?: 0 } ?: 0,
+                    tracks = album.tracks,
+                    currentTrackUri = playback.currentTrack?.uri,
+                    isPlaying = playback.isPlaying,
+                    bottomContentPadding = 24.dp,
+                    drawerTestTag = "album_drawer",
+                    onDismiss = { selectedAlbumDrawer = null },
+                    onPlayTrack = { list, idx -> viewModel.playTrackList(list, idx) },
+                    onShufflePlay = { list -> if (list.isNotEmpty()) viewModel.playWithTrueShuffle(list) },
+                    actionIcons = {
+                        IconButton(onClick = { album.tracks.firstOrNull()?.let { nowPlayingPlaylistTrack = it } }) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_ui_playlist_add),
+                                contentDescription = "Add album track to playlist",
+                                tint = palette.inkPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        IconButton(onClick = { album.tracks.firstOrNull()?.let(viewModel::startVibeRadio) }) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_ui_radio),
+                                contentDescription = "Start album radio",
+                                tint = palette.inkPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    },
+                    onToggleFavorite = viewModel::toggleFavorite,
+                    onAddToPlaylist = { track -> nowPlayingPlaylistTrack = track },
+                    onEnqueueNext = viewModel::enqueueNext,
+                    onShareTrack = { track ->
+                        scope.launch {
+                            val shareUri = viewModel.prepareShareUri(track)
+                            if (shareUri != null) {
+                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                    type = track.mimeType.ifBlank { "audio/*" }
+                                    putExtra(Intent.EXTRA_STREAM, shareUri)
+                                    putExtra(Intent.EXTRA_SUBJECT, track.title)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                runCatching {
+                                    context.startActivity(Intent.createChooser(intent, "Share ${track.title}"))
+                                }.onFailure {
+                                    snackbarHostState.showSnackbar("No app found to share this audio file.")
+                                }
+                            } else {
+                                snackbarHostState.showSnackbar("Could not prepare \"${track.title}\" for sharing.")
+                            }
+                        }
+                    }
+                )
+            }
+
+            selectedArtistDrawer?.let { artist ->
+                val coverTrackHash = artist.tracks.firstOrNull()?.let(viewModel::hashForTrack)
+                CollectionDrawerSheet(
+                    typeLabel = "Artist",
+                    metaSummary = "${artist.albumCount} ${if (artist.albumCount == 1) "album" else "albums"} • ${artist.trackCount} ${if (artist.trackCount == 1) "song" else "songs"}",
+                    title = artist.name,
+                    subtitle = "",
+                    coverArtUri = artist.albumArtUri,
+                    coverTrackHash = coverTrackHash,
+                    coverRevision = coverTrackHash?.let { artworkRevisions[it] ?: 0 } ?: 0,
+                    tracks = artist.tracks,
+                    currentTrackUri = playback.currentTrack?.uri,
+                    isPlaying = playback.isPlaying,
+                    bottomContentPadding = 24.dp,
+                    drawerTestTag = "artist_drawer",
+                    onDismiss = { selectedArtistDrawer = null },
+                    onPlayTrack = { list, idx -> viewModel.playTrackList(list, idx) },
+                    onShufflePlay = { list -> if (list.isNotEmpty()) viewModel.playWithTrueShuffle(list) },
+                    actionIcons = {
+                        IconButton(onClick = { artist.tracks.firstOrNull()?.let { nowPlayingPlaylistTrack = it } }) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_ui_playlist_add),
+                                contentDescription = "Add artist track to playlist",
+                                tint = palette.inkPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        IconButton(onClick = { artist.tracks.firstOrNull()?.let(viewModel::startVibeRadio) }) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_ui_radio),
+                                contentDescription = "Start artist radio",
+                                tint = palette.inkPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    },
+                    onToggleFavorite = viewModel::toggleFavorite,
+                    onAddToPlaylist = { track -> nowPlayingPlaylistTrack = track },
+                    onEnqueueNext = viewModel::enqueueNext,
+                    onShareTrack = { track ->
+                        scope.launch {
+                            val shareUri = viewModel.prepareShareUri(track)
+                            if (shareUri != null) {
+                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                    type = track.mimeType.ifBlank { "audio/*" }
+                                    putExtra(Intent.EXTRA_STREAM, shareUri)
+                                    putExtra(Intent.EXTRA_SUBJECT, track.title)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                runCatching {
+                                    context.startActivity(Intent.createChooser(intent, "Share ${track.title}"))
+                                }.onFailure {
+                                    snackbarHostState.showSnackbar("No app found to share this audio file.")
+                                }
+                            } else {
+                                snackbarHostState.showSnackbar("Could not prepare \"${track.title}\" for sharing.")
+                            }
+                        }
+                    }
+                )
             }
 
             // Full-Screen Now Playing Overlay (Music) with GPU container-expand transition
@@ -1272,6 +1406,12 @@ private fun TempoApp(
                 }
             }
 
+            val sheetAccent = CoverPalette.ensureContrast(
+                globalArtPalette?.primary ?: palette.primary,
+                palette.sheetSurface,
+                4.5
+            )
+
             // Modal Audio Mod Studio (Music Only)
             if (showAudioModSheet && activeVideo == null) {
                 AudioModSheet(
@@ -1280,7 +1420,7 @@ private fun TempoApp(
                     stayOn = prefs.audioModStayOn,
                     audioEnergyFlow = viewModel.audioEnergy,
                     isPlaying = playback.isPlaying,
-                    accentOverride = globalArtPalette?.primary ?: palette.primary,
+                    accentOverride = sheetAccent,
                     onDismiss = { viewModel.setShowAudioModSheet(false) },
                     onSetEnabled = viewModel::setAudioModEnabled,
                     onSetStayOn = viewModel::setAudioModStayOn,
@@ -1306,7 +1446,7 @@ private fun TempoApp(
             if (showEqualizerSheet && activeVideo == null) {
                 EqualizerSheet(
                     equalizer = prefs.equalizer,
-                    accentOverride = globalArtPalette?.primary ?: palette.primary,
+                    accentOverride = sheetAccent,
                     onUpdateEqualizer = viewModel::updateEqualizer,
                     onDismiss = { viewModel.setShowEqualizerSheet(false) }
                 )
@@ -1319,7 +1459,7 @@ private fun TempoApp(
                     currentIndex = playback.currentIndex,
                     isPlaying = playback.isPlaying,
                     allLibraryTracks = allTracks,
-                    accentOverride = globalArtPalette?.primary ?: palette.primary,
+                    accentOverride = sheetAccent,
                     onDismiss = { viewModel.setShowQueueSheet(false) },
                     onJumpToIndex = viewModel::jumpToQueueIndex,
                     onMoveItem = viewModel::moveQueueItem,
@@ -1335,7 +1475,7 @@ private fun TempoApp(
                 SleepTimerSheet(
                     remainingMs = playback.sleepTimerRemainingMs,
                     endOfTrack = playback.sleepTimerEndOfTrack,
-                    accentOverride = globalArtPalette?.primary ?: palette.primary,
+                    accentOverride = sheetAccent,
                     onDismiss = { viewModel.setShowSleepTimerSheet(false) },
                     onSelectMinutes = viewModel::startSleepTimerMinutes,
                     onSelectEndOfTrack = viewModel::startSleepTimerEndOfTrack,
@@ -1680,7 +1820,6 @@ private fun TempoBottomNavigationBar(
     val palette = LocalTempoPalette.current
     val navShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
     val navBg = when {
-        palette.isCleanLight -> palette.background
         palette.isLiquidGlass -> palette.glassBar
         else -> palette.surface
     }
@@ -1694,12 +1833,10 @@ private fun TempoBottomNavigationBar(
         Surface(
             shape = navShape,
             color = navBg,
-            border = if (!joinedToMiniPlayer && palette.isCleanLight) {
-                BorderStroke(1.dp, palette.borderSubtle)
-            } else if (!joinedToMiniPlayer && !palette.isLight) {
+            border = if (!joinedToMiniPlayer && !palette.isLight) {
                 BorderStroke(1.dp, palette.borderSubtle)
             } else null,
-            shadowElevation = if (palette.isCleanLight || joinedToMiniPlayer) 0.dp else 10.dp,
+            shadowElevation = if (joinedToMiniPlayer) 0.dp else 10.dp,
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(navShape)
@@ -1718,7 +1855,7 @@ private fun TempoBottomNavigationBar(
                     navBg
                 }
                 val activeTintBase = CoverPalette.ensureContrast(
-                    if (palette.isCleanLight) palette.inkPrimary else palette.primary,
+                    palette.primary,
                     effectiveNavBg,
                     4.5
                 )
@@ -1788,7 +1925,7 @@ private fun TempoNavigationRail(
         ) {
             Spacer(Modifier.height(16.dp))
             val railActive = CoverPalette.ensureContrast(
-                if (palette.isCleanLight) palette.inkPrimary else palette.primary,
+                palette.primary,
                 railBg,
                 4.5
             )

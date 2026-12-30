@@ -424,7 +424,6 @@ fun TempoOnboardingScreen(
                                                                 TempoThemeMode.DARK -> "Dark"
                                                                 TempoThemeMode.SYSTEM -> "System"
                                                                 TempoThemeMode.LIQUID_GLASS -> "Glass"
-                                                                TempoThemeMode.CLEAN_LIGHT -> "Clean"
                                                             },
                                                             style = MaterialTheme.typography.labelLarge.copy(
                                                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium

@@ -196,8 +196,7 @@ fun SettingsScreen(
                             TempoThemeMode.LIGHT to "Light",
                             TempoThemeMode.DARK to "Dark",
                             TempoThemeMode.SYSTEM to "System",
-                            TempoThemeMode.LIQUID_GLASS to "Glass",
-                            TempoThemeMode.CLEAN_LIGHT to "Clean"
+                            TempoThemeMode.LIQUID_GLASS to "Glass"
                         )
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             themeOptions.chunked(3).forEach { rowModes ->
@@ -977,16 +976,7 @@ private fun SettingsGroup(
 ) {
     val palette = LocalTempoPalette.current
     val groupShape = RoundedCornerShape(22.dp)
-    val shadowMod = if (palette.isCleanLight) {
-        Modifier.shadow(
-            elevation = 8.dp,
-            shape = groupShape,
-            ambientColor = palette.inkPrimary.copy(alpha = 0.08f),
-            spotColor = palette.inkPrimary.copy(alpha = 0.10f)
-        )
-    } else {
-        Modifier
-    }
+    val shadowMod = Modifier
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(
             text = title,
@@ -1189,14 +1179,12 @@ private fun ThemePreviewTile(
                 palette.secondary.copy(alpha = 0.68f)
             )
         )
-        TempoThemeMode.CLEAN_LIGHT -> Brush.verticalGradient(listOf(Color(0xFFFFFFFF), Color(0xFFFFFFFF)))
     }
     val labelText = when (mode) {
         TempoThemeMode.LIGHT -> "Light"
         TempoThemeMode.DARK -> "Dark"
         TempoThemeMode.SYSTEM -> "System"
         TempoThemeMode.LIQUID_GLASS -> "Glass"
-        TempoThemeMode.CLEAN_LIGHT -> "Clean"
     }
 
     Column(
@@ -1225,18 +1213,12 @@ private fun ThemePreviewTile(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(48.dp)
-                .then(
-                    if (mode == TempoThemeMode.CLEAN_LIGHT) {
-                        Modifier.shadow(4.dp, RoundedCornerShape(10.dp), ambientColor = Color(0x18171C26), spotColor = Color(0x18171C26))
-                    } else Modifier
-                )
                 .clip(RoundedCornerShape(10.dp))
                 .background(previewBrush)
                 .border(
                     1.dp,
                     when (mode) {
                         TempoThemeMode.LIQUID_GLASS -> Color.White.copy(alpha = 0.45f)
-                        TempoThemeMode.CLEAN_LIGHT -> Color(0xFFE4E7ED)
                         else -> Color.White.copy(alpha = 0.12f)
                     },
                     RoundedCornerShape(10.dp)
@@ -1265,12 +1247,6 @@ private fun ThemePreviewTile(
                     contentDescription = "Liquid Glass theme",
                     tint = Color.White,
                     modifier = Modifier.size(24.dp)
-                )
-                TempoThemeMode.CLEAN_LIGHT -> Box(
-                    modifier = Modifier
-                        .size(width = 30.dp, height = 18.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0xFF171C26))
                 )
             }
             if (selected) {

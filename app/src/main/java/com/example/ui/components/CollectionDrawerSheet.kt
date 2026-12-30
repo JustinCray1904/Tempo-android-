@@ -6,6 +6,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -19,9 +20,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -186,9 +189,9 @@ fun CollectionDrawerSheet(
     val primaryInk = CoverPalette.ensureContrast(palette.inkPrimary, sheetBg, 4.5)
     val secondaryInk = CoverPalette.ensureContrast(palette.inkSecondary, sheetBg, 4.5)
 
-    val playContainer = if (palette.isLight) palette.darkSurface else palette.primary
+    val playContainer = CoverPalette.ensureContrast(palette.primary, sheetBg, 3.0)
     val playContent = CoverPalette.ensureContrast(
-        if (palette.isLight) palette.onDarkSurface else palette.onPrimary,
+        com.example.ui.theme.contrastingInk(playContainer),
         playContainer,
         4.5
     )
@@ -282,7 +285,11 @@ fun CollectionDrawerSheet(
                 .nestedScroll(nestedScrollConnection)
                 .testTag(drawerTestTag)
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (currentFraction > 0.85f) Modifier.statusBarsPadding() else Modifier)
+            ) {
                 // Draggable grabber & header
                 Column(
                     modifier = Modifier
@@ -353,7 +360,7 @@ fun CollectionDrawerSheet(
                             modifier = Modifier
                                 .size(82.dp)
                                 .shadow(
-                                    elevation = if (palette.isCleanLight) 6.dp else 10.dp,
+                                    elevation = 10.dp,
                                     shape = RoundedCornerShape(16.dp),
                                     ambientColor = Color.Black.copy(alpha = 0.18f),
                                     spotColor = Color.Black.copy(alpha = 0.18f)
@@ -487,7 +494,7 @@ fun CollectionDrawerSheet(
                 // Scrollable songs list
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    modifier = Modifier.weight(1f).fillMaxWidth().navigationBarsPadding(),
                     contentPadding = PaddingValues(
                         start = 16.dp,
                         end = 16.dp,
@@ -540,7 +547,6 @@ private fun DrawerTrackRow(
 
     val rowBg = when {
         !isCurrent -> Color.Transparent
-        palette.isCleanLight -> palette.primary.copy(alpha = 0.08f)
         palette.isLight -> palette.primary.copy(alpha = 0.12f)
         else -> palette.primary.copy(alpha = 0.15f)
     }
@@ -548,7 +554,7 @@ private fun DrawerTrackRow(
     val titleColor = CoverPalette.ensureContrast(palette.inkPrimary, effectiveBg, 4.5)
     val subColor = CoverPalette.ensureContrast(palette.inkSecondary, effectiveBg, 4.5)
     val eqColor = CoverPalette.ensureContrast(
-        if (palette.isCleanLight) palette.inkPrimary else palette.primaryHighlight,
+        if (palette.isLight) palette.primary else palette.primaryHighlight,
         effectiveBg,
         3.0
     )
@@ -558,6 +564,10 @@ private fun DrawerTrackRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(rowBg)
+            .then(
+                if (isCurrent) Modifier.border(1.dp, eqColor.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                else Modifier
+            )
             .clickable(onClick = onClick)
             .padding(start = if (isCurrent) 4.dp else 8.dp, end = 2.dp, top = 9.dp, bottom = 9.dp)
             .testTag("drawer_track_row_${track.id}"),

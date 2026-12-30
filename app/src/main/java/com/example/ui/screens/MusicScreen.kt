@@ -167,7 +167,9 @@ fun MusicScreen(
     onDeleteTrack: (Track) -> Unit,
     onShareTrack: (Track) -> Unit,
     onLoadTrackDetails: suspend (Track) -> TrackDetailsInfo,
-    onOpenAudioMod: () -> Unit
+    onOpenAudioMod: () -> Unit,
+    onOpenAlbumDrawer: ((Album) -> Unit)? = null,
+    onOpenArtistDrawer: ((Artist) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val palette = LocalTempoPalette.current
@@ -374,20 +376,34 @@ fun MusicScreen(
             val onRequestDetailsStable = remember { { t: Track -> detailsTrack = t } }
             val onRequestSetAsStable = remember { { t: Track -> setAsTrack = t } }
             val onShowVersionsStable = remember { { item: StackedTrack -> versionsSheetStacked = item } }
-            val onOpenAlbumStable = remember(albums, onSelectSubTab) {
+            val onOpenAlbumStable = remember(albums, onSelectSubTab, onOpenAlbumDrawer) {
                 { track: Track ->
                     onSelectSubTab(MusicSubTab.ALBUMS)
-                    selectedAlbum = albums.firstOrNull { a -> a.tracks.any { it.uri == track.uri } }
+                    val found = albums.firstOrNull { a -> a.tracks.any { it.uri == track.uri } }
+                    if (found != null) {
+                        if (onOpenAlbumDrawer != null) onOpenAlbumDrawer(found) else selectedAlbum = found
+                    }
                 }
             }
-            val onOpenArtistStable = remember(artists, onSelectSubTab) {
+            val onOpenArtistStable = remember(artists, onSelectSubTab, onOpenArtistDrawer) {
                 { track: Track ->
                     onSelectSubTab(MusicSubTab.ARTISTS)
-                    selectedArtist = artists.firstOrNull { a -> a.tracks.any { it.uri == track.uri } }
+                    val found = artists.firstOrNull { a -> a.tracks.any { it.uri == track.uri } }
+                    if (found != null) {
+                        if (onOpenArtistDrawer != null) onOpenArtistDrawer(found) else selectedArtist = found
+                    }
                 }
             }
-            val onSelectAlbumStable = remember { { album: Album -> selectedAlbum = album } }
-            val onSelectArtistStable = remember { { artist: Artist -> selectedArtist = artist } }
+            val onSelectAlbumStable = remember(onOpenAlbumDrawer) {
+                { album: Album ->
+                    if (onOpenAlbumDrawer != null) onOpenAlbumDrawer(album) else selectedAlbum = album
+                }
+            }
+            val onSelectArtistStable = remember(onOpenArtistDrawer) {
+                { artist: Artist ->
+                    if (onOpenArtistDrawer != null) onOpenArtistDrawer(artist) else selectedArtist = artist
+                }
+            }
 
             HorizontalPager(
                 state = pagerState,
@@ -933,15 +949,20 @@ fun MusicScreen(
                     }
                 }
                 Spacer(Modifier.height(4.dp))
+                val sheetAccentText = com.example.ui.theme.CoverPalette.ensureContrast(palette.primary, palette.sheetSurface, 4.5)
+                val sheetAccentIcon = com.example.ui.theme.CoverPalette.ensureContrast(palette.primary, palette.sheetSurface, 3.0)
                 SmartMoodCategory.entries.forEach { mood ->
                     val active = selectedMood == mood
                     val count = moodCounts[mood] ?: 0
+                    val rowBg = if (active) palette.primaryContainer else palette.surfaceHigh.copy(alpha = 0.45f)
+                    val rowEffective = com.example.ui.theme.CoverPalette.compositeOver(rowBg, palette.sheetSurface)
+                    val rowAccentText = com.example.ui.theme.CoverPalette.ensureContrast(sheetAccentText, rowEffective, 4.5)
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = if (active) palette.primaryContainer else palette.surfaceHigh.copy(alpha = 0.45f),
+                        color = rowBg,
                         border = BorderStroke(
-                            1.dp,
-                            if (active) palette.primary.copy(alpha = 0.55f) else palette.borderSubtle
+                            if (active) 1.5.dp else 1.dp,
+                            if (active) sheetAccentIcon else palette.borderSubtle
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -965,7 +986,7 @@ fun MusicScreen(
                                 style = MaterialTheme.typography.titleSmall.copy(
                                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
                                 ),
-                                color = if (active) palette.primary else palette.inkPrimary,
+                                color = if (active) rowAccentText else palette.inkPrimary,
                                 modifier = Modifier.weight(1f)
                             )
                             if (count > 0 && mood == SmartMoodCategory.ALL) {
@@ -979,7 +1000,7 @@ fun MusicScreen(
                                 Text(
                                     text = "$count",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = palette.primary
+                                    color = rowAccentText
                                 )
                                 Spacer(Modifier.width(8.dp))
                             }
@@ -987,7 +1008,7 @@ fun MusicScreen(
                                 Icon(
                                     painter = painterResource(R.drawable.ic_ui_check),
                                     contentDescription = "Selected",
-                                    tint = palette.primary,
+                                    tint = sheetAccentIcon,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -1018,14 +1039,19 @@ fun MusicScreen(
                     color = palette.inkPrimary
                 )
                 Spacer(Modifier.height(4.dp))
+                val sortAccentText = com.example.ui.theme.CoverPalette.ensureContrast(palette.primary, palette.sheetSurface, 4.5)
+                val sortAccentIcon = com.example.ui.theme.CoverPalette.ensureContrast(palette.primary, palette.sheetSurface, 3.0)
                 AudioSortOrder.entries.forEach { order ->
                     val active = sortOrder == order
+                    val rowBg = if (active) palette.primaryContainer else palette.surfaceHigh.copy(alpha = 0.45f)
+                    val rowEffective = com.example.ui.theme.CoverPalette.compositeOver(rowBg, palette.sheetSurface)
+                    val rowAccentText = com.example.ui.theme.CoverPalette.ensureContrast(sortAccentText, rowEffective, 4.5)
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = if (active) palette.primaryContainer else palette.surfaceHigh.copy(alpha = 0.45f),
+                        color = rowBg,
                         border = BorderStroke(
-                            1.dp,
-                            if (active) palette.primary.copy(alpha = 0.55f) else palette.borderSubtle
+                            if (active) 1.5.dp else 1.dp,
+                            if (active) sortAccentIcon else palette.borderSubtle
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1049,14 +1075,14 @@ fun MusicScreen(
                                 style = MaterialTheme.typography.titleSmall.copy(
                                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
                                 ),
-                                color = if (active) palette.primary else palette.inkPrimary,
+                                color = if (active) rowAccentText else palette.inkPrimary,
                                 modifier = Modifier.weight(1f)
                             )
                             if (active) {
                                 Icon(
                                     painter = painterResource(R.drawable.ic_ui_check),
                                     contentDescription = "Selected",
-                                    tint = palette.primary,
+                                    tint = sortAccentIcon,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -1259,8 +1285,8 @@ private fun SongsList(
                     }
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = if (palette.isCleanLight) palette.surfaceRaised else palette.primaryContainer.copy(alpha = if (palette.isLight) 0.72f else 0.50f),
-                        border = if (palette.isLiquidGlass) BorderStroke(1.dp, palette.primary.copy(alpha = 0.45f)) else null,
+                        color = palette.primaryContainer.copy(alpha = if (palette.isLight) 0.72f else 0.50f),
+                        border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.45f)),
                         modifier = Modifier
                             .heightIn(min = 44.dp)
                             .tempoPressScale()
@@ -1277,7 +1303,14 @@ private fun SongsList(
                             Text(
                                 "DJ",
                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                color = if (palette.isCleanLight) palette.inkPrimary else palette.primary
+                                color = com.example.ui.theme.CoverPalette.ensureContrast(
+                                    palette.primary,
+                                    com.example.ui.theme.CoverPalette.compositeOver(
+                                        palette.primaryContainer.copy(alpha = if (palette.isLight) 0.72f else 0.50f),
+                                        palette.background
+                                    ),
+                                    4.5
+                                )
                             )
                         }
                     }
@@ -1294,8 +1327,8 @@ private fun SongsList(
             ) {
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = if (palette.isCleanLight) palette.surfaceRaised else palette.surface,
-                    border = if (palette.isCleanLight) null else BorderStroke(1.dp, palette.cardBorderBrush()),
+                    color = palette.surface,
+                    border = BorderStroke(1.dp, palette.cardBorderBrush()),
                     modifier = Modifier
                         .heightIn(min = 44.dp)
                         .weight(1f)
@@ -1329,17 +1362,20 @@ private fun SongsList(
                 }
 
                 val filterActive = selectedMood != SmartMoodCategory.ALL
+                val filterBg = if (filterActive) palette.primaryContainer else palette.surface
+                val filterEffective = com.example.ui.theme.CoverPalette.compositeOver(filterBg, palette.background)
+                val filterTextColor = if (filterActive) {
+                    com.example.ui.theme.CoverPalette.ensureContrast(palette.primary, filterEffective, 4.5)
+                } else palette.inkPrimary
+                val filterIconColor = if (filterActive) {
+                    com.example.ui.theme.CoverPalette.ensureContrast(palette.primary, filterEffective, 3.0)
+                } else palette.inkSecondary
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = when {
-                        filterActive && palette.isCleanLight -> palette.darkSurface
-                        filterActive -> palette.primaryContainer
-                        palette.isCleanLight -> palette.surfaceRaised
-                        else -> palette.surface
-                    },
-                    border = if (palette.isCleanLight) null else BorderStroke(
-                        1.dp,
-                        palette.cardBorderBrush(if (filterActive) palette.primary else null)
+                    color = filterBg,
+                    border = BorderStroke(
+                        if (filterActive) 1.5.dp else 1.dp,
+                        palette.cardBorderBrush(if (filterActive) filterIconColor else null)
                     ),
                     modifier = Modifier
                         .heightIn(min = 44.dp)
@@ -1359,11 +1395,7 @@ private fun SongsList(
                         Icon(
                             painter = painterResource(if (filterActive) R.drawable.ic_ui_filter_list_filled else R.drawable.ic_ui_filter_list),
                             contentDescription = "Filter",
-                            tint = when {
-                                filterActive && palette.isCleanLight -> palette.onDarkSurface
-                                filterActive -> palette.primary
-                                else -> palette.inkSecondary
-                            },
+                            tint = filterIconColor,
                             modifier = Modifier.size(17.dp)
                         )
                         Spacer(Modifier.width(7.dp))
@@ -1372,11 +1404,7 @@ private fun SongsList(
                             style = MaterialTheme.typography.labelLarge.copy(
                                 fontWeight = if (filterActive) FontWeight.SemiBold else FontWeight.Medium
                             ),
-                            color = when {
-                                filterActive && palette.isCleanLight -> palette.onDarkSurface
-                                filterActive -> palette.primary
-                                else -> palette.inkPrimary
-                            },
+                            color = filterTextColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -1539,8 +1567,8 @@ private fun CompactStatsShortcutButton(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalTempoPalette.current
-    val bgColor = if (palette.isCleanLight) palette.surfaceRaised else palette.surface
-    val borderStroke = if (palette.isCleanLight) null else BorderStroke(1.dp, palette.cardBorderBrush())
+    val bgColor = palette.surface
+    val borderStroke = BorderStroke(1.dp, palette.cardBorderBrush())
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = bgColor,
@@ -1613,7 +1641,6 @@ fun TrackRowCard(
 
     val rowBg = when {
         !isCurrent -> Color.Transparent
-        palette.isCleanLight -> palette.primary.copy(alpha = 0.08f)
         palette.isLight -> palette.primary.copy(alpha = 0.12f)
         else -> palette.primary.copy(alpha = 0.15f)
     }
@@ -1626,7 +1653,7 @@ fun TrackRowCard(
     )
     val subColor = com.example.ui.theme.CoverPalette.ensureContrast(palette.inkSecondary, effectiveRowBg, 4.5)
     val markerAccent = com.example.ui.theme.CoverPalette.ensureContrast(
-        if (palette.isCleanLight) palette.inkPrimary else palette.primaryHighlight,
+        if (palette.isLight) palette.primary else palette.primaryHighlight,
         effectiveRowBg,
         3.0
     )
@@ -1670,7 +1697,7 @@ fun TrackRowCard(
                 ) {
                     AnimatedEqualizerBars(
                         isPlaying = isPlaying,
-                        color = if (palette.isCleanLight) Color.White else com.example.ui.theme.CoverPalette.ensureContrast(palette.primaryHighlight, Color(0xFF14151A), 3.0)
+                        color = com.example.ui.theme.CoverPalette.ensureContrast(palette.primaryHighlight, Color(0xFF14151A), 3.0)
                     )
                 }
             }
@@ -2198,19 +2225,28 @@ private fun TrackCollectionSheet(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.height(320.dp)
             ) {
+                val sheetAccentText = com.example.ui.theme.CoverPalette.ensureContrast(palette.primary, palette.sheetSurface, 4.5)
+                val sheetAccentIcon = com.example.ui.theme.CoverPalette.ensureContrast(palette.primary, palette.sheetSurface, 3.0)
                 itemsIndexed(tracks, key = { _, t -> t.id }) { idx, track ->
                     val current = track.uri == currentTrackUri
+                    val rowBg = if (current) palette.primaryContainer else palette.surface
+                    val rowEffective = com.example.ui.theme.CoverPalette.compositeOver(rowBg, palette.sheetSurface)
+                    val rowText = com.example.ui.theme.CoverPalette.ensureContrast(sheetAccentText, rowEffective, 4.5)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(if (current) palette.primaryContainer else palette.surface)
+                            .background(rowBg)
+                            .then(
+                                if (current) Modifier.border(1.dp, sheetAccentIcon.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                                else Modifier
+                            )
                             .clickable { onPlayAll(idx) }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (current) {
-                            AnimatedEqualizerBars(isPlaying = isPlaying, color = palette.primary)
+                            AnimatedEqualizerBars(isPlaying = isPlaying, color = sheetAccentIcon)
                         } else {
                             Text(
                                 text = "${idx + 1}",
@@ -2221,7 +2257,7 @@ private fun TrackCollectionSheet(
                         }
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(track.title, style = MaterialTheme.typography.titleMedium, color = if (current) palette.primary else palette.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(track.title, style = MaterialTheme.typography.titleMedium, color = if (current) rowText else palette.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(track.artist, style = MaterialTheme.typography.bodySmall, color = palette.inkSecondary, maxLines = 1)
                         }
                         Text(formatDuration(track.durationMs), style = MonoTimeStyle, color = palette.inkMuted)
@@ -2247,6 +2283,8 @@ internal fun AddToPlaylistSheet(
         onDismissRequest = onDismiss
     ) {
         Column(modifier = Modifier.padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
+            val addAccentText = com.example.ui.theme.CoverPalette.ensureContrast(palette.primary, palette.sheetSurface, 4.5)
+            val addAccentIcon = com.example.ui.theme.CoverPalette.ensureContrast(palette.primary, palette.sheetSurface, 3.0)
             Text("Add to playlist", style = MaterialTheme.typography.titleLarge, color = palette.inkPrimary)
             Text(track.title, style = MaterialTheme.typography.bodySmall, color = palette.inkSecondary, maxLines = 1)
             Spacer(Modifier.height(14.dp))
@@ -2266,7 +2304,7 @@ internal fun AddToPlaylistSheet(
                     },
                     modifier = Modifier.height(48.dp)
                 ) {
-                    Text("Create", color = palette.primary, fontWeight = FontWeight.SemiBold)
+                    Text("Create", color = addAccentText, fontWeight = FontWeight.SemiBold)
                 }
             }
             Spacer(Modifier.height(12.dp))
@@ -2279,7 +2317,7 @@ internal fun AddToPlaylistSheet(
                         .padding(horizontal = 12.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(painterResource(R.drawable.ic_ui_queue_music), null, tint = palette.primary)
+                    Icon(painterResource(R.drawable.ic_ui_queue_music), null, tint = addAccentIcon)
                     Spacer(Modifier.width(12.dp))
                     Text(pl.name, style = MaterialTheme.typography.titleMedium, color = palette.inkPrimary, modifier = Modifier.weight(1f))
                     Text("${pl.trackCount} songs", style = MaterialTheme.typography.bodySmall, color = palette.inkMuted)

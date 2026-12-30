@@ -10,8 +10,7 @@ import com.example.ui.components.formatTrackNumber
 import com.example.ui.components.moveListItem
 import com.example.ui.components.resolveMiniPlayerSwipe
 import com.example.ui.theme.ArtworkPalette
-import com.example.ui.theme.CleanLightBackground
-import com.example.ui.theme.CleanLightInk
+import com.example.ui.theme.CoverPalette
 import com.example.ui.theme.paletteFor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -71,7 +70,7 @@ class Phase3LayoutAndGesturesTest {
     }
 
     @Test
-    fun darkAndGlassPullCoverAccentsWhileCleanLightStaysFixed() {
+    fun darkLightAndGlassPullCoverAccents() {
         val cover = ArtworkPalette(
             primary = Color(0xFF34D399),
             secondary = Color(0xFF60A5FA),
@@ -120,17 +119,25 @@ class Phase3LayoutAndGesturesTest {
         assertEquals(cover.primary, glassWithCover.primary)
         assertEquals(cover.secondary, glassWithCover.primaryHighlight)
 
-        val cleanWithCover = paletteFor(
-            mode = TempoThemeMode.CLEAN_LIGHT,
+        val lightDefault = paletteFor(
+            mode = TempoThemeMode.LIGHT,
+            accent = TempoAccentColor.AMBER,
+            systemIsDark = false,
+            artworkPalette = null,
+            hasCustomBackground = false
+        )
+        val lightWithCover = paletteFor(
+            mode = TempoThemeMode.LIGHT,
             accent = TempoAccentColor.AMBER,
             systemIsDark = false,
             artworkPalette = cover,
             hasCustomBackground = false
         )
-        assertEquals(CleanLightBackground, cleanWithCover.background)
-        assertEquals(CleanLightInk, cleanWithCover.inkPrimary)
-        assertEquals(CleanLightInk, cleanWithCover.primary)
-        assertEquals(CleanLightInk, cleanWithCover.darkSurface)
+        assertNotEquals(lightDefault.primary, lightWithCover.primary)
+        assertTrue(
+            "Light cover accent must maintain >= 4.5:1 contrast on white surface",
+            CoverPalette.contrastRatio(lightWithCover.primary, lightWithCover.surface) >= 4.5
+        )
     }
 
     @Test

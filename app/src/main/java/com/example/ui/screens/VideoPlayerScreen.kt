@@ -575,7 +575,7 @@ fun VideoPlayerScreen(
                                 modifier = Modifier.size(48.dp).testTag("video_prev_button")
                             ) {
                                 Icon(
-                                    painter = painterResource(R.drawable.ic_ui_skip_previous),
+                                    painter = painterResource(R.drawable.ic_np_skip_previous),
                                     contentDescription = "Previous video",
                                     tint = if (hasPrevious) cinemaInk else cinemaInk.copy(alpha = 0.35f),
                                     modifier = Modifier.size(30.dp)
@@ -628,7 +628,7 @@ fun VideoPlayerScreen(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
-                                        painter = painterResource(if (snapshot.isPlaying) R.drawable.ic_ui_pause else R.drawable.ic_ui_play_arrow),
+                                        painter = painterResource(if (snapshot.isPlaying) R.drawable.ic_np_pause else R.drawable.ic_np_play_arrow),
                                         contentDescription = if (snapshot.isPlaying) "Pause" else "Play",
                                         tint = if (glassPlayButton) Color.White else palette.onSecondary,
                                         modifier = Modifier.size(38.dp)
@@ -647,7 +647,7 @@ fun VideoPlayerScreen(
                                 modifier = Modifier.size(48.dp).testTag("video_next_button")
                             ) {
                                 Icon(
-                                    painter = painterResource(R.drawable.ic_ui_skip_next),
+                                    painter = painterResource(R.drawable.ic_np_skip_next),
                                     contentDescription = "Next video",
                                     tint = if (hasNext) cinemaInk else cinemaInk.copy(alpha = 0.35f),
                                     modifier = Modifier.size(30.dp)

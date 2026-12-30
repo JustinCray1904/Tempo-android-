@@ -161,9 +161,7 @@ class PreferencesRepository(private val context: Context) {
             ?: EqualizerParams.DEFAULT_BANDS
 
         AppPreferences(
-            themeMode = prefs[Keys.THEME_MODE]
-                ?.let { runCatching { TempoThemeMode.valueOf(it) }.getOrNull() }
-                ?: TempoThemeMode.DARK,
+            themeMode = parseThemeMode(prefs[Keys.THEME_MODE]),
             accentColor = prefs[Keys.ACCENT_COLOR]
                 ?.let { runCatching { TempoAccentColor.valueOf(it) }.getOrNull() }
                 ?: TempoAccentColor.AMBER,
@@ -471,3 +469,15 @@ class PreferencesRepository(private val context: Context) {
         context.tempoDataStore.edit { it[Keys.SMART_STATS_JSON] = json }
     }
 }
+
+/**
+ * Safely parses persisted theme mode strings.
+ * Legacy `"CLEAN_LIGHT"` values migrate seamlessly to [TempoThemeMode.LIGHT] without
+ * affecting any other stored preferences.
+ */
+internal fun parseThemeMode(raw: String?): TempoThemeMode = when (raw?.trim()) {
+    "CLEAN_LIGHT" -> TempoThemeMode.LIGHT
+    null, "" -> TempoThemeMode.DARK
+    else -> runCatching { TempoThemeMode.valueOf(raw.trim()) }.getOrDefault(TempoThemeMode.DARK)
+}
+

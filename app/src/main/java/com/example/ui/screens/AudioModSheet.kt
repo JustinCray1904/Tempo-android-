@@ -70,6 +70,7 @@ import com.example.ui.components.TempoModalBottomSheet
 import com.example.ui.icons.TempoIcons
 import com.example.ui.motion.LocalMotionConfig
 import com.example.ui.motion.tempoPressScale
+import com.example.ui.theme.CoverPalette
 import com.example.ui.theme.LocalTempoPalette
 import com.example.ui.theme.MonoBadgeStyle
 import com.example.ui.theme.contrastingInk
@@ -105,9 +106,16 @@ fun AudioModSheet(
     val motion = LocalMotionConfig.current
     val haptics = LocalHapticFeedback.current
     val params = state.params
-    val accent = accentOverride ?: palette.primary
-    val accentContainer = if (accentOverride != null) accent.copy(alpha = 0.20f) else palette.primaryContainer
-    val onAccent = if (accentOverride != null) contrastingInk(accent) else palette.onPrimary
+    val rawAccent = accentOverride ?: palette.primary
+    val accent = CoverPalette.ensureContrast(rawAccent, palette.sheetSurface, 4.5)
+    val accentIcon = CoverPalette.ensureContrast(rawAccent, palette.sheetSurface, 3.0)
+    val accentContainer = accentIcon.copy(alpha = if (palette.isLight) 0.12f else 0.20f)
+    val accentOnContainer = CoverPalette.ensureContrast(
+        accent,
+        CoverPalette.compositeOver(accentContainer, palette.sheetSurface),
+        4.5
+    )
+    val onAccent = contrastingInk(accentIcon)
     var saveDialogOpen by remember { mutableStateOf(false) }
     var selectedSection by remember { mutableIntStateOf(0) } // 0=Presets, 1=Tune, 2=Saved
 
@@ -132,13 +140,17 @@ fun AudioModSheet(
                         .size(38.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(if (params.enabled) accentContainer else palette.surfaceHigh.copy(alpha = 0.55f))
-                        .border(1.dp, palette.cardBorderBrush(if (params.enabled) accent else null), RoundedCornerShape(12.dp)),
+                        .border(
+                            if (params.enabled) 1.25.dp else 1.dp,
+                            if (params.enabled) accentIcon.copy(alpha = 0.65f) else palette.border,
+                            RoundedCornerShape(12.dp)
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = TempoIcons.AudioModWave,
                         contentDescription = null,
-                        tint = if (params.enabled) accent else palette.inkSecondary,
+                        tint = if (params.enabled) accentIcon else palette.inkSecondary,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -165,7 +177,7 @@ fun AudioModSheet(
                     },
                     colors = SwitchDefaults.colors(
                         checkedThumbColor = onAccent,
-                        checkedTrackColor = accent,
+                        checkedTrackColor = accentIcon,
                         uncheckedTrackColor = palette.surfaceHigh,
                         uncheckedBorderColor = palette.border
                     ),
@@ -213,7 +225,8 @@ fun AudioModSheet(
                         when (tab) {
                             0 -> BuiltInPresetsGrid(
                                 activePresetId = state.activePresetId,
-                                accent = accent,
+                                accent = accentOnContainer,
+                                accentBorder = accentIcon,
                                 accentContainer = accentContainer,
                                 onApplyPreset = {
                                     motion.tick(haptics)
@@ -224,6 +237,7 @@ fun AudioModSheet(
                             1 -> CompactTuneSliders(
                                 params = params,
                                 accent = accent,
+                                accentIcon = accentIcon,
                                 onUpdateParams = onUpdateParams
                             )
 
@@ -231,7 +245,8 @@ fun AudioModSheet(
                                 customMods = customMods,
                                 activePresetId = state.activePresetId,
                                 stayOn = stayOn,
-                                accent = accent,
+                                accent = accentOnContainer,
+                                accentIcon = accentIcon,
                                 accentContainer = accentContainer,
                                 onAccent = onAccent,
                                 onSetStayOn = onSetStayOn,
@@ -261,7 +276,7 @@ fun AudioModSheet(
                     onClick = { saveDialogOpen = true },
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = accent,
+                        containerColor = accentIcon,
                         contentColor = onAccent
                     ),
                     modifier = Modifier
@@ -340,6 +355,7 @@ fun AudioModSheet(
 private fun BuiltInPresetsGrid(
     activePresetId: String?,
     accent: Color,
+    accentBorder: Color,
     accentContainer: Color,
     onApplyPreset: (AudioModPreset) -> Unit
 ) {
@@ -358,7 +374,7 @@ private fun BuiltInPresetsGrid(
                         color = if (selected) accentContainer else palette.surfaceHigh.copy(alpha = 0.28f),
                         border = BorderStroke(
                             width = if (selected) 1.5.dp else 1.dp,
-                            brush = palette.cardBorderBrush(if (selected) accent else null)
+                            color = if (selected) accentBorder else palette.borderSubtle
                         ),
                         modifier = Modifier
                             .weight(1f)
@@ -396,6 +412,7 @@ private fun BuiltInPresetsGrid(
 private fun CompactTuneSliders(
     params: AudioModParams,
     accent: Color,
+    accentIcon: Color,
     onUpdateParams: ((AudioModParams) -> AudioModParams) -> Unit
 ) {
     val palette = LocalTempoPalette.current
@@ -415,6 +432,7 @@ private fun CompactTuneSliders(
             value = params.speedPercent.toFloat(),
             valueRange = 50f..200f,
             accent = accent,
+            trackAccent = accentIcon,
             onValueChange = { onUpdateParams { p -> p.withTapeSpeed(it.roundToInt()) } }
         )
         HorizontalDivider(color = palette.borderSubtle)
@@ -424,6 +442,7 @@ private fun CompactTuneSliders(
             value = effSt,
             valueRange = -12f..12f,
             accent = accent,
+            trackAccent = accentIcon,
             onValueChange = { onUpdateParams { p -> p.withTapePitch(it) } }
         )
         HorizontalDivider(color = palette.borderSubtle)
@@ -433,6 +452,7 @@ private fun CompactTuneSliders(
             value = params.reverbAmount.toFloat(),
             valueRange = 0f..100f,
             accent = accent,
+            trackAccent = accentIcon,
             onValueChange = { onUpdateParams { p -> p.copy(enabled = true, tapeMode = true, reverbAmount = it.roundToInt()) } }
         )
         HorizontalDivider(color = palette.borderSubtle)
@@ -442,6 +462,7 @@ private fun CompactTuneSliders(
             value = params.echoAmount.toFloat(),
             valueRange = 0f..100f,
             accent = accent,
+            trackAccent = accentIcon,
             onValueChange = { onUpdateParams { p -> p.copy(enabled = true, tapeMode = true, echoAmount = it.roundToInt()) } }
         )
         HorizontalDivider(color = palette.borderSubtle)
@@ -451,6 +472,7 @@ private fun CompactTuneSliders(
             value = params.bassBoostAmount.toFloat(),
             valueRange = 0f..100f,
             accent = accent,
+            trackAccent = accentIcon,
             onValueChange = { onUpdateParams { p -> p.copy(enabled = true, tapeMode = true, bassBoostAmount = it.roundToInt()) } }
         )
         HorizontalDivider(color = palette.borderSubtle)
@@ -460,6 +482,7 @@ private fun CompactTuneSliders(
             value = if (params.lowPassHz == 0) 12000f else params.lowPassHz.toFloat(),
             valueRange = 400f..12000f,
             accent = accent,
+            trackAccent = accentIcon,
             onValueChange = { raw ->
                 val v = raw.roundToInt()
                 onUpdateParams { p -> p.copy(enabled = true, tapeMode = true, lowPassHz = if (v >= 11700) 0 else v) }
@@ -472,6 +495,7 @@ private fun CompactTuneSliders(
             value = params.saturationAmount.toFloat(),
             valueRange = 0f..100f,
             accent = accent,
+            trackAccent = accentIcon,
             onValueChange = { onUpdateParams { p -> p.copy(enabled = true, tapeMode = true, saturationAmount = it.roundToInt()) } }
         )
     }
@@ -484,6 +508,7 @@ private fun SlimSliderRow(
     value: Float,
     valueRange: ClosedFloatingPointRange<Float>,
     accent: Color,
+    trackAccent: Color = accent,
     onValueChange: (Float) -> Unit
 ) {
     val palette = LocalTempoPalette.current
@@ -502,7 +527,7 @@ private fun SlimSliderRow(
             valueRange = valueRange,
             colors = SliderDefaults.colors(
                 thumbColor = palette.inkPrimary,
-                activeTrackColor = accent,
+                activeTrackColor = trackAccent,
                 inactiveTrackColor = palette.surfaceHigh
             ),
             modifier = Modifier.fillMaxWidth().height(34.dp)
@@ -516,6 +541,7 @@ private fun SavedModsSection(
     activePresetId: String?,
     stayOn: Boolean,
     accent: Color,
+    accentIcon: Color,
     accentContainer: Color,
     onAccent: Color,
     onSetStayOn: (Boolean) -> Unit,
@@ -551,7 +577,7 @@ private fun SavedModsSection(
                 onCheckedChange = onSetStayOn,
                 colors = SwitchDefaults.colors(
                     checkedThumbColor = onAccent,
-                    checkedTrackColor = accent,
+                    checkedTrackColor = accentIcon,
                     uncheckedTrackColor = palette.surfaceHigh,
                     uncheckedBorderColor = palette.border
                 )
@@ -591,7 +617,7 @@ private fun SavedModsSection(
                 color = if (selected) accentContainer else palette.surfaceHigh.copy(alpha = 0.25f),
                 border = BorderStroke(
                     width = if (selected) 1.5.dp else 1.dp,
-                    brush = palette.cardBorderBrush(if (selected) accent else null)
+                    color = if (selected) accentIcon else palette.borderSubtle
                 ),
                 modifier = Modifier
                     .fillMaxWidth()

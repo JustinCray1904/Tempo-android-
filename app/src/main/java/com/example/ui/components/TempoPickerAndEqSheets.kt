@@ -68,8 +68,10 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.EqualizerParams
 import com.example.data.model.EqualizerPresets
+import com.example.ui.theme.CoverPalette
 import com.example.ui.theme.LocalTempoPalette
 import com.example.ui.theme.MonoTimeStyle
+import com.example.ui.theme.contrastingInk
 import com.example.util.FuzzySearch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -333,7 +335,16 @@ fun EqualizerSheet(
     onDismiss: () -> Unit
 ) {
     val palette = LocalTempoPalette.current
-    val accent = accentOverride ?: palette.primary
+    val rawAccent = accentOverride ?: palette.primary
+    val accent = CoverPalette.ensureContrast(rawAccent, palette.sheetSurface, 4.5)
+    val accentIcon = CoverPalette.ensureContrast(rawAccent, palette.sheetSurface, 3.0)
+    val accentContainer = accentIcon.copy(alpha = if (palette.isLight) 0.14f else 0.20f)
+    val accentOnContainer = CoverPalette.ensureContrast(
+        accent,
+        CoverPalette.compositeOver(accentContainer, palette.sheetSurface),
+        4.5
+    )
+    val onAccent = contrastingInk(accentIcon)
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     TempoModalBottomSheet(
@@ -357,13 +368,13 @@ fun EqualizerSheet(
                     modifier = Modifier
                         .size(40.dp)
                         .clip(CircleShape)
-                        .background(accent.copy(alpha = 0.16f)),
+                        .background(accentContainer),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         painterResource(if (equalizer.enabled) R.drawable.ic_ui_equalizer_filled else R.drawable.ic_ui_equalizer),
                         contentDescription = null,
-                        tint = accent
+                        tint = accentIcon
                     )
                 }
                 Spacer(Modifier.width(12.dp))
@@ -389,8 +400,8 @@ fun EqualizerSheet(
                         onUpdateEqualizer(equalizer.copy(enabled = enabled))
                     },
                     colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.White,
-                        checkedTrackColor = accent
+                        checkedThumbColor = onAccent,
+                        checkedTrackColor = accentIcon
                     ),
                     modifier = Modifier.testTag("eq_master_switch")
                 )
@@ -474,9 +485,17 @@ fun EqualizerSheet(
                             )
                         },
                         label = { Text(preset.name) },
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = selected,
+                            borderColor = palette.borderSubtle,
+                            selectedBorderColor = accentIcon,
+                            borderWidth = 1.dp,
+                            selectedBorderWidth = 1.5.dp
+                        ),
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = accent.copy(alpha = 0.20f),
-                            selectedLabelColor = accent
+                            selectedContainerColor = accentContainer,
+                            selectedLabelColor = accentOnContainer
                         )
                     )
                 }
@@ -514,8 +533,8 @@ fun EqualizerSheet(
                         },
                         valueRange = -12f..12f,
                         colors = SliderDefaults.colors(
-                            thumbColor = accent,
-                            activeTrackColor = accent,
+                            thumbColor = accentIcon,
+                            activeTrackColor = accentIcon,
                             inactiveTrackColor = palette.inkMuted.copy(alpha = 0.25f)
                         ),
                         modifier = Modifier

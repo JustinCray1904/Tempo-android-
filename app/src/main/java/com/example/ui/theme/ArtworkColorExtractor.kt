@@ -76,12 +76,23 @@ object ArtworkColorExtractor {
         val washMidHsl = floatArrayOf(sHsl[0], (sHsl[1] * 0.52f).coerceIn(0.22f, 0.50f), 0.86f)
         val washBotTint = Color(ColorUtils.HSLToColor(floatArrayOf(pHsl[0], (pHsl[1] * 0.42f).coerceIn(0.18f, 0.42f), 0.91f)))
 
+        val safeCtrlPri = CoverPalette.ensureContrast(
+            Color(ColorUtils.HSLToColor(ctrlPriHsl)),
+            baseBackground,
+            4.5
+        )
+        val safeCtrlSec = CoverPalette.ensureContrast(
+            Color(ColorUtils.HSLToColor(ctrlSecHsl)),
+            baseBackground,
+            4.5
+        )
+
         return LightModeArtworkWash(
             topWash = Color(ColorUtils.HSLToColor(washTopHsl)),
             midWash = Color(ColorUtils.HSLToColor(washMidHsl)),
             bottomWash = androidx.compose.ui.graphics.lerp(baseBackground, washBotTint, 0.48f),
-            controlPrimary = Color(ColorUtils.HSLToColor(ctrlPriHsl)),
-            controlSecondary = Color(ColorUtils.HSLToColor(ctrlSecHsl))
+            controlPrimary = safeCtrlPri,
+            controlSecondary = safeCtrlSec
         )
     }
 

@@ -2,13 +2,9 @@ package com.example
 
 import androidx.compose.ui.graphics.Color
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.local.parseThemeMode
 import com.example.data.model.TempoAccentColor
 import com.example.data.model.TempoThemeMode
-import com.example.ui.theme.CleanLightBackground
-import com.example.ui.theme.CleanLightDecoration
-import com.example.ui.theme.CleanLightInk
-import com.example.ui.theme.CleanLightSecondary
-import com.example.ui.theme.CleanLightTempoPalette
 import com.example.ui.theme.paletteFor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -24,34 +20,22 @@ import org.robolectric.annotation.Config
 class Phase2ThemeAndIconsTest {
 
     @Test
-    fun cleanLightPaletteMatchesExactDesignTokensAndIsFlat() {
-        val p = paletteFor(TempoThemeMode.CLEAN_LIGHT, accent = TempoAccentColor.AMBER, systemIsDark = false)
-        assertTrue(p.isCleanLight)
-        assertTrue(p.isLight)
-        assertFalse(p.isLiquidGlass)
-        assertEquals(CleanLightBackground, p.background)
-        assertEquals(Color(0xFFFFFFFF), p.background)
-        assertEquals(CleanLightInk, p.inkPrimary)
-        assertEquals(Color(0xFF171C26), p.inkPrimary)
-        assertEquals(CleanLightInk, p.darkSurface)
-        assertEquals(CleanLightSecondary, p.inkSecondary)
-        assertEquals(Color(0xFF6C7689), p.inkSecondary)
-        // Small readable text must never use the faint decoration tone
-        assertEquals(CleanLightSecondary, p.inkMuted)
-        assertEquals(CleanLightDecoration, p.decoration)
-        assertEquals(Color(0xFFA4AAB7), p.decoration)
-        assertEquals(CleanLightTempoPalette.surface, p.surface)
-    }
-
-    @Test
-    fun existingThemesRemainAvailableAndDistinct() {
+    fun cleanLightThemeIsRemovedAndLegacyValueMigratesToLight() {
         val modes = TempoThemeMode.entries.toSet()
+        assertEquals(4, modes.size)
         assertTrue(TempoThemeMode.DARK in modes)
         assertTrue(TempoThemeMode.LIGHT in modes)
         assertTrue(TempoThemeMode.SYSTEM in modes)
         assertTrue(TempoThemeMode.LIQUID_GLASS in modes)
-        assertTrue(TempoThemeMode.CLEAN_LIGHT in modes)
+        assertEquals(TempoThemeMode.LIGHT, parseThemeMode("CLEAN_LIGHT"))
+        assertEquals(TempoThemeMode.DARK, parseThemeMode(null))
+        assertEquals(TempoThemeMode.DARK, parseThemeMode(""))
+        assertEquals(TempoThemeMode.DARK, parseThemeMode("UNKNOWN"))
+        assertEquals(TempoThemeMode.LIQUID_GLASS, parseThemeMode("LIQUID_GLASS"))
+    }
 
+    @Test
+    fun existingThemesRemainAvailableAndDistinct() {
         val dark = paletteFor(TempoThemeMode.DARK, accent = TempoAccentColor.AMBER, systemIsDark = false)
         val light = paletteFor(TempoThemeMode.LIGHT, accent = TempoAccentColor.AMBER, systemIsDark = true)
         val glass = paletteFor(TempoThemeMode.LIQUID_GLASS, accent = TempoAccentColor.AMBER, systemIsDark = false)
@@ -59,11 +43,8 @@ class Phase2ThemeAndIconsTest {
         val sysLight = paletteFor(TempoThemeMode.SYSTEM, accent = TempoAccentColor.AMBER, systemIsDark = false)
 
         assertFalse(dark.isLight)
-        assertFalse(dark.isCleanLight)
         assertTrue(light.isLight)
-        assertFalse(light.isCleanLight)
         assertTrue(glass.isLiquidGlass)
-        assertFalse(glass.isCleanLight)
         assertFalse(sysDark.isLight)
         assertTrue(sysLight.isLight)
     }

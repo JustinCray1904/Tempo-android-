@@ -67,6 +67,7 @@ class TempoIntelligenceStore private constructor(private val appContext: Context
     private val liveLastPlayedMsByUri = ConcurrentHashMap<String, Long>()
     private val inFlightUris = ConcurrentHashMap.newKeySet<String>()
     private val waveformDecodeSemaphore = Semaphore(1)
+    private val highPriorityWaveformWaiting = java.util.concurrent.atomic.AtomicInteger(0)
 
     @Volatile
     var onAnalysisUpdated: ((uri: String, entry: AudioAnalysisEntry) -> Unit)? = null
@@ -206,8 +207,13 @@ class TempoIntelligenceStore private constructor(private val appContext: Context
         waveformCache.load(cacheKey)?.let { cached ->
             return cached
         }
+        val effectiveCancelled: () -> Boolean = if (lowPriority) {
+            { isCancelled() || highPriorityWaveformWaiting.get() > 0 }
+        } else {
+            isCancelled
+        }
         val peaks = waveformDecodeSemaphore.withPermit {
-            if (isCancelled()) return@withPermit null
+            if (effectiveCancelled()) return@withPermit null
             // Re-check disk cache after acquiring slot
             waveformCache.load(cacheKey)?.let { return@withPermit it }
             AudioContextIntelligence.decodeWaveformPeaksOnly(
@@ -216,7 +222,7 @@ class TempoIntelligenceStore private constructor(private val appContext: Context
                 uriString = track.uri,
                 hintDurationMs = track.durationMs,
                 lowPriority = lowPriority,
-                isCancelled = isCancelled,
+                isCancelled = effectiveCancelled,
                 onPartial = onPartial
             )?.also { decoded ->
                 waveformCache.save(cacheKey, decoded)
@@ -265,19 +271,37 @@ class TempoIntelligenceStore private constructor(private val appContext: Context
             loadWaveformForUri(uri)?.let { cached ->
                 PlaybackEngineBridge.notifyPartialWaveform(uri, cached)
                 PlaybackEngineBridge.notifyTrackAnalyzed(uri)
-                return@launch
-            }
-            val track = tracksByUri[uri] ?: return@launch
-            decodeAndCacheWaveformOnly(
-                track = track,
-                lowPriority = false,
-                isCancelled = { myCancelled.get() || thisJob?.isActive == false },
-                onPartial = { partial ->
-                    if (!myCancelled.get() && thisJob?.isActive != false) {
-                        PlaybackEngineBridge.notifyPartialWaveform(uri, partial)
-                    }
+            } ?: run {
+                val track = tracksByUri[uri] ?: return@launch
+                highPriorityWaveformWaiting.incrementAndGet()
+                try {
+                    decodeAndCacheWaveformOnly(
+                        track = track,
+                        lowPriority = false,
+                        isCancelled = { myCancelled.get() || thisJob?.isActive == false },
+                        onPartial = { partial ->
+                            if (!myCancelled.get() && thisJob?.isActive != false) {
+                                PlaybackEngineBridge.notifyPartialWaveform(uri, partial)
+                            }
+                        }
+                    )
+                } finally {
+                    highPriorityWaveformWaiting.decrementAndGet()
                 }
-            )
+            }
+            // Warm the next queued track immediately after the current track finishes so its waveform
+            // is already cached before playback transitions.
+            val nextUri = nextQueuedUri
+            if (!myCancelled.get() && thisJob?.isActive != false && !nextUri.isNullOrBlank() && nextUri != uri) {
+                val nextTrack = tracksByUri[nextUri]
+                if (nextTrack != null && loadWaveformForUri(nextUri) == null) {
+                    decodeAndCacheWaveformOnly(
+                        track = nextTrack,
+                        lowPriority = false,
+                        isCancelled = { myCancelled.get() || thisJob?.isActive == false }
+                    )
+                }
+            }
         }
     }
 
@@ -310,6 +334,12 @@ class TempoIntelligenceStore private constructor(private val appContext: Context
         priorityScanJob = scope.launch {
             val thisJob = coroutineContext[Job]
             ensureLoaded()
+            // Avoid launching a competing MediaCodec decoder while the active track's waveform
+            // peaks-only pass is still running; let the user see bars first.
+            val activeWaveform = waveformJob
+            if (activeWaveform != null && activeWaveform.isActive) {
+                runCatching { activeWaveform.join() }
+            }
             val targets = listOfNotNull(currentUri, nextUri).distinct()
             for (uri in targets) {
                 if (myCancelled.get() || thisJob?.isActive == false) break

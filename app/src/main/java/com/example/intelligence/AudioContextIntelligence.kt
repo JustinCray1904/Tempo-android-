@@ -726,7 +726,12 @@ object AudioContextIntelligence {
         }
 
         val startMs = System.currentTimeMillis()
+        var openMs = -1L
         var firstBarMs = -1L
+        var ipcInCalls = 0
+        var ipcOutCalls = 0
+        var samplesProcessed = 0L
+        var codecName = "unknown"
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         try {
@@ -768,8 +773,10 @@ object AudioContextIntelligence {
 
             extractor.selectTrack(audioTrackIndex)
             codec = MediaCodec.createDecoderByType(mime)
+            codecName = runCatching { codec.name }.getOrDefault("unknown")
             codec.configure(format, null, null, 0)
             codec.start()
+            openMs = System.currentTimeMillis() - startMs
 
             val info = MediaCodec.BufferInfo()
             var anySamples = false
@@ -789,7 +796,8 @@ object AudioContextIntelligence {
                     var totalBytes = 0
                     var firstPtsUs = 0L
                     var packed = 0
-                    val maxPack = if (allowMultiFramePack) 4 else 1
+                    val maxPack = if (allowMultiFramePack) 16 else 1
+                    val maxPackBytes = if (allowMultiFramePack) 65_536 else 16_384
                     var hitEos = false
                     while (packed < maxPack) {
                         val nextSize = extractor.sampleSize
@@ -810,10 +818,11 @@ object AudioContextIntelligence {
                         inBuf.position(totalBytes)
                         extractor.advance()
                         packed++
-                        if (totalBytes >= 16_384) break
+                        if (totalBytes >= maxPackBytes) break
                     }
                     if (totalBytes > 0) {
                         codec.queueInputBuffer(inIdx, 0, totalBytes, firstPtsUs, 0)
+                        ipcInCalls++
                         fedAny = true
                         if (hitEos) {
                             val eosIdx = codec.dequeueInputBuffer(0L)
@@ -976,7 +985,7 @@ object AudioContextIntelligence {
                         }
                     }
                     peaks[b] = bucketMax
-                    if (onPartial != null && (b + 1) - reportedBucket >= reportInterval) {
+                    if (onPartial != null && WaveformPartialHelper.shouldReportPartial(b + 1, reportedBucket, buckets)) {
                         reportedBucket = b + 1
                         WaveformPartialHelper.buildPartialSnapshot(peaks, reportedBucket)?.let { snap ->
                             if (firstBarMs < 0L) firstBarMs = System.currentTimeMillis() - startMs
@@ -1032,45 +1041,59 @@ object AudioContextIntelligence {
                         val fb = outBuf.asFloatBuffer()
                         val count = fb.remaining()
                         if (count > 0) anySamples = true
+                        samplesProcessed += count
                         if (floatScratch.size < count) floatScratch = FloatArray(count)
                         fb.get(floatScratch, 0, count)
-                        var maxInChunk = peaks[currentBucket]
                         var k = 0
                         while (k < count) {
                             if (sampleIndex >= nextBoundary && currentBucket < buckets - 1) {
-                                peaks[currentBucket] = maxInChunk
                                 currentBucket++
                                 nextBoundary += perBucket
-                                maxInChunk = peaks[currentBucket]
                             }
-                            val v = kotlin.math.abs(floatScratch[k])
-                            if (v > maxInChunk) maxInChunk = v
-                            sampleIndex++
-                            k++
+                            val remainingInBucket = if (currentBucket < buckets - 1) {
+                                (nextBoundary - sampleIndex).coerceIn(1L, (count - k).toLong()).toInt()
+                            } else {
+                                count - k
+                            }
+                            val end = k + remainingInBucket
+                            var maxInChunk = peaks[currentBucket]
+                            while (k < end) {
+                                val v = kotlin.math.abs(floatScratch[k])
+                                if (v > maxInChunk) maxInChunk = v
+                                k++
+                            }
+                            peaks[currentBucket] = maxInChunk
+                            sampleIndex += remainingInBucket
                         }
-                        peaks[currentBucket] = maxInChunk
                     } else {
                         val sb = outBuf.asShortBuffer()
                         val count = sb.remaining()
                         if (count > 0) anySamples = true
+                        samplesProcessed += count
                         if (shortScratch.size < count) shortScratch = ShortArray(count)
                         sb.get(shortScratch, 0, count)
-                        var maxInChunk = (peaks[currentBucket] * 32768f).toInt()
                         var k = 0
                         while (k < count) {
                             if (sampleIndex >= nextBoundary && currentBucket < buckets - 1) {
-                                peaks[currentBucket] = (maxInChunk * inv).coerceAtMost(1.5f)
                                 currentBucket++
                                 nextBoundary += perBucket
-                                maxInChunk = (peaks[currentBucket] * 32768f).toInt()
                             }
-                            val s = shortScratch[k].toInt()
-                            val a = if (s < 0) -s else s
-                            if (a > maxInChunk) maxInChunk = a
-                            sampleIndex++
-                            k++
+                            val remainingInBucket = if (currentBucket < buckets - 1) {
+                                (nextBoundary - sampleIndex).coerceIn(1L, (count - k).toLong()).toInt()
+                            } else {
+                                count - k
+                            }
+                            val end = k + remainingInBucket
+                            var maxInChunk = (peaks[currentBucket] * 32768f).toInt()
+                            while (k < end) {
+                                val s = shortScratch[k].toInt()
+                                val a = if (s < 0) -s else s
+                                if (a > maxInChunk) maxInChunk = a
+                                k++
+                            }
+                            peaks[currentBucket] = (maxInChunk * inv).coerceAtMost(1.5f)
+                            sampleIndex += remainingInBucket
                         }
-                        peaks[currentBucket] = (maxInChunk * inv).coerceAtMost(1.5f)
                     }
                 }
 
@@ -1108,13 +1131,16 @@ object AudioContextIntelligence {
                             }
                             outIdx >= 0 -> {
                                 drained = true
+                                ipcOutCalls++
                                 tryAgainLoops = 0
                                 val outBuf = codec.getOutputBuffer(outIdx)
                                 if (outBuf != null && info.size > 0) {
                                     processOutputBuffer(outBuf)
                                 }
                                 codec.releaseOutputBuffer(outIdx, false)
-                                if (onPartial != null && fallbackBuilder == null && currentBucket - reportedBucket >= reportInterval) {
+                                if (onPartial != null && fallbackBuilder == null &&
+                                    WaveformPartialHelper.shouldReportPartial(currentBucket, reportedBucket, buckets)
+                                ) {
                                     reportedBucket = currentBucket
                                     WaveformPartialHelper.buildPartialSnapshot(peaks, reportedBucket)?.let { snap ->
                                         if (firstBarMs < 0L) firstBarMs = System.currentTimeMillis() - startMs
@@ -1129,17 +1155,20 @@ object AudioContextIntelligence {
                         }
                     }
                     if (!outputDone && !fed && !drained) {
-                        val waitIdx = codec.dequeueOutputBuffer(info, 1_000L)
+                        val waitIdx = codec.dequeueOutputBuffer(info, 500L)
                         when {
                             waitIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> handleFormatChanged()
                             waitIdx >= 0 -> {
+                                ipcOutCalls++
                                 tryAgainLoops = 0
                                 val outBuf = codec.getOutputBuffer(waitIdx)
                                 if (outBuf != null && info.size > 0) {
                                     processOutputBuffer(outBuf)
                                 }
                                 codec.releaseOutputBuffer(waitIdx, false)
-                                if (onPartial != null && fallbackBuilder == null && currentBucket - reportedBucket >= reportInterval) {
+                                if (onPartial != null && fallbackBuilder == null &&
+                                    WaveformPartialHelper.shouldReportPartial(currentBucket, reportedBucket, buckets)
+                                ) {
                                     reportedBucket = currentBucket
                                     WaveformPartialHelper.buildPartialSnapshot(peaks, reportedBucket)?.let { snap ->
                                         if (firstBarMs < 0L) firstBarMs = System.currentTimeMillis() - startMs
@@ -1152,7 +1181,7 @@ object AudioContextIntelligence {
                             }
                             inputDone -> {
                                 tryAgainLoops++
-                                if (tryAgainLoops > 60) outputDone = true
+                                if (tryAgainLoops > 80) outputDone = true
                             }
                         }
                     }
@@ -1171,9 +1200,12 @@ object AudioContextIntelligence {
             if (!anySamples) return null
             val normalized = WaveformPeaks.normalize(peaks)
             val fullMs = System.currentTimeMillis() - startMs
+            val effectiveFirstBar = if (firstBarMs < 0L) fullMs else firstBarMs
             TempoDiag.d(
-                "waveform firstBarMs=${if (firstBarMs < 0) fullMs else firstBarMs} fullMs=$fullMs " +
-                    "mode=${if (useSeekSampling) "seek" else "seq"} mime=$mime lowPrio=$lowPriority track=$trackTitle ok=${normalized != null}"
+                "waveform openMs=$openMs firstBarMs=$effectiveFirstBar fullMs=$fullMs " +
+                    "mode=${if (useSeekSampling) "seek" else "seq"} mime=$mime codec=$codecName " +
+                    "ipcIn=$ipcInCalls ipcOut=$ipcOutCalls samples=$samplesProcessed " +
+                    "lowPrio=$lowPriority track=$trackTitle ok=${normalized != null}"
             )
             return normalized
         } catch (_: Exception) {

@@ -11,6 +11,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -127,6 +128,7 @@ import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
+import com.example.ui.components.miniPlayerTopEdgeProgress
 import kotlin.math.roundToInt
 
 /**
@@ -159,11 +161,6 @@ fun MiniPlayerBar(
     val motion = LocalMotionConfig.current
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
-    val positionMs by positionMsFlow.collectAsStateWithLifecycle()
-    val progress = if (playback.durationMs > 0L) {
-        (positionMs.toFloat() / playback.durationMs.toFloat()).coerceIn(0f, 1f)
-    } else 0f
-
     val swipeThresholdPx = remember(density) { with(density) { 64.dp.toPx() } }
     var rawDragOffset by remember(track.uri) { mutableFloatStateOf(0f) }
     var isDragging by remember(track.uri) { mutableStateOf(false) }
@@ -173,22 +170,28 @@ fun MiniPlayerBar(
         label = "mini_player_swipe_offset"
     )
 
+    val topCornerRadius = when {
+        isLandscapeDocked -> 0.dp
+        joinedToBottomBar -> 26.dp
+        else -> 22.dp
+    }
     val containerShape = when {
         isLandscapeDocked -> RoundedCornerShape(topStart = 0.dp, topEnd = 0.dp)
-        joinedToBottomBar -> RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
-        else -> RoundedCornerShape(22.dp)
+        joinedToBottomBar -> RoundedCornerShape(topStart = topCornerRadius, topEnd = topCornerRadius)
+        else -> RoundedCornerShape(topCornerRadius)
     }
     val darkBg = palette.darkSurface
     val onDark = CoverPalette.ensureContrast(palette.onDarkSurface, darkBg, 4.5)
     val onDarkMuted = CoverPalette.ensureContrast(onDark.copy(alpha = 0.72f), darkBg, 4.5)
     val accentTint = CoverPalette.ensureContrast(
-        when {
-            playback.isCrossfading -> palette.secondary
-            palette.isCleanLight -> Color(0xFFD6DCE8)
-            else -> palette.primaryHighlight
-        },
+        if (playback.isCrossfading) palette.secondary else palette.primaryHighlight,
         darkBg,
         4.5
+    )
+    val progressActiveColor = CoverPalette.ensureContrast(
+        if (playback.isCrossfading) palette.secondary else palette.primary,
+        darkBg,
+        3.0
     )
 
     Surface(
@@ -197,10 +200,10 @@ fun MiniPlayerBar(
         border = when {
             isLandscapeDocked -> BorderStroke(0.5.dp, Color.White.copy(alpha = 0.14f))
             palette.isLiquidGlass && !joinedToBottomBar -> BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
-            !palette.isCleanLight && !joinedToBottomBar -> BorderStroke(1.dp, Color.White.copy(alpha = 0.10f))
+            !joinedToBottomBar -> BorderStroke(1.dp, Color.White.copy(alpha = 0.10f))
             else -> null
         },
-        shadowElevation = if (palette.isCleanLight || isLandscapeDocked) 0.dp else 10.dp,
+        shadowElevation = if (isLandscapeDocked) 0.dp else 10.dp,
         modifier = modifier
             .fillMaxWidth()
             .then(
@@ -221,6 +224,14 @@ fun MiniPlayerBar(
                 } else Modifier
             )
             .clip(containerShape)
+            .miniPlayerTopEdgeProgress(
+                positionMsFlow = positionMsFlow,
+                durationMs = playback.durationMs,
+                trackColor = onDark.copy(alpha = 0.18f),
+                activeColor = progressActiveColor,
+                cornerRadius = topCornerRadius,
+                strokeWidth = 3.dp
+            )
             .pointerInput(track.uri, swipeThresholdPx) {
                 detectHorizontalDragGestures(
                     onDragStart = { isDragging = true },
@@ -400,25 +411,6 @@ fun MiniPlayerBar(
                     )
                 }
             }
-
-            // Subtle progress hairline along the bottom rim above the tab bar
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = if (joinedToBottomBar) 4.dp else 0.dp)
-                    .height(2.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(onDark.copy(alpha = 0.14f))
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(progress)
-                        .height(2.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(if (playback.isCrossfading) palette.secondary else onDark)
-                )
-            }
             }
         }
     }
@@ -445,16 +437,21 @@ fun MiniVideoPlayerBar(
     val palette = LocalTempoPalette.current
     val motion = LocalMotionConfig.current
     val haptics = LocalHapticFeedback.current
-    val positionMs by videoPositionMsFlow.collectAsStateWithLifecycle()
     val dur = videoSnapshot.durationMs.coerceAtLeast(video.durationMs)
-    val progress = if (dur > 0L) (positionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
+    val topCornerRadius = when {
+        isLandscapeDocked -> 0.dp
+        joinedToBottomBar -> 26.dp
+        else -> 22.dp
+    }
     val containerShape = when {
         isLandscapeDocked -> RoundedCornerShape(topStart = 0.dp, topEnd = 0.dp)
-        joinedToBottomBar -> RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
-        else -> RoundedCornerShape(22.dp)
+        joinedToBottomBar -> RoundedCornerShape(topStart = topCornerRadius, topEnd = topCornerRadius)
+        else -> RoundedCornerShape(topCornerRadius)
     }
     val darkBg = palette.darkSurface
     val onDark = CoverPalette.ensureContrast(palette.onDarkSurface, darkBg, 4.5)
+    val onDarkMuted = CoverPalette.ensureContrast(onDark.copy(alpha = 0.72f), darkBg, 4.5)
+    val progressActiveColor = CoverPalette.ensureContrast(palette.secondary, darkBg, 3.0)
 
     Surface(
         shape = containerShape,
@@ -464,11 +461,19 @@ fun MiniVideoPlayerBar(
             palette.isLiquidGlass && !joinedToBottomBar -> BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
             else -> null
         },
-        shadowElevation = if (palette.isCleanLight || isLandscapeDocked) 0.dp else 10.dp,
+        shadowElevation = if (isLandscapeDocked) 0.dp else 10.dp,
         modifier = modifier
             .fillMaxWidth()
             .then(if (joinedToBottomBar || isLandscapeDocked) Modifier else Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
             .clip(containerShape)
+            .miniPlayerTopEdgeProgress(
+                positionMsFlow = videoPositionMsFlow,
+                durationMs = dur,
+                trackColor = onDark.copy(alpha = 0.18f),
+                activeColor = progressActiveColor,
+                cornerRadius = topCornerRadius,
+                strokeWidth = 3.dp
+            )
             .clickable {
                 motion.tick(haptics)
                 onExpand()
@@ -541,17 +546,20 @@ fun MiniVideoPlayerBar(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.basicMarquee(iterations = 2)
                     )
-                    Text(
-                        text = if (videoSnapshot.isPlaying) {
-                            "Playing video • ${formatDuration(positionMs)}"
-                        } else {
-                            "Video paused • ${video.folderName}"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = CoverPalette.ensureContrast(onDark.copy(alpha = 0.72f), darkBg, 4.5),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (videoSnapshot.isPlaying) {
+                        MiniVideoSubtitleText(
+                            videoPositionMsFlow = videoPositionMsFlow,
+                            color = onDarkMuted
+                        )
+                    } else {
+                        Text(
+                            text = "Video paused • ${video.folderName}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = onDarkMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
                 Spacer(Modifier.width(4.dp))
@@ -567,7 +575,7 @@ fun MiniVideoPlayerBar(
                         .testTag("mini_video_play_pause_button")
                 ) {
                     Icon(
-                        painter = painterResource(if (videoSnapshot.isPlaying) R.drawable.ic_ui_pause else R.drawable.ic_ui_play_arrow),
+                        painter = painterResource(if (videoSnapshot.isPlaying) R.drawable.ic_np_pause else R.drawable.ic_np_play_arrow),
                         contentDescription = if (videoSnapshot.isPlaying) "Pause video" else "Play video",
                         tint = onDark,
                         modifier = Modifier.size(24.dp)
@@ -591,26 +599,23 @@ fun MiniVideoPlayerBar(
                     )
                 }
             }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = if (isLandscapeDocked) 0.dp else 16.dp)
-                    .padding(bottom = if (joinedToBottomBar && !isLandscapeDocked) 6.dp else 0.dp)
-                    .height(2.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(onDark.copy(alpha = 0.14f))
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(progress)
-                        .height(2.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(onDark)
-                )
-            }
         }
     }
+}
+
+@Composable
+private fun MiniVideoSubtitleText(
+    videoPositionMsFlow: StateFlow<Long>,
+    color: Color
+) {
+    val positionMs by videoPositionMsFlow.collectAsStateWithLifecycle()
+    Text(
+        text = "Playing video • ${formatDuration(positionMs)}",
+        style = MaterialTheme.typography.labelSmall,
+        color = color,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+    )
 }
 
 /**
@@ -828,12 +833,10 @@ fun NowPlayingScreen(
 
     // Phase 4.1: Compute effective composited backdrop colors and WCAG-compliant inks
     val effectiveTopBackdrop = when {
-        palette.isCleanLight -> palette.background
         palette.isLight -> CoverPalette.compositeOver(Color.White.copy(alpha = 0.24f), smoothBgTop)
         else -> CoverPalette.compositeOver(Color.Black.copy(alpha = if (palette.isLiquidGlass) 0.16f else 0.14f), smoothBgTop)
     }
     val effectiveBottomBackdrop = when {
-        palette.isCleanLight -> palette.background
         palette.isLight -> CoverPalette.compositeOver(Color.White.copy(alpha = 0.42f), smoothBgBottom)
         else -> CoverPalette.compositeOver(Color.Black.copy(alpha = if (palette.isLiquidGlass) 0.42f else 0.46f), smoothBgBottom)
     }
@@ -846,12 +849,11 @@ fun NowPlayingScreen(
     val npArtistColor = CoverPalette.ensureContrast(if (preferBrightInk) Color(0xFFE4E6EE) else palette.inkSecondary, effectiveBottomBackdrop, 4.5)
     val npTimeColor = CoverPalette.ensureContrast(if (preferBrightInk) Color(0xFFD6D9E4) else palette.inkSecondary, effectiveBottomBackdrop, 4.5)
     val npControlIconColor = CoverPalette.ensureContrast(if (preferBrightInk) Color.White else palette.inkPrimary, effectiveBottomBackdrop, 3.0)
-    val npControlActiveColor = CoverPalette.ensureContrast(smoothArtPrimary, effectiveBottomBackdrop, 3.0)
+    val npControlActiveColor = CoverPalette.ensureContrast(smoothArtPrimary, effectiveBottomBackdrop, if (palette.isLight) 4.5 else 3.0)
     val npSeekAccent = CoverPalette.ensureContrast(smoothArtPrimary, effectiveBottomBackdrop, 3.0)
     val npDockContainer = when {
         palette.isLiquidGlass && palette.isLight -> Color.White.copy(alpha = 0.68f)
         palette.isLiquidGlass -> Color(0xFF1A1C26).copy(alpha = 0.62f)
-        palette.isCleanLight -> palette.surfaceRaised
         palette.isLight -> palette.surface.copy(alpha = 0.94f)
         else -> Color(0xFF1A1C26)
     }
@@ -924,95 +926,87 @@ fun NowPlayingScreen(
                 }
             }
     ) {
-        if (palette.isCleanLight) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(palette.background)
-            )
-        } else {
-            // Full-bleed artwork-derived gradient base
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = if (palette.isLight) {
-                                listOf(smoothBgTop, smoothBgMid, smoothBgBottom)
-                            } else {
-                                listOf(smoothBgTop, smoothBgBottom, smoothBgBottom.copy(alpha = 0.96f))
-                            }
-                        )
+        // Full-bleed artwork-derived gradient base
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = if (palette.isLight) {
+                            listOf(smoothBgTop, smoothBgMid, smoothBgBottom)
+                        } else {
+                            listOf(smoothBgTop, smoothBgBottom, smoothBgBottom.copy(alpha = 0.96f))
+                        }
                     )
-            )
-
-            // Real blurred album artwork of the currently playing track (Android 9+ compatible)
-            artPalette.blurredBackdrop?.let { blurred ->
-                Image(
-                    bitmap = blurred,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    alpha = if (palette.isLight) 0.48f else if (artPalette.isMonochrome) 0.28f else if (palette.isLiquidGlass) 0.72f else 0.68f,
-                    modifier = Modifier.fillMaxSize()
                 )
-            }
+        )
 
-            // Readability veil tinted softly so cover colors and moving blobs stay vivid on Dark, Light, and Glass
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = if (palette.isLight) {
-                                listOf(
-                                    Color.White.copy(alpha = 0.20f),
-                                    Color.White.copy(alpha = 0.28f),
-                                    Color.White.copy(alpha = 0.48f)
-                                )
-                            } else if (artPalette.isMonochrome) {
-                                listOf(
-                                    Color.Black.copy(alpha = 0.45f),
-                                    Color.Black.copy(alpha = 0.68f),
-                                    Color.Black.copy(alpha = 0.88f)
-                                )
-                            } else if (palette.isLiquidGlass) {
-                                listOf(
-                                    Color.Black.copy(alpha = 0.14f),
-                                    Color.Black.copy(alpha = 0.24f),
-                                    Color.Black.copy(alpha = 0.44f)
-                                )
-                            } else {
-                                listOf(
-                                    Color.Black.copy(alpha = 0.12f),
-                                    Color.Black.copy(alpha = 0.22f),
-                                    Color.Black.copy(alpha = 0.48f)
-                                )
-                            }
-                        )
-                    )
-            )
-
-            // Moving Aurora blobs on Dark, Light, and Glass themes (never on Clean Light)
-            val auroraColors = remember(artPalette.auroraColors, smoothArtPrimary, smoothArtSecondary, playback.isCrossfading, palette.secondary) {
-                when {
-                    playback.isCrossfading -> CoverPalette.around(palette.secondary)
-                    artPalette.auroraColors.isNotEmpty() -> artPalette.auroraColors
-                    else -> listOf(smoothArtPrimary, smoothArtSecondary) + CoverPalette.around(smoothArtPrimary)
-                }
-            }
-            AuroraBackground(
-                colors = auroraColors,
-                motionEnabled = motion.enableAmbientMesh,
-                alpha = when {
-                    palette.isLight -> 0.46f
-                    artPalette.isMonochrome -> 0.42f
-                    palette.isLiquidGlass -> 0.82f
-                    else -> 0.88f
-                },
-                veilStrength = if (palette.isLight) 0.10f else 0.45f,
+        // Real blurred album artwork of the currently playing track (Android 9+ compatible)
+        artPalette.blurredBackdrop?.let { blurred ->
+            Image(
+                bitmap = blurred,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                alpha = if (palette.isLight) 0.48f else if (artPalette.isMonochrome) 0.28f else if (palette.isLiquidGlass) 0.72f else 0.68f,
                 modifier = Modifier.fillMaxSize()
             )
         }
+
+        // Readability veil tinted softly so cover colors and moving blobs stay vivid on Dark, Light, and Glass
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = if (palette.isLight) {
+                            listOf(
+                                Color.White.copy(alpha = 0.20f),
+                                Color.White.copy(alpha = 0.28f),
+                                Color.White.copy(alpha = 0.48f)
+                            )
+                        } else if (artPalette.isMonochrome) {
+                            listOf(
+                                Color.Black.copy(alpha = 0.45f),
+                                Color.Black.copy(alpha = 0.68f),
+                                Color.Black.copy(alpha = 0.88f)
+                            )
+                        } else if (palette.isLiquidGlass) {
+                            listOf(
+                                Color.Black.copy(alpha = 0.14f),
+                                Color.Black.copy(alpha = 0.24f),
+                                Color.Black.copy(alpha = 0.44f)
+                            )
+                        } else {
+                            listOf(
+                                Color.Black.copy(alpha = 0.12f),
+                                Color.Black.copy(alpha = 0.22f),
+                                Color.Black.copy(alpha = 0.48f)
+                            )
+                        }
+                    )
+                )
+        )
+
+        // Moving Aurora blobs on Dark, Light, and Glass themes
+        val auroraColors = remember(artPalette.auroraColors, smoothArtPrimary, smoothArtSecondary, playback.isCrossfading, palette.secondary) {
+            when {
+                playback.isCrossfading -> CoverPalette.around(palette.secondary)
+                artPalette.auroraColors.isNotEmpty() -> artPalette.auroraColors
+                else -> listOf(smoothArtPrimary, smoothArtSecondary) + CoverPalette.around(smoothArtPrimary)
+            }
+        }
+        AuroraBackground(
+            colors = auroraColors,
+            motionEnabled = motion.enableAmbientMesh,
+            alpha = when {
+                palette.isLight -> 0.46f
+                artPalette.isMonochrome -> 0.42f
+                palette.isLiquidGlass -> 0.82f
+                else -> 0.88f
+            },
+            veilStrength = if (palette.isLight) 0.10f else 0.45f,
+            modifier = Modifier.fillMaxSize()
+        )
 
         BoxWithConstraints(
             modifier = Modifier
@@ -1023,6 +1017,15 @@ fun NowPlayingScreen(
             val isLandscapeTwoPane = maxWidth >= 600.dp && maxWidth > maxHeight * 1.15f
             val isShortPortrait = !isLandscapeTwoPane && maxHeight < 580.dp
             val contentMaxWidth = if (isLandscapeTwoPane) 1120.dp else 560.dp
+            // Visible gap from bottom of Play/Pause button to top of bottom dock:
+            // >= 40.dp on normal phones, shrinking smoothly on very short screens, never below 16.dp.
+            val playToDockGap = when {
+                isLandscapeTwoPane -> 22.dp
+                isShortPortrait -> 16.dp
+                maxHeight < 680.dp -> 28.dp
+                maxHeight < 740.dp -> 40.dp
+                else -> 44.dp
+            }
             // Portrait phone: visualizer box spans ~78% of screen width (so inner circular cover is ~55%);
             // scale down smoothly only when height requires it.
             val portraitHeroBoxSize = minOf(
@@ -1219,7 +1222,7 @@ fun NowPlayingScreen(
             }
 
             if (!isLandscapeTwoPane && !isShortPortrait) {
-                Spacer(Modifier.weight(0.5f))
+                Spacer(Modifier.weight(0.32f))
             }
 
             val heroPane: @Composable (Modifier) -> Unit = { paneModifier ->
@@ -1649,7 +1652,7 @@ fun NowPlayingScreen(
                         }
                     }
                 } else {
-                    val solidPlayFill = if (palette.isLight) palette.darkSurface else npControlActiveColor
+                    val solidPlayFill = npControlActiveColor
                     val solidPlayIconTint = contrastingInk(solidPlayFill)
                     Surface(
                         shape = CircleShape,
@@ -1714,7 +1717,7 @@ fun NowPlayingScreen(
                 }
             }
 
-            Spacer(Modifier.height(28.dp))
+            Spacer(Modifier.height(playToDockGap))
 
             // Bottom Studio Action Bar (glass sheen border only on Liquid Glass; solid clean dock otherwise)
             Surface(
@@ -1837,7 +1840,7 @@ fun NowPlayingScreen(
                         .fillMaxWidth()
                         .then(if (showLyricsView) Modifier.weight(10f) else Modifier)
                 )
-                Spacer(Modifier.weight(0.6f))
+                Spacer(Modifier.weight(0.28f))
                 controlsPane(Modifier.fillMaxWidth())
             }
         }
@@ -1872,11 +1875,16 @@ private fun StudioPillAction(
         targetValue = CoverPalette.ensureContrast(preferredTint, effectiveBg, 4.5),
         label = "studio_pill_tint"
     )
+    val borderColor by animateColorAsState(
+        targetValue = if (active) contentTint.copy(alpha = 0.55f) else Color.Transparent,
+        label = "studio_pill_border"
+    )
     Column(
         modifier = modifier
             .heightIn(min = 54.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(bg)
+            .border(1.dp, borderColor, RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 4.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,

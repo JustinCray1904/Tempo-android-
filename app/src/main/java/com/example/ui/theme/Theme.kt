@@ -109,7 +109,7 @@ fun TempoTheme(
     ) {
         MaterialTheme(
             colorScheme = palette.toColorScheme(),
-            typography = if (palette.isCleanLight) InterTypography else TempoTypography,
+            typography = TempoTypography,
             shapes = TempoShapes,
             content = content
         )

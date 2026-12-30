@@ -251,10 +251,10 @@ fun CollectionDetailPage(
                     modifier = Modifier
                         .size(coverSize)
                         .shadow(
-                            elevation = if (palette.isCleanLight) 8.dp else 12.dp,
+                            elevation = 12.dp,
                             shape = heroShape,
-                            ambientColor = if (palette.isCleanLight) Color.Black.copy(alpha = 0.14f) else palette.primary.copy(alpha = 0.35f),
-                            spotColor = if (palette.isCleanLight) Color.Black.copy(alpha = 0.14f) else palette.primary.copy(alpha = 0.35f)
+                            ambientColor = palette.primary.copy(alpha = 0.35f),
+                            spotColor = palette.primary.copy(alpha = 0.35f)
                         )
                         .clip(heroShape)
                         .background(palette.surfaceHigh)
@@ -635,7 +635,6 @@ private fun NumberedTrackRow(
 
     val rowBg = when {
         !isCurrent -> Color.Transparent
-        palette.isCleanLight -> palette.primary.copy(alpha = 0.08f)
         palette.isLight -> palette.primary.copy(alpha = 0.12f)
         else -> palette.primary.copy(alpha = 0.15f)
     }
@@ -647,7 +646,7 @@ private fun NumberedTrackRow(
     )
     val rowSubColor = CoverPalette.ensureContrast(palette.inkSecondary, effectiveBg, 4.5)
     val eqColor = CoverPalette.ensureContrast(
-        if (palette.isCleanLight) palette.inkPrimary else palette.primaryHighlight,
+        if (palette.isLight) palette.primary else palette.primaryHighlight,
         effectiveBg,
         3.0
     )
